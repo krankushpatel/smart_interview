@@ -1,21 +1,35 @@
-# InterviewNew — AI Interview & Proctoring Platform
+# Smart Interview — AI Interview & Proctoring Platform
 
-A clean, modular, `.env`-driven, multi-tenant AI interview platform separated for GitHub into:
+A clean, modular, `.env`-driven, multi-tenant AI interview platform separated into:
 
 - **`frontend/`** — Client-side Angular 20 application (Scrollable Landing Page with Book a Demo, 3-Portal Login, Student Portal, Company/College Admin Console, and Super Admin Console) with global Day/Night theme and single-source branding (`frontend/src/assets/brand/Interviewer.png`).
-- **`backend/`** — FastAPI REST & WebSocket server with strict JWT + server-side Session ID (`sid`) security, multi-tenant isolation (`tenant_id`), SMTP demo notifications, and AI evaluation.
-- **`bot-worker/`** — Isolated multi-student Bot Worker Pool supporting 3–5+ concurrent meeting interviews.
+- **`backend/`** — FastAPI REST & WebSocket server with strict JWT + server-side Session ID (`sid`) security, multi-tenant isolation (`tenant_id`), SMTP demo notifications, live WebRTC/proctoring, and AI evaluation.
+- **`bot-worker/`** — Isolated multi-student Bot Worker Pool supporting concurrent Zoom, Google Meet, and Microsoft Teams interviews.
+
+---
+
+## 0. Prerequisites & Clone from GitHub
+
+Ensure you have the following installed:
+- **Git**, **Python 3.10+**, **Node.js 18+ (`npm`)**, **MongoDB** (local or MongoDB Atlas), and **Google Chrome** (used by `bot-worker`).
+
+Clone the repository:
+```bash
+git clone https://github.com/krankushpatel/smart_interview.git
+cd smart_interview
+```
 
 ---
 
 ## 1. First-Time Setup (Run Once)
 
-1. Ensure **MongoDB** is running locally (or set `MONGO_URI` in `.env` to your MongoDB Atlas connection string).
+1. Ensure **MongoDB** is running locally (or configure `MONGO_URI` in `.env`).
 2. Run the one-time setup script:
    ```bat
    setup_first_time.bat
    ```
-   This creates `.env` (from `.env.example`), sets up Python packages, installs `frontend/node_modules`, syncs `.env`, seeds default MongoDB accounts, and verifies the production build (`frontend/dist`).
+   This creates `.env` (from `.env.example`), installs Python packages (`backend` + `bot-worker`), installs `frontend/node_modules`, syncs `.env`, seeds default MongoDB accounts, and verifies the production build (`frontend/dist`).
+3. Open `.env` and set your keys (`GEMINI_API_KEY`, `DEEPGRAM_API_KEY`, `JWT_SECRET_KEY`, and optional `SMTP_*` / `NGROK_*`).
 
 ---
 
@@ -35,6 +49,18 @@ Run the fast launcher (no re-installing libraries):
 ```bat
 start.bat
 ```
+Or start each service manually in 3 separate terminals from the repo root:
+```bat
+:: Terminal 1 - Backend (Port 7500)
+python -m uvicorn app.main:app --app-dir backend --reload-dir backend --host 0.0.0.0 --port 7500 --reload
+
+:: Terminal 2 - Bot Worker (Port 7501)
+python -m uvicorn app.main:app --app-dir bot-worker --reload-dir bot-worker --host 0.0.0.0 --port 7501 --reload
+
+:: Terminal 3 - Frontend (Port 1903)
+cd frontend && npm run dev
+```
+
 This opens:
 - **Backend API:** `http://localhost:7500`
 - **Bot Worker Pool:** `http://localhost:7501`
