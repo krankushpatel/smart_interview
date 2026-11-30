@@ -1,0 +1,70 @@
+"""MongoDB database client and multi-tenant, high-concurrency index setup."""
+from __future__ import annotations
+
+import logging
+from typing import Optional
+from pymongo import MongoClient, ASCENDING
+from pymongo.errors import PyMongoError
+
+from app.config import settings
+
+log = logging.getLogger("interview_new.db")
+
+_client: Optional[MongoClient] = None
+
+
+def get_db():
+    """Return the configured MongoDB database instance (connection-pooled for concurrency)."""
+    global _client
+    if _client is None:
+        _client = MongoClient(
+            settings.mongo_uri,
+            serverSelectionTimeoutMS=3000,
+            maxPoolSize=100,
+        )
+    return _client[settings.mongo_db_name]
+
+
+def ensure_indexes() -> None:
+    """Create multi-tenant and session indexes on startup."""
+    try:
+        db = get_db()
+        # Drop legacy single-field username_1 index if present from pre-tenant schema
+        existing_indexes = db.users.index_information()
+        if "username_1" in existing_indexes:
+            db.users.drop_index("username_1")
+        db.users.update_many({"tenant_id": {"$exists": False}}, {"$set": {"tenant_id": "default"}})
+
+        # Multi-tenant user isolation: (tenant_id, username) is unique per organization
+        db.users.create_index([("tenant_id", ASCENDING), ("username", ASCENDING)], unique=True)
+        db.users.create_index([("tenant_id", ASCENDING), ("group_id", ASCENDING)])
+        # Enforce 1 email per group (or Individual scope) within each organization
+        db.users.create_index(
+            [("tenant_id", ASCENDING), ("group_id", ASCENDING), ("email", ASCENDING)],
+            unique=True,
+            partialFilterExpression={"role": "student"},
+        )
+
+        # Server-side session tracking with automatic TTL cleanup
+        db.sessions.create_index([("session_id", ASCENDING)], unique=True)
+        db.sessions.create_index([("tenant_id", ASCENDING), ("username", ASCENDING)])
+        db.sessions.create_index([("expires_at", ASCENDING)], expireAfterSeconds=0)
+
+        # Brute-force login attempt tracking with TTL cleanup
+        db.login_attempts.create_index([("tenant_id", ASCENDING), ("username", ASCENDING)])
+        db.login_attempts.create_index([("expires_at", ASCENDING)], expireAfterSeconds=0)
+
+        # Demo requests & Tenants
+        db.demo_requests.create_index([("created_at", ASCENDING)])
+        db.tenants.create_index([("tenant_id", ASCENDING)], unique=True)
+
+        # Tenant-scoped collections (strict company/college isolation)
+        db.questions.create_index([("tenant_id", ASCENDING), ("question_id", ASCENDING)], unique=True)
+        db.categories.create_index([("tenant_id", ASCENDING), ("name", ASCENDING)], unique=True)
+        db.classes.create_index([("tenant_id", ASCENDING), ("name", ASCENDING)], unique=True)
+        db.timetables.create_index([("tenant_id", ASCENDING), ("target_id", ASCENDING)], unique=True)
+        db.tenant_settings.create_index([("tenant_id", ASCENDING)], unique=True)
+        db.batches.create_index([("tenant_id", ASCENDING), ("group_id", ASCENDING)], unique=True)
+        db.batches.create_index([("tenant_id", ASCENDING), ("name", ASCENDING)], unique=True)
+    except PyMongoError as exc:
+        log.warning("MongoDB index setup skipped (is MongoDB running?): %s", exc)

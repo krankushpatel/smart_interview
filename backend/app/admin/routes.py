@@ -1,0 +1,803 @@
+"""Protected Company / College Admin routes (strictly tenant-isolated by JWT tenant_id)."""
+import csv
+import io
+import re
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import List, Literal, Optional
+
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field, field_validator
+
+from app.auth.dependencies import require_admin
+from app.auth.password import hash_password
+from app.config import settings
+from app.db import get_db
+from app.services.email_service import is_smtp_configured, send_email_async, send_schedule_email_async
+from app.services.evaluation_service import (
+    force_terminate_live_exam,
+    get_attempt_full_details,
+    re_evaluate_attempt,
+)
+from app.services.meeting_service import (
+    create_open_google_meet,
+    create_zoom_meeting,
+    is_google_meet_api_configured,
+    is_zoom_oauth_configured,
+    send_bot_chat_notice,
+    stop_bot_worker_session,
+)
+from app.services.settings_resolver import get_org_exam_settings
+from app.services.question_service import (
+    bulk_import_questions_records,
+    create_question_record,
+    delete_question_record,
+    get_scoped_category_metadata,
+    save_question_image,
+    update_question_record,
+)
+from app.services.student_service import (
+    bulk_import_students_records,
+    create_student_record,
+    delete_student_record,
+    get_student_full_profile,
+    update_student_record,
+)
+from app.services.template_service import get_template_path
+from app.services.timetable_service import (
+    delete_timetable as delete_timetable_record,
+    save_timetable as save_timetable_record,
+)
+
+router = APIRouter(dependencies=[Depends(require_admin)])
+
+USERNAME_RE = re.compile(r"^[a-zA-Z0-9_.-]{2,64}$")
+EMAIL_RE = re.compile(r"^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$")
+
+
+class CreateStudentRequest(BaseModel):
+    name: str = Field(..., min_length=2, max_length=100)
+    email: str = Field(..., min_length=5, max_length=160)
+    group_id: Optional[str] = Field(default=None, max_length=64)
+    send_email: bool = False
+
+    @field_validator("email")
+    @classmethod
+    def validate_email(cls, v: str) -> str:
+        cleaned = v.strip().lower()
+        if not EMAIL_RE.match(cleaned):
+            raise ValueError("Invalid email address")
+        return cleaned
+
+
+class UpdateStudentRequest(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=2, max_length=100)
+    email: Optional[str] = Field(default=None, min_length=5, max_length=160)
+    max_attempts: Optional[int] = Field(default=None, ge=1, le=20)
+    is_terminated: Optional[bool] = None
+    reset_face_id: bool = False
+    reset_attempts: bool = False
+    group_id: Optional[str] = Field(default=None, max_length=64)
+    preferred_categories: Optional[List[str]] = None
+
+    @field_validator("email")
+    @classmethod
+    def validate_email(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        cleaned = v.strip().lower()
+        if not EMAIL_RE.match(cleaned):
+            raise ValueError("Invalid email address")
+        return cleaned
+
+
+class QuestionPayload(BaseModel):
+    question: str = Field(..., min_length=5, max_length=2000)
+    category: str = Field(default="General", min_length=1, max_length=80)
+    difficulty: Literal["Easy", "Medium", "Hard"] = "Medium"
+    keywords: List[str] = Field(default_factory=list)
+    class_name: str = Field(default="General", max_length=80)
+    hide_from_student: bool = False
+    send_text_only_to_ai: bool = False
+
+
+class NamePayload(BaseModel):
+    name: str = Field(..., min_length=1, max_length=80)
+
+
+class TimetablePayload(BaseModel):
+    target_id: str = Field(default="global", min_length=1, max_length=64)
+    start_time: str = Field(..., min_length=5, max_length=64)
+    end_time: str = Field(..., min_length=5, max_length=64)
+    topics: List[str] = Field(default_factory=list)
+    is_active: bool = True
+    conferencing_provider: Optional[Literal["web_portal", "zoom", "google_meet", "teams"]] = None
+    meeting_link: str = Field(default="", max_length=500)
+    send_email: bool = False
+
+
+class BulkTimetablePayload(BaseModel):
+    usernames: List[str] = Field(..., min_length=1, max_length=200)
+    start_time: str = Field(..., min_length=5, max_length=64)
+    end_time: str = Field(..., min_length=5, max_length=64)
+    topics: List[str] = Field(default_factory=list)
+    is_active: bool = True
+    conferencing_provider: Optional[Literal["web_portal", "zoom", "google_meet", "teams"]] = None
+    meeting_link: str = Field(default="", max_length=500)
+    send_email: bool = False
+
+
+class TenantExamSettingsPayload(BaseModel):
+    conferencing_provider: Literal["web_portal", "zoom", "google_meet", "teams"] = "web_portal"
+    zoom_meeting_link: str = Field(default="", max_length=400)
+    google_meet_link: str = Field(default="", max_length=400)
+    teams_meeting_link: str = Field(default="", max_length=400)
+    question_timer_sec: int = Field(default=300, ge=30, le=3600)
+    allow_typing: bool = True
+    max_attempts_default: int = Field(default=3, ge=1, le=20)
+    max_warnings: int = Field(default=5, ge=1, le=20)
+    pass_score_threshold: int = Field(default=55, ge=1, le=100)
+    excellent_score_threshold: int = Field(default=70, ge=1, le=100)
+
+
+@router.get("/me")
+async def admin_profile(admin: dict = Depends(require_admin)):
+    return {"success": True, "admin": admin}
+
+
+@router.get("/dashboard-stats")
+async def dashboard_stats(admin: dict = Depends(require_admin)):
+    db = get_db()
+    tid = admin["tenant_id"]
+    subs = list(db.submissions.find({"tenant_id": tid}, {"_id": 0, "score": 1}))
+    scores = [float(s["score"]) for s in subs if isinstance(s.get("score"), (int, float))]
+    avg_score = round(sum(scores) / len(scores), 2) if scores else 0
+    return {
+        "success": True,
+        "tenant_id": tid,
+        "total_students": db.users.count_documents({"tenant_id": tid, "role": "student"}),
+        "total_groups": db.batches.count_documents({"tenant_id": tid}),
+        "total_questions": db.questions.count_documents({"tenant_id": tid}),
+        "total_categories": db.categories.count_documents({"tenant_id": tid}),
+        "total_classes": db.classes.count_documents({"tenant_id": tid}),
+        "total_submissions": len(subs),
+        "active_exams": db.live_exams.count_documents({"tenant_id": tid, "is_live": True}),
+        "average_score": avg_score,
+    }
+
+
+# ─── STUDENTS (Tenant-Isolated) ─────────────────────────────────────────────
+@router.get("/students")
+async def list_students(admin: dict = Depends(require_admin)):
+    db = get_db()
+    tid = admin["tenant_id"]
+    students = list(
+        db.users.find(
+            {"tenant_id": tid, "role": "student"},
+            {"_id": 0, "password_hash": 0, "face_descriptor": 0, "face_descriptors": 0},
+        ).sort("created_at", -1)
+    )
+    return {"success": True, "tenant_id": tid, "students": students}
+
+
+@router.post("/students", status_code=status.HTTP_201_CREATED)
+async def create_student(body: CreateStudentRequest, admin: dict = Depends(require_admin)):
+    db = get_db()
+    tid = admin["tenant_id"]
+    doc, raw_password = create_student_record(
+        db=db,
+        tenant_id=tid,
+        name=body.name,
+        email=body.email,
+        group_id=body.group_id.strip() if body.group_id else None,
+    )
+
+    email_sent = False
+    if body.send_email:
+        subject = f"Your Interview Portal Credentials ({tid})"
+        mail_body = (
+            f"Hello {doc['name']},\n\n"
+            f"Your student account has been created for organization '{tid}'.\n"
+            f"Username: {doc['username']}\n"
+            f"Password: {raw_password}\n"
+            f"Group: {doc.get('group_name') or 'Individual'}\n\n"
+            f"Please keep these credentials safe."
+        )
+        email_sent = await send_email_async(doc["email"], subject, mail_body)
+
+    return {
+        "success": True,
+        "student": doc,
+        "generated_credentials": {"username": doc["username"], "password": raw_password},
+        "email_sent": email_sent,
+    }
+
+
+@router.get("/students/{username}/profile")
+async def get_student_profile(username: str, admin: dict = Depends(require_admin)):
+    db = get_db()
+    data = get_student_full_profile(db, admin["tenant_id"], username)
+    return {"success": True, **data}
+
+
+@router.put("/students/{username}")
+async def update_student(username: str, body: UpdateStudentRequest, admin: dict = Depends(require_admin)):
+    db = get_db()
+    tid = admin["tenant_id"]
+    updated = update_student_record(
+        db=db,
+        tenant_id=tid,
+        username=username,
+        name=body.name,
+        email=body.email,
+        max_attempts=body.max_attempts,
+        is_terminated=body.is_terminated,
+        reset_face_id=body.reset_face_id,
+        reset_attempts=body.reset_attempts,
+        group_id_provided="group_id" in body.model_fields_set,
+        group_id=body.group_id.strip() if body.group_id else None,
+        preferred_categories=body.preferred_categories,
+    )
+    return {"success": True, "student": updated}
+
+
+@router.post("/students/{username}/reset")
+async def reset_student_attempts(username: str, admin: dict = Depends(require_admin)):
+    db = get_db()
+    tid = admin["tenant_id"]
+    res = db.users.update_one(
+        {"tenant_id": tid, "username": username, "role": "student"},
+        {"$set": {"attempts_taken": 0, "is_terminated": False}},
+    )
+    if res.matched_count == 0:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Student not found in your organization")
+    return {"success": True, "message": f"Reset attempts for {username}"}
+
+
+@router.delete("/students/{username}")
+async def delete_student(username: str, admin: dict = Depends(require_admin)):
+    db = get_db()
+    delete_student_record(db, admin["tenant_id"], username)
+    return {"success": True, "message": f"Deleted student {username}"}
+
+
+# ─── QUESTIONS (Tenant-Isolated) ────────────────────────────────────────────
+@router.get("/questions")
+async def list_questions(
+    group_id: Optional[str] = Query(default=None, max_length=64),
+    admin: dict = Depends(require_admin),
+):
+    db = get_db()
+    tid = admin["tenant_id"]
+    query: dict = {"tenant_id": tid}
+    if group_id is not None and group_id.strip():
+        gid = group_id.strip()
+        query["group_id"] = None if gid == "__org__" else gid
+    questions = list(db.questions.find(query, {"_id": 0}).sort("question_id", 1))
+    return {"success": True, "questions": questions}
+
+
+@router.post("/questions", status_code=status.HTTP_201_CREATED)
+async def create_question(
+    question: str = Form(...),
+    category: str = Form(default="General"),
+    difficulty: str = Form(default="Medium"),
+    class_name: str = Form(default="General"),
+    group_id: Optional[str] = Form(default=None),
+    keywords: str = Form(default=""),
+    hide_from_student: bool = Form(default=False),
+    send_text_only_to_ai: bool = Form(default=False),
+    image: Optional[UploadFile] = File(default=None),
+    admin: dict = Depends(require_admin),
+):
+    db = get_db()
+    tid = admin["tenant_id"]
+    image_url = None
+    if image and image.filename:
+        image_url = save_question_image(tid, image.filename, await image.read())
+
+    doc = create_question_record(
+        db=db,
+        tenant_id=tid,
+        question=question,
+        category=category,
+        difficulty=difficulty,
+        class_name=class_name,
+        group_id=group_id,
+        keywords=[k.strip() for k in keywords.split(",") if k.strip()],
+        hide_from_student=hide_from_student,
+        send_text_only_to_ai=send_text_only_to_ai,
+        image_url=image_url,
+    )
+    return {"success": True, "question": doc}
+
+
+@router.put("/questions/{question_id}")
+async def update_question(
+    question_id: int,
+    question: str = Form(...),
+    category: str = Form(default="General"),
+    difficulty: str = Form(default="Medium"),
+    class_name: str = Form(default="General"),
+    group_id: Optional[str] = Form(default=None),
+    keywords: str = Form(default=""),
+    hide_from_student: bool = Form(default=False),
+    send_text_only_to_ai: bool = Form(default=False),
+    clear_image: bool = Form(default=False),
+    image: Optional[UploadFile] = File(default=None),
+    admin: dict = Depends(require_admin),
+):
+    db = get_db()
+    tid = admin["tenant_id"]
+    image_url = None
+    if image and image.filename:
+        image_url = save_question_image(tid, image.filename, await image.read())
+
+    updated = update_question_record(
+        db=db,
+        tenant_id=tid,
+        question_id=question_id,
+        question=question,
+        category=category,
+        difficulty=difficulty,
+        class_name=class_name,
+        group_id=group_id,
+        keywords=[k.strip() for k in keywords.split(",") if k.strip()],
+        hide_from_student=hide_from_student,
+        send_text_only_to_ai=send_text_only_to_ai,
+        image_url=image_url,
+        clear_image=clear_image,
+    )
+    return {"success": True, "question": updated}
+
+
+@router.delete("/questions/{question_id}")
+async def delete_question(question_id: int, admin: dict = Depends(require_admin)):
+    db = get_db()
+    delete_question_record(db, admin["tenant_id"], question_id)
+    return {"success": True}
+
+
+# ─── CATEGORIES & CLASSES (Tenant-Isolated) ─────────────────────────────────
+@router.get("/categories")
+async def list_categories(admin: dict = Depends(require_admin)):
+    db = get_db()
+    rows = [d["name"] for d in db.categories.find({"tenant_id": admin["tenant_id"]}, {"_id": 0, "name": 1}).sort("name", 1)]
+    return {"success": True, "categories": rows}
+
+
+@router.get("/categories/scoped")
+async def list_scoped_categories(
+    group_id: Optional[str] = Query(default=None, max_length=64),
+    admin: dict = Depends(require_admin),
+):
+    db = get_db()
+    items = get_scoped_category_metadata(db, admin["tenant_id"], group_id=group_id.strip() if group_id else None)
+    return {"success": True, "categories": items}
+
+
+@router.post("/categories", status_code=status.HTTP_201_CREATED)
+async def add_category(body: NamePayload, admin: dict = Depends(require_admin)):
+    db = get_db()
+    name = body.name.strip()
+    db.categories.update_one(
+        {"tenant_id": admin["tenant_id"], "name": name},
+        {"$setOnInsert": {"tenant_id": admin["tenant_id"], "name": name}},
+        upsert=True,
+    )
+    return {"success": True, "name": name}
+
+
+@router.delete("/categories/{name}")
+async def delete_category(name: str, admin: dict = Depends(require_admin)):
+    db = get_db()
+    db.categories.delete_one({"tenant_id": admin["tenant_id"], "name": name})
+    return {"success": True}
+
+
+@router.get("/classes")
+async def list_classes(admin: dict = Depends(require_admin)):
+    db = get_db()
+    rows = [d["name"] for d in db.classes.find({"tenant_id": admin["tenant_id"]}, {"_id": 0, "name": 1}).sort("name", 1)]
+    return {"success": True, "classes": rows}
+
+
+@router.post("/classes", status_code=status.HTTP_201_CREATED)
+async def add_class(body: NamePayload, admin: dict = Depends(require_admin)):
+    db = get_db()
+    name = body.name.strip()
+    db.classes.update_one(
+        {"tenant_id": admin["tenant_id"], "name": name},
+        {"$setOnInsert": {"tenant_id": admin["tenant_id"], "name": name}},
+        upsert=True,
+    )
+    return {"success": True, "name": name}
+
+
+# ─── TIMETABLE & TENANT EXAM SETTINGS ───────────────────────────────────────
+@router.get("/timetable")
+async def get_timetables(admin: dict = Depends(require_admin)):
+    db = get_db()
+    rows = list(db.timetables.find({"tenant_id": admin["tenant_id"]}, {"_id": 0}))
+    return {"success": True, "timetables": rows}
+
+
+@router.get("/timetable/{target_id}")
+async def get_single_timetable(target_id: str, admin: dict = Depends(require_admin)):
+    db = get_db()
+    row = db.timetables.find_one({"tenant_id": admin["tenant_id"], "target_id": target_id}, {"_id": 0})
+    return {"success": True, "timetable": row}
+
+
+async def _save_and_dispatch_timetable_target(
+    *,
+    db,
+    tid: str,
+    admin: dict,
+    target_id: str,
+    start_time: str,
+    end_time: str,
+    topics: List[str],
+    is_active: bool,
+    conferencing_provider: Optional[str],
+    meeting_link: str,
+    send_email: bool,
+) -> dict:
+    import asyncio
+
+    org_settings = get_org_exam_settings(db, tid)
+    provider = (conferencing_provider or org_settings.get("conferencing_provider") or "web_portal").strip()
+
+    explicit_link = (meeting_link or "").strip()
+    meeting_id = ""
+    zoom_passcode = ""
+    zoom_host_url = ""
+    auto_created_meeting = False
+
+    if not explicit_link and provider != "web_portal":
+        link_key = {"zoom": "zoom_meeting_link", "google_meet": "google_meet_link", "teams": "teams_meeting_link"}.get(provider, "")
+        org_saved_link = (org_settings.get(link_key) or "").strip()
+        if provider == "zoom" and is_zoom_oauth_configured() and not org_saved_link:
+            created = await create_zoom_meeting(
+                topic=f"Interview ({tid}): {target_id}",
+                candidate_username=target_id,
+                start_time=start_time,
+            )
+            explicit_link = created.get("join_url") or ""
+            meeting_id = created.get("meeting_id") or ""
+            zoom_passcode = created.get("password") or ""
+            zoom_host_url = created.get("host_url") or ""
+            auto_created_meeting = True
+        elif provider == "google_meet" and is_google_meet_api_configured() and not org_saved_link:
+            created = await create_open_google_meet(topic=f"Interview ({tid}): {target_id}")
+            explicit_link = created.get("join_url") or ""
+            meeting_id = created.get("meeting_id") or ""
+            auto_created_meeting = True
+
+    doc = save_timetable_record(
+        db=db,
+        tenant_id=tid,
+        target_id=target_id,
+        start_time=start_time,
+        end_time=end_time,
+        topics=topics,
+        is_active=is_active,
+        conferencing_provider=provider,
+        meeting_link=explicit_link,
+        meeting_id=meeting_id,
+        zoom_passcode=zoom_passcode,
+        zoom_host_url=zoom_host_url,
+    )
+
+    emails_sent = 0
+    recipients_count = 0
+    smtp_ready = is_smtp_configured()
+    if send_email and target_id != "global":
+        tenant_doc = db.tenants.find_one({"tenant_id": tid}, {"_id": 0, "org_name": 1, "name": 1, "admin_email": 1}) or {}
+        org_name = tenant_doc.get("org_name") or tenant_doc.get("name") or tid
+        reply_to = (admin.get("email") or tenant_doc.get("admin_email") or "").strip()
+
+        student_doc = db.users.find_one(
+            {"tenant_id": tid, "username": target_id, "role": "student"},
+            {"_id": 0, "username": 1, "name": 1, "email": 1, "face_registered": 1},
+        )
+        recipients = [student_doc] if student_doc else list(
+            db.users.find(
+                {"tenant_id": tid, "group_id": target_id, "role": "student"},
+                {"_id": 0, "username": 1, "name": 1, "email": 1, "face_registered": 1},
+            )
+        )
+        recipients_count = len([r for r in recipients if r and r.get("email")])
+        tasks = [
+            send_schedule_email_async(
+                to_email=r["email"],
+                candidate_name=r.get("name") or r.get("username") or target_id,
+                org_name=org_name,
+                start_time=doc["start_time"],
+                end_time=doc["end_time"],
+                provider=doc["conferencing_provider"],
+                meeting_link=doc.get("meeting_link", ""),
+                topics=doc.get("topics", []),
+                tenant_id=tid,
+                username=r.get("username") or target_id,
+                face_registered=bool(r.get("face_registered", False)),
+                meeting_id=doc.get("meeting_id", ""),
+                passcode=doc.get("zoom_passcode", ""),
+                reply_to=reply_to,
+            )
+            for r in recipients
+            if r and r.get("email")
+        ]
+        if tasks:
+            results = await asyncio.gather(*tasks, return_exceptions=True)
+            emails_sent = sum(1 for res in results if res is True)
+
+    return {
+        "timetable": doc,
+        "emails_sent": emails_sent,
+        "recipients_count": recipients_count,
+        "smtp_configured": smtp_ready,
+        "auto_created_meeting": auto_created_meeting,
+    }
+
+
+@router.post("/timetable")
+async def save_timetable(body: TimetablePayload, admin: dict = Depends(require_admin)):
+    db = get_db()
+    res = await _save_and_dispatch_timetable_target(
+        db=db,
+        tid=admin["tenant_id"],
+        admin=admin,
+        target_id=body.target_id.strip(),
+        start_time=body.start_time,
+        end_time=body.end_time,
+        topics=body.topics,
+        is_active=body.is_active,
+        conferencing_provider=body.conferencing_provider,
+        meeting_link=body.meeting_link,
+        send_email=body.send_email,
+    )
+    return {"success": True, **res}
+
+
+@router.post("/timetable/bulk-set")
+async def bulk_set_timetables(body: BulkTimetablePayload, admin: dict = Depends(require_admin)):
+    """Schedule multiple selected individual students in the admin's organization at once."""
+    db = get_db()
+    tid = admin["tenant_id"]
+    clean_usernames = list(dict.fromkeys(u.strip() for u in body.usernames if u and u.strip()))
+    if not clean_usernames:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="At least one username is required.")
+
+    scheduled: List[str] = []
+    failed: List[dict] = []
+    total_emails = 0
+    total_recipients = 0
+    smtp_ready = is_smtp_configured()
+
+    for uname in clean_usernames:
+        exists = db.users.find_one({"tenant_id": tid, "username": uname, "role": "student"}, {"_id": 1})
+        if not exists:
+            failed.append({"username": uname, "reason": "Student not found in your organization"})
+            continue
+        res = await _save_and_dispatch_timetable_target(
+            db=db,
+            tid=tid,
+            admin=admin,
+            target_id=uname,
+            start_time=body.start_time,
+            end_time=body.end_time,
+            topics=body.topics,
+            is_active=body.is_active,
+            conferencing_provider=body.conferencing_provider,
+            meeting_link=body.meeting_link,
+            send_email=body.send_email,
+        )
+        scheduled.append(uname)
+        total_emails += int(res.get("emails_sent") or 0)
+        total_recipients += int(res.get("recipients_count") or 0)
+
+    return {
+        "success": len(scheduled) > 0,
+        "scheduled_count": len(scheduled),
+        "scheduled": scheduled,
+        "failed": failed,
+        "emails_sent": total_emails,
+        "recipients_count": total_recipients,
+        "smtp_configured": smtp_ready,
+    }
+
+
+@router.delete("/timetable/{target_id}")
+async def remove_timetable(target_id: str, admin: dict = Depends(require_admin)):
+    db = get_db()
+    delete_timetable_record(db, admin["tenant_id"], target_id)
+    return {"success": True}
+
+
+def _default_tenant_exam_settings() -> dict:
+    return {
+        "conferencing_provider": "web_portal",
+        "zoom_meeting_link": "",
+        "google_meet_link": "",
+        "teams_meeting_link": "",
+        "question_timer_sec": settings.default_question_timer_sec,
+        "allow_typing": True,
+        "max_attempts_default": 3,
+        "max_warnings": settings.default_max_warnings,
+        "pass_score_threshold": settings.exam_pass_score_threshold,
+        "excellent_score_threshold": settings.exam_excellent_score_threshold,
+    }
+
+
+@router.get("/exam-settings")
+async def get_tenant_exam_settings(admin: dict = Depends(require_admin)):
+    db = get_db()
+    tid = admin["tenant_id"]
+    defaults = _default_tenant_exam_settings()
+    doc = db.tenant_settings.find_one({"tenant_id": tid}, {"_id": 0, "tenant_id": 0, "updated_at": 0})
+    if doc:
+        defaults.update(doc)
+    return {
+        "success": True,
+        "settings": defaults,
+        "capabilities": {
+            "zoom_auto": is_zoom_oauth_configured(),
+            "google_meet_auto": is_google_meet_api_configured(),
+            "smtp_configured": is_smtp_configured(),
+        },
+    }
+
+
+@router.put("/exam-settings")
+async def save_tenant_exam_settings(body: TenantExamSettingsPayload, admin: dict = Depends(require_admin)):
+    if body.excellent_score_threshold < body.pass_score_threshold:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Excellent score threshold must be >= Pass score threshold",
+        )
+    db = get_db()
+    tid = admin["tenant_id"]
+    data = body.model_dump()
+    db.tenant_settings.update_one(
+        {"tenant_id": tid},
+        {"$set": {**data, "tenant_id": tid, "updated_at": datetime.now(timezone.utc).isoformat()}},
+        upsert=True,
+    )
+    return {"success": True, "settings": data, "message": "Organization exam settings saved."}
+
+
+@router.delete("/exam-settings")
+async def reset_tenant_exam_settings(admin: dict = Depends(require_admin)):
+    """Reset organization settings back to platform defaults."""
+    db = get_db()
+    db.tenant_settings.delete_one({"tenant_id": admin["tenant_id"]})
+    return {
+        "success": True,
+        "settings": _default_tenant_exam_settings(),
+        "message": "Settings reset to platform defaults.",
+    }
+
+
+# ─── SUBMISSIONS & LIVE TRACKING (Tenant-Isolated) ──────────────────────────
+@router.get("/submissions")
+async def list_submissions(admin: dict = Depends(require_admin)):
+    db = get_db()
+    rows = list(db.submissions.find({"tenant_id": admin["tenant_id"]}, {"_id": 0}).sort("submitted_at", -1))
+    return {"success": True, "submissions": rows}
+
+
+@router.get("/live-exams")
+async def list_live_exams(admin: dict = Depends(require_admin)):
+    db = get_db()
+    rows = list(db.live_exams.find({"tenant_id": admin["tenant_id"], "is_live": True}, {"_id": 0}))
+    return {"success": True, "exams": rows}
+
+
+@router.get("/live-exams/{username}/logs")
+async def get_live_exam_logs(username: str, admin: dict = Depends(require_admin)):
+    db = get_db()
+    tid = admin["tenant_id"]
+    proctoring = list(
+        db.proctoring_logs.find({"tenant_id": tid, "username": username}, {"_id": 0})
+        .sort("timestamp", -1)
+        .limit(50)
+    )
+    return {"success": True, "logs": proctoring}
+
+
+@router.post("/live-exams/{username}/terminate")
+async def terminate_live_exam(username: str, admin: dict = Depends(require_admin)):
+    from app.realtime.webrtc_signaling import signaling_manager
+
+    db = get_db()
+    force_terminate_live_exam(db, admin["tenant_id"], username)
+    await stop_bot_worker_session(admin["tenant_id"], username)
+    await signaling_manager.unregister_bot(admin["tenant_id"], username)
+    return {"success": True, "message": f"Terminated live exam for {username}"}
+
+
+@router.post("/live-exams/{username}/talk-message")
+async def send_live_proctor_message(
+    username: str,
+    message: str = Form(...),
+    admin: dict = Depends(require_admin),
+):
+    """Send an instant proctor message to a live candidate (bot chat + WebRTC intercom notification)."""
+    from app.realtime.webrtc_signaling import signaling_manager
+
+    clean = message.strip()
+    if not clean:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Message cannot be empty.")
+
+    tid = admin["tenant_id"]
+    bot_res = await send_bot_chat_notice(tid, username, f"[Proctor] {clean}")
+    await signaling_manager.relay_from_admin(tid, username, {"type": "proctor-message", "message": clean})
+    return {"success": True, "bot_sent": bool(bot_res.get("sent"))}
+
+
+@router.get("/attempts/{username}/{session_id}")
+async def get_attempt_preview(username: str, session_id: str, admin: dict = Depends(require_admin)):
+    db = get_db()
+    details = get_attempt_full_details(db, admin["tenant_id"], username, session_id)
+    return {"success": True, **details}
+
+
+@router.post("/evaluation/re-evaluate")
+async def re_evaluate_student_attempt(
+    username: str = Form(...),
+    session_id: str = Form(...),
+    admin: dict = Depends(require_admin),
+):
+    db = get_db()
+    updated = await re_evaluate_attempt(db, admin["tenant_id"], username.strip(), session_id.strip())
+    return {"success": True, "evaluation": updated}
+
+
+# ─── BULK IMPORT (CSV / Excel for Students & Questions, Tenant-Isolated) ─────
+@router.get("/bulk-import/templates/{kind}")
+async def download_bulk_template(
+    kind: Literal["students", "questions"],
+    admin: dict = Depends(require_admin),
+):
+    path = get_template_path(kind)
+    return FileResponse(
+        path=str(path),
+        filename=f"{kind}_import_template.xlsx",
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    )
+
+
+@router.post("/bulk-import/students")
+async def bulk_import_students(
+    file: UploadFile = File(...),
+    group_id: Optional[str] = Query(default=None, max_length=64),
+    admin: dict = Depends(require_admin),
+):
+    raw_bytes = await file.read()
+    db = get_db()
+    return bulk_import_students_records(
+        db=db,
+        tenant_id=admin["tenant_id"],
+        raw_bytes=raw_bytes,
+        filename=file.filename or "students.csv",
+        group_id=group_id.strip() if group_id else None,
+    )
+
+
+@router.post("/bulk-import/questions")
+async def bulk_import_questions(
+    file: UploadFile = File(...),
+    group_id: Optional[str] = Query(default=None, max_length=64),
+    admin: dict = Depends(require_admin),
+):
+    raw_bytes = await file.read()
+    db = get_db()
+    return bulk_import_questions_records(
+        db=db,
+        tenant_id=admin["tenant_id"],
+        raw_bytes=raw_bytes,
+        filename=file.filename or "questions.csv",
+        group_id=group_id.strip() if group_id else None,
+    )

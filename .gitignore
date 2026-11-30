@@ -1,0 +1,14 @@
+.env
+ngrok.yml
+localhost
+frontend/src/assets/env.js
+node_modules/
+.angular/
+dist/
+www/
+.venv/
+__pycache__/
+*.pyc
+*.log
+backend/uploads/
+bot-worker/profiles/

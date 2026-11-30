@@ -1,0 +1,230 @@
+import { Component, NgZone, OnDestroy, OnInit, inject } from '@angular/core';
+import { CommonModule } from '@angular/common';
+import { Subscription } from 'rxjs';
+import { AdminService, QuestionRow, StudentRow } from '../../services/admin.service';
+import { AuthService } from '../../services/auth.service';
+import { RefreshService } from '../../services/refresh.service';
+import { environment } from '../../../environments/environment';
+import {
+  AdminOverviewComponent,
+  AdminSubmissionsComponent,
+  AdminStudentsComponent,
+  AdminQuestionsComponent,
+  AdminLiveTrackingComponent,
+  AdminBulkImportComponent,
+  AdminSettingsComponent,
+} from './components';
+
+export type AdminTab =
+  | 'overview'
+  | 'submissions'
+  | 'students'
+  | 'questions'
+  | 'live'
+  | 'bulkimport'
+  | 'settings';
+
+@Component({
+  selector: 'app-admin',
+  standalone: true,
+  imports: [
+    CommonModule,
+    AdminOverviewComponent,
+    AdminSubmissionsComponent,
+    AdminStudentsComponent,
+    AdminQuestionsComponent,
+    AdminLiveTrackingComponent,
+    AdminBulkImportComponent,
+    AdminSettingsComponent,
+  ],
+  templateUrl: './admin.page.html',
+  styleUrls: ['./admin.page.scss'],
+})
+export class AdminPage implements OnInit, OnDestroy {
+  readonly auth = inject(AuthService);
+  private adminService = inject(AdminService);
+  private refreshService = inject(RefreshService);
+  private wsAuth = inject(AuthService);
+  private ngZone = inject(NgZone);
+  private refreshSub?: Subscription;
+  private livePollTimer: any = null;
+  private liveWs: WebSocket | null = null;
+  private liveWsReconnectTimer: any = null;
+  private isDestroyed = false;
+
+  activeView: AdminTab = 'overview';
+  sidebarOpen = false;
+  stats: any = {};
+  submissions: any[] = [];
+  students: StudentRow[] = [];
+  questions: QuestionRow[] = [];
+  categories: string[] = [];
+  classes: string[] = [];
+  liveExams: any[] = [];
+  examSettings: any = {
+    conferencing_provider: 'web_portal',
+    zoom_meeting_link: '',
+    google_meet_link: '',
+    teams_meeting_link: '',
+    question_timer_sec: 300,
+    allow_typing: true,
+    max_attempts_default: 3,
+    max_warnings: 5,
+    pass_score_threshold: 55,
+    excellent_score_threshold: 70,
+  };
+
+  setView(view: string): void {
+    this.activeView = view as AdminTab;
+    this.sidebarOpen = false;
+    if (this.activeView === 'live') {
+      void this.refreshLiveOnly();
+      this.startLivePolling();
+    } else {
+      this.stopLivePolling();
+    }
+  }
+
+  getTitle(): string {
+    const map: Record<AdminTab, string> = {
+      overview: 'Overview',
+      submissions: 'All Submissions',
+      students: 'Students',
+      questions: 'Question Bank',
+      live: 'Live Tracking',
+      bulkimport: 'Bulk Import',
+      settings: 'Settings',
+    };
+    return map[this.activeView];
+  }
+
+  async ngOnInit(): Promise<void> {
+    this.refreshSub = this.refreshService.refresh$.subscribe(() => {
+      void this.loadAll();
+    });
+    await this.loadAll();
+    this.connectLiveExamsWs();
+  }
+
+  ngOnDestroy(): void {
+    this.isDestroyed = true;
+    this.refreshSub?.unsubscribe();
+    this.stopLivePolling();
+    this.disconnectLiveExamsWs();
+  }
+
+  private startLivePolling(): void {
+    this.stopLivePolling();
+    this.livePollTimer = setInterval(() => {
+      if (this.activeView === 'live' && this.liveWs?.readyState !== WebSocket.OPEN) {
+        void this.refreshLiveOnly();
+      }
+    }, 5000);
+  }
+
+  private connectLiveExamsWs(): void {
+    if (this.isDestroyed) return;
+    if (
+      this.liveWs &&
+      (this.liveWs.readyState === WebSocket.OPEN || this.liveWs.readyState === WebSocket.CONNECTING)
+    ) {
+      return;
+    }
+    const token = this.wsAuth.getToken();
+    if (!token) return;
+    const tenantId = (this.wsAuth.getTenantId() || 'default').trim().toLowerCase();
+    const wsUrl = `${environment.wsUrl}/ws/admin/live-exams?tenant_id=${encodeURIComponent(tenantId)}&token=${encodeURIComponent(token)}`;
+    try {
+      const ws = new WebSocket(wsUrl);
+      this.liveWs = ws;
+      ws.onmessage = (event) => {
+        try {
+          const msg = JSON.parse(event.data);
+          if (msg?.type === 'live_exams_update' && Array.isArray(msg.exams)) {
+            this.ngZone.run(() => {
+              this.liveExams = msg.exams;
+              this.stats = {
+                ...(this.stats || {}),
+                active_exams: typeof msg.count === 'number' ? msg.count : msg.exams.length,
+              };
+            });
+          }
+        } catch {}
+      };
+      ws.onclose = (ev) => {
+        if (this.liveWs === ws) this.liveWs = null;
+        if (this.isDestroyed || ev.code === 4401 || ev.code === 4403) return;
+        this.liveWsReconnectTimer = setTimeout(() => {
+          this.connectLiveExamsWs();
+        }, 3000);
+      };
+      ws.onerror = () => {
+        try {
+          ws.close();
+        } catch {}
+      };
+    } catch {}
+  }
+
+  private disconnectLiveExamsWs(): void {
+    if (this.liveWsReconnectTimer) {
+      clearTimeout(this.liveWsReconnectTimer);
+      this.liveWsReconnectTimer = null;
+    }
+    if (this.liveWs) {
+      this.liveWs.onmessage = null;
+      this.liveWs.onclose = null;
+      this.liveWs.onerror = null;
+      try {
+        this.liveWs.close();
+      } catch {}
+      this.liveWs = null;
+    }
+  }
+
+  private stopLivePolling(): void {
+    if (this.livePollTimer) {
+      clearInterval(this.livePollTimer);
+      this.livePollTimer = null;
+    }
+  }
+
+  private async refreshLiveOnly(): Promise<void> {
+    try {
+      const [stats, live] = await Promise.all([
+        this.adminService.getStats(),
+        this.adminService.getLiveExams(),
+      ]);
+      if (stats) this.stats = stats;
+      this.liveExams = live?.exams || [];
+    } catch {}
+  }
+
+  async loadAll(): Promise<void> {
+    this.refreshService.setRefreshing(true);
+    try {
+      const [stats, subs, stu, q, cat, cls, live, setRes] = await Promise.all([
+        this.adminService.getStats(),
+        this.adminService.getSubmissions(),
+        this.adminService.getStudents(),
+        this.adminService.getQuestions(),
+        this.adminService.getCategories(),
+        this.adminService.getClasses(),
+        this.adminService.getLiveExams(),
+        this.adminService.getExamSettings(),
+      ]);
+      this.stats = stats || {};
+      this.submissions = subs.submissions || [];
+      this.students = stu.students || [];
+      this.questions = q.questions || [];
+      this.categories = cat.categories || [];
+      this.classes = cls.classes || [];
+      this.liveExams = live.exams || [];
+      if (setRes?.settings) this.examSettings = setRes.settings;
+    } catch (err) {
+      console.error('Failed to load admin console data', err);
+    } finally {
+      this.refreshService.setRefreshing(false);
+    }
+  }
+}

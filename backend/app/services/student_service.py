@@ -1,0 +1,371 @@
+"""Modular student lifecycle helpers (strictly MongoDB-backed and tenant-isolated)."""
+from __future__ import annotations
+
+import re
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional, Tuple
+
+from fastapi import HTTPException, status
+
+from app.auth.password import hash_password
+from app.config import settings
+from app.services.question_service import get_scoped_category_metadata
+from app.services.settings_resolver import resolve_effective_student_settings
+from app.services.spreadsheet_utils import parse_spreadsheet_rows
+from app.services.timetable_service import resolve_student_timetable
+
+USERNAME_CLEAN_RE = re.compile(r"[^a-zA-Z0-9_.-]")
+
+
+def generate_unique_username(db: Any, tenant_id: str, full_name: str) -> str:
+    """Generate a unique username within the organization from the student's name."""
+    first_token = (full_name or "").strip().split()[0] if (full_name or "").strip() else "student"
+    base = USERNAME_CLEAN_RE.sub("", first_token) or "student"
+    if len(base) < 2:
+        base = f"{base}user"
+    base = base[:48]
+
+    candidate = base
+    counter = 1
+    while db.users.find_one({"tenant_id": tenant_id, "username": candidate}, {"_id": 1}):
+        candidate = f"{base}{counter}"
+        counter += 1
+    return candidate
+
+
+def get_tenant_default_max_attempts(db: Any, tenant_id: str) -> int:
+    """Read the organization's default max attempts from tenant_settings (fallback 3)."""
+    doc = db.tenant_settings.find_one({"tenant_id": tenant_id}, {"_id": 0, "max_attempts_default": 1})
+    val = doc.get("max_attempts_default") if doc else None
+    return int(val) if isinstance(val, int) and 1 <= val <= 20 else 3
+
+
+def ensure_unique_email_in_scope(
+    db: Any,
+    tenant_id: str,
+    email: str,
+    group_id: Optional[str],
+    exclude_username: Optional[str] = None,
+) -> None:
+    """Ensure only one student per email exists inside a given group (or Individual scope)."""
+    clean_email = email.strip().lower()
+    query: Dict[str, Any] = {
+        "tenant_id": tenant_id,
+        "role": "student",
+        "email": clean_email,
+        "group_id": group_id,
+    }
+    if exclude_username:
+        query["username"] = {"$ne": exclude_username}
+
+    if db.users.find_one(query, {"_id": 1}):
+        scope_msg = "this group" if group_id else "Individual students"
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"A student with email '{clean_email}' already exists in {scope_msg}.",
+        )
+
+
+def create_student_record(
+    db: Any,
+    tenant_id: str,
+    name: str,
+    email: str,
+    group_id: Optional[str] = None,
+) -> Tuple[Dict[str, Any], str]:
+    """Create a student in MongoDB with auto-generated credentials and optional group link."""
+    clean_name = name.strip()
+    clean_email = email.strip().lower()
+    if len(clean_name) < 2:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Student name must be at least 2 characters")
+
+    group_doc: Optional[Dict[str, Any]] = None
+    target_gid = group_id.strip() if group_id else None
+    if target_gid:
+        group_doc = db.batches.find_one({"tenant_id": tenant_id, "group_id": target_gid}, {"_id": 0})
+        if not group_doc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Target group not found in your organization")
+
+    ensure_unique_email_in_scope(db, tenant_id, clean_email, group_doc["group_id"] if group_doc else None)
+
+    username = generate_unique_username(db, tenant_id, clean_name)
+    raw_password = f"{username}@123"
+    now = datetime.now(timezone.utc).isoformat()
+
+    target_group_id = group_doc["group_id"] if group_doc else None
+    effective = resolve_effective_student_settings(db, tenant_id, group_id=target_group_id)
+
+    doc: Dict[str, Any] = {
+        "tenant_id": tenant_id,
+        "username": username,
+        "name": clean_name,
+        "email": clean_email,
+        "role": "student",
+        "group_id": target_group_id,
+        "group_name": group_doc["name"] if group_doc else None,
+        "max_attempts": effective["max_attempts"],
+        "attempts_taken": 0,
+        "is_terminated": False,
+        "face_registered": False,
+        "face_descriptor": [],
+        "is_active": True,
+        "password_hash": hash_password(raw_password),
+        "created_at": now,
+    }
+    db.users.insert_one(doc)
+
+    if group_doc:
+        db.batches.update_one(
+            {"tenant_id": tenant_id, "group_id": group_doc["group_id"]},
+            {"$addToSet": {"students": username}, "$set": {"updated_at": now}},
+        )
+
+    doc.pop("password_hash", None)
+    doc.pop("_id", None)
+    return doc, raw_password
+
+
+def update_student_record(
+    db: Any,
+    tenant_id: str,
+    username: str,
+    *,
+    name: Optional[str] = None,
+    email: Optional[str] = None,
+    max_attempts: Optional[int] = None,
+    is_terminated: Optional[bool] = None,
+    reset_face_id: bool = False,
+    reset_attempts: bool = False,
+    group_id_provided: bool = False,
+    group_id: Optional[str] = None,
+    preferred_categories: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+    """Update a student's profile, group assignment, attempts, or Face ID state in MongoDB."""
+    existing = db.users.find_one({"tenant_id": tenant_id, "username": username, "role": "student"}, {"_id": 0})
+    if not existing:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Student not found in your organization")
+
+    now = datetime.now(timezone.utc).isoformat()
+    set_fields: Dict[str, Any] = {"updated_at": now}
+
+    if name is not None and name.strip():
+        set_fields["name"] = name.strip()
+    target_email = email.strip().lower() if (email is not None and email.strip()) else existing.get("email", "")
+    target_gid = (group_id.strip() if group_id else None) if group_id_provided else existing.get("group_id")
+    if (email is not None and email.strip()) or group_id_provided:
+        ensure_unique_email_in_scope(db, tenant_id, target_email, target_gid, exclude_username=username)
+    if email is not None and email.strip():
+        set_fields["email"] = target_email
+    if max_attempts is not None:
+        set_fields["max_attempts"] = max_attempts
+    if is_terminated is not None:
+        set_fields["is_terminated"] = is_terminated
+    if reset_attempts:
+        set_fields["attempts_taken"] = 0
+        set_fields["is_terminated"] = False
+    if reset_face_id:
+        if existing.get("face_photo_path"):
+            _remove_student_upload_file(existing["face_photo_path"])
+        set_fields["face_registered"] = False
+        set_fields["face_descriptor"] = []
+        set_fields["face_photo_path"] = ""
+    if preferred_categories is not None:
+        set_fields["preferred_categories"] = [c.strip() for c in preferred_categories if c.strip()]
+
+    if group_id_provided:
+        old_gid = existing.get("group_id")
+        if old_gid and old_gid != group_id:
+            db.batches.update_one(
+                {"tenant_id": tenant_id, "group_id": old_gid},
+                {"$pull": {"students": username}, "$set": {"updated_at": now}},
+            )
+        if group_id:
+            target_group = db.batches.find_one({"tenant_id": tenant_id, "group_id": group_id}, {"_id": 0})
+            if not target_group:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Target group not found")
+            set_fields["group_id"] = target_group["group_id"]
+            set_fields["group_name"] = target_group["name"]
+            db.batches.update_one(
+                {"tenant_id": tenant_id, "group_id": target_group["group_id"]},
+                {"$addToSet": {"students": username}, "$set": {"updated_at": now}},
+            )
+        else:
+            set_fields["group_id"] = None
+            set_fields["group_name"] = None
+
+    db.users.update_one({"tenant_id": tenant_id, "username": username, "role": "student"}, {"$set": set_fields})
+    updated = db.users.find_one(
+        {"tenant_id": tenant_id, "username": username, "role": "student"},
+        {"_id": 0, "password_hash": 0, "face_descriptor": 0, "face_descriptors": 0},
+    )
+    return updated or {}
+
+
+def _remove_student_upload_file(file_ref: Optional[str]) -> None:
+    """Safely delete a student media/face file if it resides inside uploads_dir."""
+    if not file_ref:
+        return
+    cleaned = file_ref.strip()
+    if cleaned.startswith("/uploads/"):
+        cleaned = cleaned[len("/uploads/"):]
+    cleaned = cleaned.lstrip("/\\")
+    if not cleaned:
+        return
+    base = settings.uploads_dir.resolve()
+    target = (base / cleaned).resolve()
+    if str(target).startswith(str(base)) and target.exists() and target.is_file():
+        target.unlink(missing_ok=True)
+
+
+def delete_student_record(db: Any, tenant_id: str, username: str) -> None:
+    """Delete a student and ALL associated MongoDB records and uploaded media files."""
+    existing = db.users.find_one(
+        {"tenant_id": tenant_id, "username": username, "role": "student"},
+        {"_id": 0, "username": 1, "face_photo_path": 1, "face_image_url": 1},
+    )
+    if existing is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Student not found in your organization")
+
+    # Collect physical files from user profile, submissions, and recordings before deleting rows
+    files_to_remove: List[str] = []
+    for key in ("face_photo_path", "face_image_url"):
+        if existing.get(key):
+            files_to_remove.append(existing[key])
+
+    for col_name in ("submissions", "exam_recordings", "screen_recordings"):
+        for doc in db[col_name].find({"tenant_id": tenant_id, "username": username}, {"_id": 0}):
+            for fkey in ("video_file", "screen_file", "audio_file", "image_url"):
+                if isinstance(doc.get(fkey), str):
+                    files_to_remove.append(doc[fkey])
+
+    for fpath in files_to_remove:
+        _remove_student_upload_file(fpath)
+
+    # Wipe all MongoDB records for this student within the organization
+    db.users.delete_one({"tenant_id": tenant_id, "username": username, "role": "student"})
+    db.batches.update_many({"tenant_id": tenant_id, "students": username}, {"$pull": {"students": username}})
+    db.timetables.delete_many({"tenant_id": tenant_id, "target_id": username})
+    db.sessions.delete_many({"tenant_id": tenant_id, "username": username})
+    db.exam_sessions.delete_many({"tenant_id": tenant_id, "username": username})
+    db.login_attempts.delete_many({"tenant_id": tenant_id, "username": username})
+    db.live_exams.delete_many({"tenant_id": tenant_id, "username": username})
+    db.proctoring_logs.delete_many({"tenant_id": tenant_id, "username": username})
+    db.submissions.delete_many({"tenant_id": tenant_id, "username": username})
+    db.evaluations.delete_many({"tenant_id": tenant_id, "username": username})
+    db.session_logs.delete_many({"tenant_id": tenant_id, "username": username})
+    db.exam_recordings.delete_many({"tenant_id": tenant_id, "username": username})
+    db.screen_recordings.delete_many({"tenant_id": tenant_id, "username": username})
+
+
+def get_student_full_profile(db: Any, tenant_id: str, username: str) -> Dict[str, Any]:
+    """Fetch a student's complete profile, schedule, attempt history, and org categories."""
+    student = db.users.find_one(
+        {"tenant_id": tenant_id, "username": username, "role": "student"},
+        {"_id": 0, "password_hash": 0, "face_descriptor": 0, "face_descriptors": 0},
+    )
+    if not student:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Student not found in your organization")
+
+    resolved_tt = resolve_student_timetable(db, tenant_id, student)
+    schedule = resolved_tt.get("schedule")
+    if schedule and resolved_tt.get("source"):
+        schedule = {**schedule, "source": resolved_tt["source"]}
+
+    raw_subs = list(
+        db.submissions.find({"tenant_id": tenant_id, "username": username}, {"_id": 0}).sort("submitted_at", -1)
+    )
+    evals_by_sid = {
+        e["session_id"]: e
+        for e in db.evaluations.find({"tenant_id": tenant_id, "username": username}, {"_id": 0})
+        if e.get("session_id")
+    }
+    sessions_by_sid = {
+        s["session_id"]: s
+        for s in db.exam_sessions.find({"tenant_id": tenant_id, "username": username}, {"_id": 0})
+        if s.get("session_id")
+    }
+
+    grouped_subs: Dict[str, List[Dict[str, Any]]] = {}
+    for sub in raw_subs:
+        sid = sub.get("session_id") or "default"
+        grouped_subs.setdefault(sid, []).append(sub)
+
+    all_sids = list(
+        dict.fromkeys(list(sessions_by_sid.keys()) + list(grouped_subs.keys()) + list(evals_by_sid.keys()))
+    )
+    history: List[Dict[str, Any]] = []
+    for idx, sid in enumerate(all_sids, start=1):
+        sess = sessions_by_sid.get(sid) or {}
+        ev = evals_by_sid.get(sid) or {}
+        subs = grouped_subs.get(sid) or []
+        scored_vals = [float(s["score"]) for s in subs if isinstance(s.get("score"), (int, float))]
+        avg_sub = round(sum(scored_vals) / len(scored_vals), 1) if scored_vals else None
+        fin = ev.get("final_result") or {}
+        score_val = fin.get("adjusted_score") if fin.get("adjusted_score") is not None else avg_sub
+        decision_val = fin.get("decision") or (subs[0].get("decision") if subs else None) or sess.get("status")
+        submitted_ts = (
+            ev.get("evaluated_at")
+            or (subs[0].get("submitted_at") if subs else None)
+            or sess.get("ended_at")
+            or sess.get("started_at")
+        )
+        history.append(
+            {
+                "session_id": sid,
+                "attempt_number": sess.get("attempt_number") or (subs[0].get("attempt_number") if subs else idx),
+                "score": score_val,
+                "decision": decision_val,
+                "evaluation_status": ev.get("status") or sess.get("evaluation_status") or ("done" if fin else "pending"),
+                "questions_answered": len(subs),
+                "submitted_at": submitted_ts,
+            }
+        )
+    history.sort(key=lambda h: str(h.get("submitted_at") or ""), reverse=True)
+    category_options = get_scoped_category_metadata(db, tenant_id, group_id=student.get("group_id"))
+    categories = [c["name"] for c in category_options]
+
+    # Filter out any preferred_categories that were completely deleted from db.categories
+    existing_cat_names = {
+        d["name"] for d in db.categories.find({"tenant_id": tenant_id}, {"_id": 0, "name": 1})
+    }
+    if student.get("preferred_categories"):
+        student["preferred_categories"] = [
+            c for c in student["preferred_categories"] if c in existing_cat_names or c in categories
+        ]
+
+    return {
+        "profile": student,
+        "schedule": schedule,
+        "history": history,
+        "available_categories": categories,
+        "category_options": category_options,
+    }
+
+
+def bulk_import_students_records(
+    db: Any,
+    tenant_id: str,
+    raw_bytes: bytes,
+    filename: str,
+    group_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Bulk import students from CSV or Excel (.xlsx), optionally auto-assigning to a group."""
+    rows = parse_spreadsheet_rows(raw_bytes, filename)
+
+    created, skipped, errors = 0, 0, []
+    for idx, row in enumerate(rows, start=2):
+        name = row.get("name") or row.get("full name") or row.get("student name") or ""
+        email = (row.get("email") or row.get("email id") or "").strip().lower()
+        if len(name.strip()) < 2 or "@" not in email:
+            errors.append(f"Row {idx}: valid name and email are required")
+            continue
+        try:
+            create_student_record(db=db, tenant_id=tenant_id, name=name, email=email, group_id=group_id)
+            created += 1
+        except HTTPException as exc:
+            if exc.status_code == status.HTTP_409_CONFLICT:
+                skipped += 1
+            else:
+                errors.append(f"Row {idx}: {exc.detail}")
+
+    return {"success": True, "created": created, "skipped": skipped, "errors": errors}

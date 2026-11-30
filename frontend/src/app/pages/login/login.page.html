@@ -1,0 +1,86 @@
+<div class="login-wrapper">
+  <div class="left-panel">
+    <div class="brand">
+      <img [src]="brand.logoPath" [alt]="brand.appName" class="brand-logo" />
+      <span class="brand-name">{{ brand.appName }}</span>
+    </div>
+    <div class="hero">
+      <h1>Smarter interviews,<br /><span>better decisions</span></h1>
+      <p>
+        Isolated multi-tenant portals for Students, Companies &amp; Colleges, and Platform Super Admin—protected
+        by server-side Session IDs and JWT guards.
+      </p>
+    </div>
+  </div>
+
+  <div class="right-panel">
+    <div class="login-card">
+      <div class="card-logo">
+        <img [src]="brand.logoPath" [alt]="brand.appName" />
+      </div>
+      <h2>Sign In</h2>
+      <p class="sub">Choose your portal to continue.</p>
+
+      <!-- 3 Role Portals -->
+      <div class="portal-tabs">
+        <button type="button" [class.active]="activePortal === 'student'" (click)="selectPortal('student')">
+          Student
+        </button>
+        <button type="button" [class.active]="activePortal === 'admin'" (click)="selectPortal('admin')">
+          Company / College
+        </button>
+        <button type="button" [class.active]="activePortal === 'super_admin'" (click)="selectPortal('super_admin')">
+          Super Admin
+        </button>
+      </div>
+
+      <div class="form-group" *ngIf="activePortal !== 'super_admin'">
+        <label for="tenantId">Organization ID</label>
+        <input
+          id="tenantId"
+          type="text"
+          [(ngModel)]="tenantId"
+          placeholder="e.g. default or acme_corp"
+          (keydown.enter)="attemptLogin()"
+        />
+      </div>
+
+      <div class="form-group">
+        <label for="username">Username</label>
+        <input
+          id="username"
+          type="text"
+          [(ngModel)]="username"
+          placeholder="Enter username"
+          (keydown.enter)="attemptLogin()"
+          autocomplete="username"
+        />
+      </div>
+
+      <div class="form-group">
+        <label for="password">Password</label>
+        <div class="password-box">
+          <input
+            id="password"
+            [type]="showPassword ? 'text' : 'password'"
+            [(ngModel)]="password"
+            placeholder="••••••••"
+            (keydown.enter)="attemptLogin()"
+            autocomplete="current-password"
+          />
+          <button type="button" class="toggle-btn" (click)="togglePassword()">
+            {{ showPassword ? 'Hide' : 'Show' }}
+          </button>
+        </div>
+      </div>
+
+      <button type="button" class="btn-submit" (click)="attemptLogin()" [disabled]="isLoading">
+        {{ isLoading ? 'Signing in...' : 'Sign In' }}
+      </button>
+
+      <div class="error-box" *ngIf="errorMessage">
+        {{ errorMessage }}
+      </div>
+    </div>
+  </div>
+</div>

@@ -1,0 +1,211 @@
+import { Component, EventEmitter, Input, Output, inject } from '@angular/core';
+import { CommonModule } from '@angular/common';
+import { FormsModule } from '@angular/forms';
+import { AdminService } from '../../../services/admin.service';
+
+@Component({
+  selector: 'app-admin-settings',
+  standalone: true,
+  imports: [CommonModule, FormsModule],
+  template: `
+    <div class="settings-stack">
+      <!-- Card 1: Live Video & Interview Conferencing -->
+      <div class="panel">
+        <div class="card-head">
+          <div>
+            <h2>Live Video &amp; Interview Conferencing</h2>
+            <p class="sub">Set your default interview mode and permanent meeting links for all students.</p>
+          </div>
+          <span class="active-chip">
+            {{ settings.conferencing_provider === 'zoom' ? 'Zoom Active' :
+               settings.conferencing_provider === 'google_meet' ? 'Google Meet Active' :
+               settings.conferencing_provider === 'teams' ? 'MS Teams Active' : 'Web Portal Active' }}
+          </span>
+        </div>
+
+        <div class="field" style="max-width: 340px; margin-bottom: 16px;">
+          <label>Default Interview Mode</label>
+          <select [(ngModel)]="settings.conferencing_provider">
+            <option value="web_portal">Web Portal (Browser Exam)</option>
+            <option value="zoom">Zoom Video Meeting</option>
+            <option value="google_meet">Google Meet</option>
+            <option value="teams">Microsoft Teams</option>
+          </select>
+        </div>
+
+        <div class="three-col-grid">
+          <div class="field">
+            <label>Zoom Meeting Link</label>
+            <input type="url" [(ngModel)]="settings.zoom_meeting_link" placeholder="https://zoom.us/j/1234567890?pwd=..." />
+          </div>
+          <div class="field">
+            <label>Google Meet Link</label>
+            <input type="url" [(ngModel)]="settings.google_meet_link" placeholder="https://meet.google.com/abc-defg-hij" />
+          </div>
+          <div class="field">
+            <label>Microsoft Teams Link</label>
+            <input type="url" [(ngModel)]="settings.teams_meeting_link" placeholder="https://teams.microsoft.com/l/meetup-join/..." />
+          </div>
+        </div>
+      </div>
+
+      <!-- Card 2: Interview Timer & Input Methods -->
+      <div class="panel">
+        <div class="card-head">
+          <div>
+            <h2>Interview Timer &amp; Input Methods</h2>
+            <p class="sub">Time allowed per question and whether candidates can type answers.</p>
+          </div>
+          <div class="clock-preview">{{ formatTimerPreview(settings.question_timer_sec) }}</div>
+        </div>
+
+        <label class="field-lbl">Time Per Question Presets</label>
+        <div class="preset-row">
+          <button type="button" class="preset-btn" [class.active]="settings.question_timer_sec === 60" (click)="settings.question_timer_sec = 60">1 min</button>
+          <button type="button" class="preset-btn" [class.active]="settings.question_timer_sec === 120" (click)="settings.question_timer_sec = 120">2 min</button>
+          <button type="button" class="preset-btn" [class.active]="settings.question_timer_sec === 180" (click)="settings.question_timer_sec = 180">3 min</button>
+          <button type="button" class="preset-btn" [class.active]="settings.question_timer_sec === 300" (click)="settings.question_timer_sec = 300">5 min</button>
+          <button type="button" class="preset-btn" [class.active]="settings.question_timer_sec === 600" (click)="settings.question_timer_sec = 600">10 min</button>
+          <button type="button" class="preset-btn" [class.active]="settings.question_timer_sec === 900" (click)="settings.question_timer_sec = 900">15 min</button>
+        </div>
+
+        <div class="form-grid" style="margin-top: 14px;">
+          <div class="field">
+            <label>Custom Timer (seconds)</label>
+            <input type="number" min="30" max="3600" step="30" [(ngModel)]="settings.question_timer_sec" />
+          </div>
+          <div class="field">
+            <label>Input Method (Keyboard Typing)</label>
+            <select [(ngModel)]="settings.allow_typing">
+              <option [ngValue]="true">Allow Keyboard Typing + Voice Mic</option>
+              <option [ngValue]="false">Voice Mic Only (Read-Only Textbox)</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <!-- Card 3: Student Defaults & Scoring Thresholds -->
+      <div class="panel">
+        <h2>Student Defaults &amp; Thresholds</h2>
+        <p class="sub">Default attempt limits, proctoring warnings, and evaluation score cutoffs.</p>
+        <div class="form-grid">
+          <div class="field">
+            <label>Default Max Attempts</label>
+            <input type="number" min="1" max="20" [(ngModel)]="settings.max_attempts_default" />
+          </div>
+          <div class="field">
+            <label>Max Proctoring Warnings</label>
+            <input type="number" min="1" max="20" [(ngModel)]="settings.max_warnings" />
+          </div>
+          <div class="field">
+            <label>Pass Score Threshold (%)</label>
+            <input type="number" min="1" max="100" [(ngModel)]="settings.pass_score_threshold" />
+          </div>
+          <div class="field">
+            <label>Excellent Score Threshold (%)</label>
+            <input type="number" min="1" max="100" [(ngModel)]="settings.excellent_score_threshold" />
+          </div>
+        </div>
+      </div>
+
+      <div class="msg-ok" *ngIf="msg">{{ msg }}</div>
+      <div class="msg-err" *ngIf="err">{{ err }}</div>
+
+      <div class="actions-bar">
+        <button type="button" class="btn-secondary" (click)="reset()" [disabled]="saving">Reset to Defaults</button>
+        <button type="button" class="btn-primary" (click)="save()" [disabled]="saving">
+          {{ saving ? 'Saving...' : 'Save Settings' }}
+        </button>
+      </div>
+    </div>
+  `,
+  styles: [`
+    .settings-stack { display: flex; flex-direction: column; gap: 18px; }
+    .panel { background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: 14px; padding: 20px; h2 { margin: 0 0 4px; font-size: 1.15rem; } .sub { margin: 0 0 16px; color: var(--text-secondary); font-size: 0.88rem; } }
+    .card-head { display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 12px; margin-bottom: 10px; }
+    .active-chip { font-size: 0.78rem; font-weight: 700; padding: 5px 12px; border-radius: 999px; background: var(--accent-soft); color: var(--accent-text); }
+    .clock-preview { font-family: monospace; font-size: 1.35rem; font-weight: 700; padding: 6px 14px; border-radius: 10px; background: var(--bg-primary); border: 1px solid var(--border-color); color: var(--accent-text); }
+    .field-lbl { display: block; font-size: 0.82rem; font-weight: 700; color: var(--text-secondary); margin-bottom: 8px; }
+    .preset-row { display: flex; flex-wrap: wrap; gap: 8px; }
+    .preset-btn {
+      padding: 8px 14px; border-radius: 8px; border: 1px solid var(--border-color);
+      background: var(--bg-primary); color: var(--text-secondary); font-weight: 600; font-size: 0.86rem; cursor: pointer;
+      &.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+    }
+    .zoom-box { margin-top: 16px; padding: 16px; border-radius: 12px; background: var(--bg-primary); border: 1px solid var(--border-color); }
+    .zoom-head { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; small { color: var(--text-muted); } }
+    .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 14px; }
+    .three-col-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; @media (max-width: 900px) { grid-template-columns: 1fr; } }
+    .full-span { grid-column: 1 / -1; }
+    .field { label { display: block; font-size: 0.84rem; font-weight: 600; color: var(--text-secondary); margin-bottom: 5px; } input, select { width: 100%; box-sizing: border-box; padding: 9px 11px; border-radius: 8px; border: 1px solid var(--border-color); background: var(--bg-secondary); color: var(--text-primary); } }
+    .secret-wrap { position: relative; input { padding-right: 40px; } }
+    .eye-btn { position: absolute; right: 8px; top: 50%; transform: translateY(-50%); background: transparent; border: none; color: var(--text-secondary); cursor: pointer; display: inline-flex; padding: 4px; }
+    .zoom-test-row { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin-top: 14px; }
+    .ok-txt { color: #10b981; font-weight: 600; font-size: 0.88rem; }
+    .err-txt { color: var(--danger); font-weight: 600; font-size: 0.88rem; }
+    .actions-bar { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 12px; }
+    .btn-primary { padding: 11px 22px; border: none; border-radius: 8px; background: var(--accent); color: #fff; font-weight: 600; cursor: pointer; &:disabled { opacity: 0.6; cursor: not-allowed; } }
+    .btn-secondary { padding: 10px 18px; border: 1px solid var(--border-color); border-radius: 8px; background: var(--bg-secondary); color: var(--text-primary); font-weight: 600; cursor: pointer; &:disabled { opacity: 0.6; cursor: not-allowed; } }
+    .msg-ok { padding: 10px 12px; border-radius: 8px; background: rgba(16,185,129,0.14); color: #10b981; font-size: 0.88rem; }
+    .msg-err { padding: 10px 12px; border-radius: 8px; background: rgba(239,68,68,0.14); color: var(--danger); font-size: 0.88rem; }
+  `],
+})
+export class AdminSettingsComponent {
+  @Input() settings: any = {
+    conferencing_provider: 'web_portal',
+    zoom_meeting_link: '',
+    google_meet_link: '',
+    teams_meeting_link: '',
+    question_timer_sec: 300,
+    allow_typing: true,
+    max_attempts_default: 3,
+    max_warnings: 5,
+    pass_score_threshold: 55,
+    excellent_score_threshold: 70,
+  };
+  @Output() changed = new EventEmitter<void>();
+
+  private adminService = inject(AdminService);
+  saving = false;
+  msg = '';
+  err = '';
+
+  formatTimerPreview(seconds: number): string {
+    if (!seconds || seconds < 0) return '00:00';
+    const m = Math.floor(seconds / 60);
+    const s = seconds % 60;
+    return `${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
+  }
+
+  async save(): Promise<void> {
+    this.saving = true;
+    this.msg = '';
+    this.err = '';
+    try {
+      const res = await this.adminService.saveExamSettings(this.settings);
+      if (res?.settings) Object.assign(this.settings, res.settings);
+      this.msg = res?.message || 'Organization exam settings saved.';
+      this.changed.emit();
+    } catch (err: any) {
+      this.err = err?.error?.detail?.[0]?.msg || err?.error?.detail || 'Failed to save settings.';
+    } finally {
+      this.saving = false;
+    }
+  }
+
+  async reset(): Promise<void> {
+    this.saving = true;
+    this.msg = '';
+    this.err = '';
+    try {
+      const res = await this.adminService.resetExamSettings();
+      if (res?.settings) Object.assign(this.settings, res.settings);
+      this.msg = res?.message || 'Settings reset to defaults.';
+      this.changed.emit();
+    } catch (err: any) {
+      this.err = err?.error?.detail || 'Failed to reset settings.';
+    } finally {
+      this.saving = false;
+    }
+  }
+}

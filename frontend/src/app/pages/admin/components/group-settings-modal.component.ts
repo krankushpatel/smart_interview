@@ -1,0 +1,156 @@
+import { Component, EventEmitter, Input, OnChanges, Output, inject } from '@angular/core';
+import { CommonModule } from '@angular/common';
+import { FormsModule } from '@angular/forms';
+import { AdminService, CategoryOption, GroupRow, GroupSettings } from '../../../services/admin.service';
+import { CategoryPickerComponent } from './category-picker.component';
+
+@Component({
+  selector: 'app-group-settings-modal',
+  standalone: true,
+  imports: [CommonModule, FormsModule, CategoryPickerComponent],
+  template: `
+    <div class="modal-backdrop" *ngIf="open && group" (click)="closed.emit()">
+      <div class="modal-box" (click)="$event.stopPropagation()">
+        <div class="modal-head">
+          <div>
+            <h3>Group Settings</h3>
+            <span class="sub-hint">{{ hasCustomOverride ? 'Custom Group Override (applies only to this group)' : 'Using Organization Defaults' }}</span>
+          </div>
+          <span class="pill">{{ group.name }}</span>
+        </div>
+
+        <div class="grid-2">
+          <div class="field">
+            <label>Total Questions</label>
+            <input type="number" min="1" max="100" [(ngModel)]="settings.total_questions" />
+          </div>
+          <div class="field">
+            <label>Question Timer (sec)</label>
+            <input type="number" min="30" max="3600" [(ngModel)]="settings.question_timer_sec" />
+          </div>
+          <div class="field">
+            <label>Max Attempts</label>
+            <input type="number" min="1" max="20" [(ngModel)]="settings.max_attempts" />
+          </div>
+        </div>
+
+        <label class="check-row">
+          <input type="checkbox" [(ngModel)]="settings.allow_typing" />
+          <span>Allow typed answers (only for this group)</span>
+        </label>
+
+        <div class="field">
+          <label>Question Categories for This Group</label>
+          <app-category-picker
+            [options]="categoryOptions"
+            [(selected)]="settings.selected_categories"
+            [showSaveButton]="false"
+          ></app-category-picker>
+        </div>
+
+        <div class="msg-err" *ngIf="err">{{ err }}</div>
+        <div class="modal-actions">
+          <button type="button" class="btn-secondary" *ngIf="hasCustomOverride" [disabled]="saving" (click)="resetToOrg()">
+            Reset to Org Defaults
+          </button>
+          <div style="flex: 1"></div>
+          <button type="button" class="btn-secondary" (click)="closed.emit()">Cancel</button>
+          <button type="button" class="btn-primary" [disabled]="saving" (click)="save()">
+            {{ saving ? 'Saving...' : 'Save Settings' }}
+          </button>
+        </div>
+      </div>
+    </div>
+  `,
+  styles: [`
+    .modal-backdrop { position: fixed; inset: 0; background: rgba(2,6,23,0.72); display: flex; align-items: center; justify-content: center; padding: 16px; z-index: 225; }
+    .modal-box { width: 100%; max-width: 520px; background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: 14px; padding: 22px; max-height: 90vh; overflow-y: auto; }
+    .modal-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; margin-bottom: 14px; h3 { margin: 0 0 2px; } }
+    .sub-hint { font-size: 0.78rem; color: var(--text-muted); }
+    .pill { font-size: 0.78rem; font-weight: 600; padding: 4px 10px; border-radius: 999px; background: rgba(59,130,246,0.14); color: var(--accent); }
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; }
+    .field { margin-bottom: 12px; label { display: block; font-size: 0.84rem; font-weight: 600; color: var(--text-secondary); margin-bottom: 5px; } input { width: 100%; box-sizing: border-box; padding: 9px 11px; border-radius: 8px; border: 1px solid var(--border-color); background: var(--bg-primary); color: var(--text-primary); } }
+    .check-row { display: flex; align-items: center; gap: 8px; font-size: 0.86rem; color: var(--text-secondary); margin: 4px 0 14px; cursor: pointer; }
+    .chips { display: flex; flex-wrap: wrap; gap: 8px; }
+    .chip { padding: 5px 12px; border-radius: 999px; border: 1px solid var(--border-color); background: var(--bg-primary); color: var(--text-secondary); font-size: 0.82rem; font-weight: 600; cursor: pointer; &.selected { background: var(--accent); color: #fff; border-color: var(--accent); } }
+    .msg-err { margin-bottom: 10px; padding: 10px; border-radius: 8px; background: rgba(239,68,68,0.14); color: var(--danger); font-size: 0.86rem; }
+    .modal-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+    .btn-primary { padding: 9px 16px; border: none; border-radius: 8px; background: var(--accent); color: #fff; font-weight: 600; cursor: pointer; }
+    .btn-secondary { padding: 9px 14px; border: 1px solid var(--border-color); border-radius: 8px; background: var(--bg-primary); color: var(--text-primary); font-weight: 600; cursor: pointer; }
+  `],
+})
+export class GroupSettingsModalComponent implements OnChanges {
+  @Input() open = false;
+  @Input() group: GroupRow | null = null;
+  @Output() closed = new EventEmitter<void>();
+  @Output() saved = new EventEmitter<void>();
+
+  private adminService = inject(AdminService);
+
+  categoryOptions: CategoryOption[] = [];
+  hasCustomOverride = false;
+  settings: GroupSettings = {
+    allow_typing: true,
+    question_timer_sec: 300,
+    total_questions: 10,
+    max_attempts: 3,
+    selected_categories: [],
+  };
+  saving = false;
+  err = '';
+
+  async ngOnChanges(): Promise<void> {
+    if (this.open && this.group) {
+      this.err = '';
+      this.hasCustomOverride = Boolean(this.group.settings);
+      try {
+        const [catRes, orgRes] = await Promise.all([
+          this.adminService.getScopedCategories(this.group.group_id),
+          this.adminService.getExamSettings(),
+        ]);
+        this.categoryOptions = catRes.categories || [];
+        const org = orgRes?.settings || {};
+        const s = this.group.settings;
+        this.settings = {
+          allow_typing: s?.allow_typing ?? org.allow_typing ?? true,
+          question_timer_sec: s?.question_timer_sec ?? org.question_timer_sec ?? 300,
+          total_questions: s?.total_questions ?? org.total_questions ?? 10,
+          max_attempts: s?.max_attempts ?? org.max_attempts_default ?? 3,
+          selected_categories: [...(s?.selected_categories || [])],
+        };
+      } catch {
+        this.categoryOptions = [];
+      }
+    }
+  }
+
+  async save(): Promise<void> {
+    if (!this.group) return;
+    this.err = '';
+    this.saving = true;
+    try {
+      await this.adminService.saveGroupSettings(this.group.group_id, this.settings);
+      this.saved.emit();
+      this.closed.emit();
+    } catch (e: any) {
+      this.err = e?.error?.detail || 'Could not save group settings.';
+    } finally {
+      this.saving = false;
+    }
+  }
+
+  async resetToOrg(): Promise<void> {
+    if (!this.group) return;
+    this.err = '';
+    this.saving = true;
+    try {
+      await this.adminService.resetGroupSettings(this.group.group_id);
+      this.saved.emit();
+      this.closed.emit();
+    } catch (e: any) {
+      this.err = e?.error?.detail || 'Could not reset group settings.';
+    } finally {
+      this.saving = false;
+    }
+  }
+}

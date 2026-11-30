@@ -1,0 +1,870 @@
+"""Playwright Browser Worker for Isolated Bot Worker Pool."""
+from __future__ import annotations
+
+import asyncio
+import base64
+import io
+import json
+import logging
+import time
+from pathlib import Path
+from typing import Any, Awaitable, Callable, Dict, List, Optional
+
+from playwright.async_api import Browser, BrowserContext, Page, Playwright, async_playwright
+
+from .config import BotWorkerSettings, ROOT_DIR, bot_settings
+
+log = logging.getLogger("bot_worker.browser_worker")
+
+_INJECTED_DIR = Path(__file__).resolve().parent / "injected"
+_FACE_API_BUNDLE = ROOT_DIR / "frontend" / "src" / "assets" / "face-lib" / "face-api.min.js"
+_FACE_MODELS_DIR = ROOT_DIR / "frontend" / "src" / "assets" / "face-models"
+
+
+def _read_model_asset(filename: str) -> Optional[tuple[bytes, str]]:
+    """Load a local face-api model manifest or weight shard safely."""
+    if not filename or "/" in filename or "\\" in filename or ".." in filename:
+        return None
+    target = _FACE_MODELS_DIR / filename
+    if not target.exists() or not target.is_file():
+        return None
+    ct = "application/json" if filename.endswith(".json") else "application/octet-stream"
+    return (target.read_bytes(), ct)
+
+
+class BrowserWorker:
+    def __init__(
+        self,
+        config: Optional[BotWorkerSettings] = None,
+        *,
+        tenant_id: str = "default",
+        username: Optional[str] = None,
+        expected_descriptors: Optional[List[List[float]]] = None,
+        on_frame_cb: Optional[Callable[[str, str], Awaitable[None]]] = None,
+        on_webrtc_signal_cb: Optional[Callable[[Dict[str, Any]], Awaitable[None]]] = None,
+    ) -> None:
+        self.config = config or bot_settings
+        self.tenant_id = tenant_id
+        self.username = username
+        self._expected_descriptor = expected_descriptors
+        self._on_frame_cb = on_frame_cb
+        self._on_webrtc_signal_cb = on_webrtc_signal_cb
+
+        self._pw: Optional[Playwright] = None
+        self._browser: Optional[Browser] = None
+        self._context: Optional[BrowserContext] = None
+        self.page: Optional[Page] = None
+
+        self._camera_callback_registered = False
+        self._video_chunk_callback_registered = False
+        self._identity_callback_registered = False
+        self._last_identity_result: Optional[Dict[str, Any]] = None
+        self._identity_event_seq = 0
+        self._verify_page: Optional[Page] = None
+        self._verify_page_ready = False
+        self._last_verify_ts = 0.0
+        self._verifying_identity = False
+        self._verify_task: Optional[asyncio.Task] = None
+        self._active_video_target: Optional[Path] = None
+        self._cdp_session = None
+        self._screencast_active = False
+        self._screencast_task: Optional[asyncio.Task] = None
+        self._last_frame_face_status: Optional[Dict[str, Any]] = None
+        self._last_snapshot_b64: str = ""
+        self._last_direct_frame_ts: float = 0.0
+        self._intercom_frame = None
+
+    def _build_launch_args(self) -> list[str]:
+        return [
+            "--mute-audio",
+            "--use-fake-ui-for-media-stream",
+            "--autoplay-policy=no-user-gesture-required",
+            "--disable-blink-features=AutomationControlled",
+            "--disable-infobars",
+            "--no-sandbox",
+            "--disable-dev-shm-usage",
+            "--window-size=1280,720",
+            "--disable-background-timer-throttling",
+            "--disable-backgrounding-occluded-windows",
+            "--disable-renderer-backgrounding",
+        ]
+
+    async def start(self) -> Page:
+        if self.page:
+            return self.page
+        self._pw = await async_playwright().start()
+        args = self._build_launch_args()
+
+        canvas_js = (_INJECTED_DIR / "canvas_renderer.js").read_text(encoding="utf-8")
+        audio_js = (_INJECTED_DIR / "audio_tap.js").read_text(encoding="utf-8")
+        vtap_path = _INJECTED_DIR / "candidate_video_tap.js"
+        video_js = vtap_path.read_text(encoding="utf-8") if vtap_path.exists() else ""
+        intercom_path = _INJECTED_DIR / "intercom_bridge.js"
+        intercom_js = intercom_path.read_text(encoding="utf-8") if intercom_path.exists() else ""
+
+        channels = []
+        if self.config.browser_channel and self.config.browser_channel != "chromium":
+            channels.append(self.config.browser_channel)
+        for fb in ("chrome", "msedge", None):
+            if fb not in channels:
+                channels.append(fb)
+
+        last_err: Optional[Exception] = None
+        for ch in channels:
+            try:
+                kw: Dict[str, Any] = {"headless": self.config.headless, "args": args}
+                if ch:
+                    kw["channel"] = ch
+                self._browser = await self._pw.chromium.launch(**kw)
+                self._context = await self._browser.new_context(
+                    viewport={"width": 1280, "height": 720},
+                    permissions=["camera", "microphone"],
+                    user_agent=(
+                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+                    ),
+                )
+                break
+            except Exception as exc:
+                last_err = exc
+
+        if not self._context:
+            await self.stop()
+            raise RuntimeError(f"Could not launch browser: {last_err}")
+
+        cascade_path = _INJECTED_DIR / "facefinder.bin"
+        if cascade_path.exists():
+            b64_cas = base64.b64encode(cascade_path.read_bytes()).decode("ascii")
+            await self._context.add_init_script(f"window.__PICO_CASCADE_B64__ = '{b64_cas}';")
+        pico_path = _INJECTED_DIR / "pico.js"
+        if pico_path.exists():
+            await self._context.add_init_script(pico_path.read_text(encoding="utf-8"))
+
+        if self._expected_descriptor:
+            await self._context.add_init_script(
+                f"window.__EXPECTED_FACE_DESCRIPTOR__ = {json.dumps(self._expected_descriptor)};"
+            )
+        if _FACE_API_BUNDLE.exists():
+            await self._context.add_init_script("""
+            (() => {
+              if (window.__AI_BOT_FETCH_PATCHED__) return;
+              window.__AI_BOT_FETCH_PATCHED__ = true;
+              const origFetch = window.fetch.bind(window);
+              window.fetch = async (input, init) => {
+                const url = typeof input === 'string' ? input : (input && input.url) || '';
+                const prefix = '/__ai_bot_models__/';
+                const idx = url.indexOf(prefix);
+                if (idx !== -1 && typeof window.__fetchBotModelFile === 'function') {
+                  const fname = url.slice(idx + prefix.length).split('?')[0];
+                  const b64 = await window.__fetchBotModelFile(fname);
+                  if (!b64) return new Response(null, { status: 404 });
+                  const bin = atob(b64);
+                  const bytes = new Uint8Array(bin.length);
+                  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+                  const ct = fname.endsWith('.json') ? 'application/json' : 'application/octet-stream';
+                  return new Response(bytes, { status: 200, headers: { 'Content-Type': ct } });
+                }
+                return origFetch(input, init);
+              };
+            })();
+            """)
+            await self._context.add_init_script(_FACE_API_BUNDLE.read_text(encoding="utf-8"))
+
+        await self._context.add_init_script(canvas_js)
+        await self._context.add_init_script(audio_js)
+        if video_js:
+            await self._context.add_init_script(video_js)
+        if intercom_js:
+            await self._context.add_init_script(intercom_js)
+
+        self.page = await self._context.new_page()
+        await self._register_callbacks()
+        return self.page
+
+    async def _register_callbacks(self) -> None:
+        if not self._context or not self.page:
+            return
+
+        async def _fetch_model(filename: str) -> str:
+            asset = _read_model_asset(filename)
+            return base64.b64encode(asset[0]).decode("ascii") if asset else ""
+
+        async def _on_id_result(payload: Dict[str, Any]) -> None:
+            if isinstance(payload, dict):
+                self._identity_event_seq += 1
+                payload["seq"] = self._identity_event_seq
+                self._last_identity_result = payload
+                if "faceCount" in payload:
+                    self._last_frame_face_status = {
+                        "face_count": int(payload.get("faceCount") or 0),
+                        "has_face": bool(payload.get("hasFace", True)),
+                        "updated_at": time.monotonic(),
+                    }
+
+        async def _on_video_chunk(chunk_b64: str) -> None:
+            if chunk_b64 and self._active_video_target:
+                try:
+                    data = base64.b64decode(chunk_b64)
+                    if data:
+                        with open(self._active_video_target, "ab") as f:
+                            f.write(data)
+                except Exception:
+                    pass
+
+        async def _on_cam_frame(frame_data: str) -> None:
+            now_m = time.monotonic()
+            if frame_data:
+                self._last_snapshot_b64 = frame_data
+                self._last_direct_frame_ts = now_m
+                if self._on_frame_cb:
+                    asyncio.create_task(self._on_frame_cb(frame_data, ""))
+            if (
+                frame_data
+                and not self._verifying_identity
+                and (now_m - self._last_verify_ts) >= 4.0
+            ):
+                self._last_verify_ts = now_m
+                self._verify_task = asyncio.create_task(self._verify_camera_frame_identity(frame_data))
+
+        async def _fulfill_model_route(route) -> None:
+            fname = route.request.url.split("/")[-1].split("?")[0]
+            asset = _read_model_asset(fname)
+            if not asset:
+                await route.fulfill(status=404)
+                return
+            await route.fulfill(status=200, body=asset[0], content_type=asset[1])
+
+        try:
+            await self._context.route("**/__ai_bot_models__/**", _fulfill_model_route)
+        except Exception:
+            pass
+
+        async def _on_webrtc_signal(payload: Dict[str, Any]) -> None:
+            if isinstance(payload, dict) and self._on_webrtc_signal_cb:
+                asyncio.create_task(self._on_webrtc_signal_cb(payload))
+
+        for name, fn in (
+            ("__fetchBotModelFile", _fetch_model),
+            ("__onIdentityCheckResult", _on_id_result),
+            ("__onCandidateVideoChunk", _on_video_chunk),
+            ("__onCandidateCameraFrame", _on_cam_frame),
+            ("__onBotWebRtcSignal", _on_webrtc_signal),
+        ):
+            try:
+                await self._context.expose_function(name, fn)
+            except Exception:
+                pass
+
+    async def open_url(self, url: str, wait_until: str = "domcontentloaded", timeout_ms: int = 45000) -> None:
+        if not self.page:
+            await self.start()
+        assert self.page is not None
+        await self.page.goto(url, wait_until=wait_until, timeout=timeout_ms)
+
+    async def update_display(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        if not self.page:
+            return {"ok": False}
+        last: Dict[str, Any] = {"ok": False}
+        for frame in self.page.frames:
+            try:
+                res = await frame.evaluate(
+                    "(p) => window.__AI_INTERVIEWER_DISPLAY__ ? window.__AI_INTERVIEWER_DISPLAY__.update(p) : {ok: false}",
+                    payload,
+                )
+                if isinstance(res, dict) and res.get("ok"):
+                    last = res
+            except Exception:
+                continue
+        return last
+
+    async def show_welcome(self, candidate_name: str, total_questions: int, topic: str = "Technical Interview") -> Dict[str, Any]:
+        return await self.update_display({
+            "mode": "welcome",
+            "brandTitle": self.config.brand_title,
+            "candidateName": candidate_name,
+            "totalQuestions": total_questions,
+            "topic": topic,
+            "statusText": "Waiting for interview to start...",
+        })
+
+    async def show_question(
+        self,
+        *,
+        candidate_name: str,
+        q_index: int,
+        total_questions: int,
+        question_text: str,
+        time_limit_sec: int = 300,
+        topic: str = "Technical Assessment",
+    ) -> Dict[str, Any]:
+        return await self.update_display({
+            "mode": "question",
+            "brandTitle": self.config.brand_title,
+            "candidateName": candidate_name,
+            "questionIndex": q_index,
+            "totalQuestions": total_questions,
+            "questionText": question_text,
+            "timeLimitSec": time_limit_sec,
+            "resetTimer": True,
+            "topic": topic,
+            "statusText": "Listening... Type /submit when finished.",
+        })
+
+    async def show_transition(self, title: str, subtitle: str = "", icon: str = "✅", color: str = "#10b981") -> Dict[str, Any]:
+        return await self.update_display({
+            "mode": "transition",
+            "questionText": title,
+            "subtitle": subtitle,
+            "transitionIcon": icon,
+            "transitionColor": color,
+            "statusText": title,
+        })
+
+    async def show_completed(self, candidate_name: str) -> Dict[str, Any]:
+        return await self.update_display({
+            "mode": "completed",
+            "candidateName": candidate_name,
+            "statusText": "Interview completed. Evaluating responses...",
+        })
+
+    async def start_audio_segment(self, q_index: int) -> Dict[str, Any]:
+        if not self.page:
+            return {"ok": False}
+        best: Dict[str, Any] = {"ok": False}
+        for frame in self.page.frames:
+            try:
+                res = await frame.evaluate(
+                    "(idx) => window.__AI_INTERVIEWER_AUDIO__ ? window.__AI_INTERVIEWER_AUDIO__.startSegment(idx) : {ok: false}",
+                    q_index,
+                )
+                if isinstance(res, dict) and res.get("ok"):
+                    best = res
+            except Exception:
+                continue
+        return best
+
+    async def stop_audio_segment(self, save_path: Optional[Path] = None) -> Dict[str, Any]:
+        if not self.page:
+            return {"ok": False, "saved_path": None}
+        cands: List[Dict[str, Any]] = []
+        for frame in self.page.frames:
+            try:
+                res = await frame.evaluate(
+                    "async () => window.__AI_INTERVIEWER_AUDIO__ ? await window.__AI_INTERVIEWER_AUDIO__.stopSegment() : {ok: false}"
+                )
+                if isinstance(res, dict) and res.get("ok"):
+                    cands.append(res)
+            except Exception:
+                continue
+        if not cands:
+            return {"ok": False, "saved_path": None}
+        best = max(
+            cands,
+            key=lambda x: (1 if x.get("base64") else 0, float(x.get("maxRms") or 0), int(x.get("sizeBytes") or 0)),
+        )
+        b64 = best.pop("base64", "")
+        saved_file: Optional[str] = None
+        if save_path and b64:
+            save_path.parent.mkdir(parents=True, exist_ok=True)
+            save_path.write_bytes(base64.b64decode(b64))
+            saved_file = str(save_path)
+        best["saved_path"] = saved_file
+        return best
+
+    async def get_audio_status(self) -> Dict[str, Any]:
+        if not self.page:
+            return {"tappedTracks": 0, "recording": False}
+        agg_tracks = 0
+        latest_speech = 0
+        for frame in self.page.frames:
+            try:
+                st = await frame.evaluate("() => window.__AI_INTERVIEWER_AUDIO__ ? window.__AI_INTERVIEWER_AUDIO__.getStatus() : null")
+                if isinstance(st, dict):
+                    agg_tracks += int(st.get("tappedTracks") or 0)
+                    latest_speech = max(latest_speech, int(st.get("lastSpeechAt") or 0))
+            except Exception:
+                continue
+        ms_since = int(time.time() * 1000) - latest_speech if latest_speech else None
+        return {"tappedTracks": agg_tracks, "msSinceSpeech": ms_since}
+
+    async def start_candidate_video_recording(self, candidate_name: str, save_path: Path) -> None:
+        if not self.page:
+            return
+        self._active_video_target = save_path
+        save_path.parent.mkdir(parents=True, exist_ok=True)
+        save_path.write_bytes(b"")
+        for frame in self.page.frames:
+            try:
+                await frame.evaluate(
+                    "(name) => window.__AI_CANDIDATE_VIDEO__ ? window.__AI_CANDIDATE_VIDEO__.startRecording(name) : {ok: false}",
+                    candidate_name,
+                )
+            except Exception:
+                continue
+
+    async def stop_candidate_video_recording(self, save_path: Optional[Path] = None) -> Dict[str, Any]:
+        target = save_path or self._active_video_target
+        if self.page:
+            cands: List[Dict[str, Any]] = []
+            for frame in self.page.frames:
+                try:
+                    res = await frame.evaluate("async () => window.__AI_CANDIDATE_VIDEO__ ? await window.__AI_CANDIDATE_VIDEO__.stopRecording() : {ok: false}")
+                    if isinstance(res, dict) and res.get("ok"):
+                        cands.append(res)
+                except Exception:
+                    continue
+            if target and target.exists() and target.stat().st_size > 0:
+                return {"ok": True, "saved_path": str(target), "sizeBytes": target.stat().st_size}
+            if cands:
+                best = max(cands, key=lambda x: int(x.get("sizeBytes") or 0))
+                b64 = best.pop("base64", "")
+                if target and b64:
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(base64.b64decode(b64))
+                    return {"ok": True, "saved_path": str(target), "sizeBytes": target.stat().st_size}
+        if target and target.exists() and target.stat().st_size > 0:
+            return {"ok": True, "saved_path": str(target), "sizeBytes": target.stat().st_size}
+        return {"ok": False, "saved_path": None, "sizeBytes": 0}
+
+    @staticmethod
+    def merge_video_statuses(
+        frame_statuses: List[Dict[str, Any]],
+        cdp_face_status: Optional[Dict[str, Any]],
+        now_monotonic: float,
+    ) -> Dict[str, Any]:
+        """Select the active participant frame across main/iframes and fuse recent CDP face-api checks."""
+        if frame_statuses:
+            best = max(
+                frame_statuses,
+                key=lambda st: (
+                    1 if (st.get("hasActiveCandidateStream") and st.get("canvasPixelsValid", True)) else 0,
+                    1 if int(st.get("faceCount") or 0) > 0 else 0,
+                    1 if st.get("hasFace") else 0,
+                    int(st.get("frameCount") or 0),
+                ),
+            )
+            merged = dict(best)
+        else:
+            merged = {"hasActiveCandidateStream": False, "hasFace": True, "faceCount": 0}
+
+        fresh_cdp = (
+            cdp_face_status is not None
+            and (now_monotonic - float(cdp_face_status.get("updated_at") or 0.0)) <= 8.0
+        )
+        if fresh_cdp and cdp_face_status is not None:
+            cdp_fc = int(cdp_face_status.get("face_count") or 0)
+            if cdp_fc > 0:
+                merged["hasActiveCandidateStream"] = True
+                merged["hasFace"] = True
+                merged["faceCount"] = max(int(merged.get("faceCount") or 0), cdp_fc)
+                merged["multipleFaces"] = bool(merged["faceCount"] > 1)
+                merged["faceSource"] = "cdp-faceapi"
+            elif not merged.get("hasActiveCandidateStream") or not merged.get("hasFace"):
+                merged["hasFace"] = False
+                merged["faceCount"] = 0
+                merged["multipleFaces"] = False
+                merged["faceSource"] = "cdp-verified-0"
+        elif not merged.get("hasActiveCandidateStream"):
+            merged["hasFace"] = False
+            merged["faceCount"] = 0
+            merged["multipleFaces"] = False
+        else:
+            merged["multipleFaces"] = bool(merged.get("multipleFaces") or int(merged.get("faceCount") or 0) > 1)
+
+        return merged
+
+    async def get_candidate_video_status(self) -> Dict[str, Any]:
+        if not self.page:
+            return {"hasActiveCandidateStream": False, "hasFace": True, "faceCount": 0}
+        statuses: List[Dict[str, Any]] = []
+        for frame in self.page.frames:
+            try:
+                st = await frame.evaluate("() => window.__AI_CANDIDATE_VIDEO__ ? window.__AI_CANDIDATE_VIDEO__.getStatus() : null")
+                if isinstance(st, dict):
+                    statuses.append(st)
+            except Exception:
+                continue
+        return self.merge_video_statuses(statuses, self._last_frame_face_status, time.monotonic())
+
+    async def get_latest_snapshot(self) -> Optional[str]:
+        if self._last_snapshot_b64:
+            return self._last_snapshot_b64
+        if not self.page:
+            return None
+        for frame in self.page.frames:
+            try:
+                snap = await frame.evaluate(
+                    "() => window.__AI_CANDIDATE_VIDEO__ && window.__AI_CANDIDATE_VIDEO__.getSnapshotDataUrl ? window.__AI_CANDIDATE_VIDEO__.getSnapshotDataUrl() : null"
+                )
+                if isinstance(snap, str) and snap.startswith("data:image"):
+                    return snap
+            except Exception:
+                continue
+        return None
+
+    async def start_screencast_stream(self) -> None:
+        if not self.page or self._screencast_active or not self._context:
+            return
+        try:
+            self._cdp_session = await self._context.new_cdp_session(self.page)
+            self._screencast_active = True
+            self._screencast_task = asyncio.create_task(self._screencast_loop())
+        except Exception as exc:
+            log.debug("CDP screencast unavailable: %s", exc)
+
+    async def _get_candidate_tile_bbox(self) -> Optional[tuple[int, int, int, int]]:
+        """Locate the candidate video tile across main frame and child iframes (excluding bot/sharing/chat)."""
+        if not self.page:
+            return None
+        js_query = """
+        () => {
+            const isBadContainer = (el) => Boolean(el.closest(
+                '[data-ai-bot-display="true"], #ai-interviewer-display-canvas, ' +
+                '[data-self-name], [data-is-self="true"], [aria-label*="Your presentation"], .self-view, ' +
+                '[data-is-presentation="true"], [data-tid*="presentation"], [data-tid*="screenshare"], ' +
+                '[class*="presentation"], [class*="screenshare"], [class*="sharing"], ' +
+                '[class*="chat-container"], [data-testid*="chat"]'
+            ));
+            const best = [];
+            for (const v of Array.from(document.querySelectorAll('video'))) {
+                if (v.__isAiInterviewerBot || v.hasAttribute('data-ai-tapped-remote') || v.hasAttribute('data-ai-bot-virtual-preview')) continue;
+                if (v.readyState < 2 || v.videoWidth < 50 || isBadContainer(v)) continue;
+                const r = v.getBoundingClientRect();
+                if (r.width >= 90 && r.height >= 70) {
+                    best.push({ x: r.x, y: r.y, w: r.width, h: r.height, area: r.width * r.height, prio: 2 });
+                }
+            }
+            for (const c of Array.from(document.querySelectorAll('canvas'))) {
+                const idL = (c.id || '').toLowerCase();
+                const clsL = (typeof c.className === 'string' ? c.className : '').toLowerCase();
+                if (c.__isAiInterviewerBot || idL.includes('ai-interviewer') || idL.includes('sharing') || clsL.includes('sharing') || isBadContainer(c)) continue;
+                const isVideo = idL.includes('video') || idL.includes('speaker') || clsL.includes('video') || clsL.includes('speaker') || clsL.includes('gallery')
+                    || Boolean(c.closest('[class*="video-avatar"], [class*="gallery-video"], [class*="speaker-active"], [data-testid="video-player"]'));
+                if (!isVideo) continue;
+                const r = c.getBoundingClientRect();
+                if (r.width >= 100 && r.height >= 75) {
+                    best.push({ x: r.x, y: r.y, w: r.width, h: r.height, area: r.width * r.height, prio: 1 });
+                }
+            }
+            if (!best.length) return null;
+            best.sort((a, b) => (b.prio - a.prio) || (b.area - a.area));
+            return best[0];
+        }
+        """
+        best_global: Optional[tuple[int, int, int, int, int]] = None
+        for frame in self.page.frames:
+            try:
+                bbox = await frame.evaluate(js_query)
+                if not bbox or bbox.get("w", 0) < 90 or bbox.get("h", 0) < 70:
+                    continue
+                ox, oy = 0.0, 0.0
+                if frame != self.page.main_frame:
+                    try:
+                        fel = await frame.frame_element()
+                        fb = await fel.bounding_box()
+                        if fb:
+                            ox, oy = float(fb.get("x") or 0.0), float(fb.get("y") or 0.0)
+                    except Exception:
+                        pass
+                x1 = max(0, int(ox + float(bbox["x"])))
+                y1 = max(0, int(oy + float(bbox["y"])))
+                x2 = min(1280, x1 + int(bbox["w"]))
+                y2 = min(720, y1 + int(bbox["h"]))
+                if x2 - x1 >= 90 and y2 - y1 >= 70:
+                    cand = (int(bbox.get("prio") or 1), (x2 - x1) * (y2 - y1), x1, y1, x2, y2)
+                    if best_global is None or (cand[0], cand[1]) > (best_global[0], best_global[1]):
+                        best_global = (cand[0], cand[1], x1, y1, x2, y2)
+            except Exception:
+                continue
+        if best_global:
+            return (best_global[2], best_global[3], best_global[4], best_global[5])
+        return None
+
+    async def _screencast_loop(self) -> None:
+        scale = 0.75
+        last_bbox_ts = 0.0
+        cached_bbox: Optional[tuple[int, int, int, int]] = None
+        while self._screencast_active and self._cdp_session and self.page:
+            try:
+                now_m = time.monotonic()
+                if now_m - last_bbox_ts >= 2.0:
+                    last_bbox_ts = now_m
+                    try:
+                        detected = await self._get_candidate_tile_bbox()
+                        cached_bbox = detected
+                    except Exception:
+                        pass
+
+                res = await self._cdp_session.send(
+                    "Page.captureScreenshot",
+                    {"format": "jpeg", "quality": 65, "clip": {"x": 0, "y": 0, "width": 1280, "height": 720, "scale": scale}},
+                )
+                b64 = res.get("data")
+                if b64:
+                    full_url = f"data:image/jpeg;base64,{b64}"
+                    cam_url = full_url
+                    if cached_bbox:
+                        try:
+                            from PIL import Image
+                            im = Image.open(io.BytesIO(base64.b64decode(b64)))
+                            bx1, by1, bx2, by2 = cached_bbox
+                            sx1, sy1 = max(0, int(bx1 * scale)), max(0, int(by1 * scale))
+                            sx2, sy2 = min(im.width, int(bx2 * scale)), min(im.height, int(by2 * scale))
+                            if sx2 - sx1 > 40 and sy2 - sy1 > 40:
+                                cropped = im.crop((sx1, sy1, sx2, sy2))
+                                buf = io.BytesIO()
+                                cropped.save(buf, format="JPEG", quality=70)
+                                cam_url = f"data:image/jpeg;base64,{base64.b64encode(buf.getvalue()).decode('ascii')}"
+                        except Exception:
+                            pass
+
+                    direct_fresh = (now_m - self._last_direct_frame_ts) < 2.5
+                    if not direct_fresh:
+                        self._last_snapshot_b64 = cam_url
+
+                    if self._on_frame_cb:
+                        await self._on_frame_cb("" if direct_fresh else cam_url, full_url)
+
+                    if not direct_fresh and not self._verifying_identity and (now_m - self._last_verify_ts) >= 4.0:
+                        self._last_verify_ts = now_m
+                        self._verify_task = asyncio.create_task(self._verify_camera_frame_identity(cam_url))
+            except Exception as exc:
+                if "closed" in str(exc).lower() or "destroyed" in str(exc).lower():
+                    break
+            await asyncio.sleep(0.25)
+
+    async def stop_screencast_stream(self) -> None:
+        self._screencast_active = False
+        if self._verify_task and not self._verify_task.done():
+            self._verify_task.cancel()
+            try:
+                await self._verify_task
+            except (asyncio.CancelledError, Exception):
+                pass
+            self._verify_task = None
+        if self._screencast_task and not self._screencast_task.done():
+            self._screencast_task.cancel()
+            try:
+                await self._screencast_task
+            except (asyncio.CancelledError, Exception):
+                pass
+            self._screencast_task = None
+        if self._cdp_session:
+            try:
+                await self._cdp_session.detach()
+            except Exception:
+                pass
+            self._cdp_session = None
+
+    async def _ensure_verify_page(self) -> bool:
+        if self._verify_page_ready and self._verify_page:
+            return True
+        if not self._context or not _FACE_API_BUNDLE.exists() or not _FACE_MODELS_DIR.exists():
+            return False
+        try:
+            self._verify_page = await self._context.new_page()
+
+            async def _fulfill(route):
+                fname = route.request.url.split("/")[-1].split("?")[0]
+                asset = _read_model_asset(fname)
+                if not asset:
+                    await route.fulfill(status=404)
+                    return
+                await route.fulfill(status=200, body=asset[0], content_type=asset[1])
+
+            await self._verify_page.route("https://ai-bot-models.local/**", _fulfill)
+            await self._verify_page.set_content("<!doctype html><html><body></body></html>")
+            await self._verify_page.add_script_tag(content=_FACE_API_BUNDLE.read_text(encoding="utf-8"))
+            await self._verify_page.evaluate("""async () => {
+                await window.faceapi.nets.tinyFaceDetector.loadFromUri('https://ai-bot-models.local');
+                await window.faceapi.nets.faceLandmark68Net.loadFromUri('https://ai-bot-models.local');
+                await window.faceapi.nets.faceRecognitionNet.loadFromUri('https://ai-bot-models.local');
+            }""")
+            self._verify_page_ready = True
+            return True
+        except Exception:
+            return False
+
+    async def _verify_camera_frame_identity(self, frame_data: str) -> None:
+        if self._verifying_identity:
+            return
+        self._verifying_identity = True
+        try:
+            if not await self._ensure_verify_page() or not self._verify_page:
+                return
+            try:
+                res = await self._verify_page.evaluate(
+                """async ({ imgUrl, expected }) => {
+                    return new Promise((resolve) => {
+                        const img = new Image();
+                        img.onload = async () => {
+                            try {
+                                const opts = new window.faceapi.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.40 });
+                                const rawDets = await window.faceapi
+                                    .detectAllFaces(img, opts)
+                                    .withFaceLandmarks()
+                                    .withFaceDescriptors();
+                                const dets = (rawDets || []).filter(
+                                    (d) => d && d.detection && d.detection.score >= 0.40 && d.detection.box.width >= 22 && d.detection.box.height >= 22
+                                );
+                                if (dets.length === 0) {
+                                    return resolve({ faceCount: 0, hasFace: false, multipleFaces: false });
+                                }
+                                if (dets.length > 1) {
+                                    return resolve({ faceCount: dets.length, hasFace: true, multipleFaces: true });
+                                }
+                                const hasExpected = Array.isArray(expected) && expected.length > 0;
+                                if (!hasExpected || !dets[0].descriptor) {
+                                    return resolve({ faceCount: 1, hasFace: true, multipleFaces: false });
+                                }
+                                const raw = dets[0].descriptor;
+                                let norm = 0; for (let i = 0; i < raw.length; i++) norm += raw[i]*raw[i]; norm = Math.sqrt(norm);
+                                const live = new Array(128); for (let i = 0; i < 128; i++) live[i] = norm > 0 ? raw[i]/norm : raw[i];
+                                const templates = Array.isArray(expected[0]) ? expected : [expected];
+                                let minDist = 999;
+                                for (const t of templates) {
+                                    if (!Array.isArray(t) || t.length !== 128) continue;
+                                    let s = 0; for (let i = 0; i < 128; i++) { const d = live[i] - t[i]; s += d*d; }
+                                    const dist = Math.sqrt(s); if (dist < minDist) minDist = dist;
+                                }
+                                resolve({ faceCount: 1, hasFace: true, multipleFaces: false, distance: Number(minDist.toFixed(4)), match: minDist < 0.55 });
+                            } catch { resolve(null); }
+                        };
+                        img.onerror = () => resolve(null);
+                        img.src = imgUrl;
+                    });
+                }""",
+                    {"imgUrl": frame_data, "expected": self._expected_descriptor or []},
+                )
+            except Exception as exc:
+                log.debug("Frame identity evaluate skipped/interrupted: %s", exc)
+                res = None
+            if isinstance(res, dict):
+                fc = int(res.get("faceCount") or 0)
+                has_face = bool(res.get("hasFace"))
+                self._last_frame_face_status = {
+                    "face_count": fc,
+                    "has_face": has_face,
+                    "updated_at": time.monotonic(),
+                }
+                if res.get("multipleFaces"):
+                    self._identity_event_seq += 1
+                    self._last_identity_result = {
+                        "seq": self._identity_event_seq,
+                        "match": True,
+                        "multipleFaces": True,
+                        "faceCount": fc,
+                        "hasFace": True,
+                        "context": "multi_face",
+                        "snapshotB64": frame_data,
+                    }
+                elif "match" in res:
+                    matched = bool(res.get("match"))
+                    self._identity_event_seq += 1
+                    self._last_identity_result = {
+                        "seq": self._identity_event_seq,
+                        "match": matched,
+                        "multipleFaces": False,
+                        "faceCount": 1,
+                        "hasFace": True,
+                        "distance": res.get("distance", 0.0),
+                        "context": "continuous",
+                        "snapshotB64": "" if matched else frame_data,
+                    }
+        finally:
+            self._verifying_identity = False
+
+    async def _pick_intercom_frame(self):
+        """Return the meeting frame owning the active virtual mic & audio mix."""
+        if not self.page:
+            return None
+        best_frame = self.page.main_frame
+        best_score = -1
+        for frame in self.page.frames:
+            try:
+                info = await frame.evaluate("""() => {
+                    const disp = window.__AI_INTERVIEWER_DISPLAY__?.getState?.() || {};
+                    const aud = window.__AI_INTERVIEWER_AUDIO__?.getStatus?.() || {};
+                    return {
+                        hasIntercom: Boolean(window.__AI_BOT_INTERCOM__),
+                        hasMic: Boolean(disp.hasMic),
+                        hasAudio: Boolean((aud.tappedTracks || 0) > 0 || (aud.wasmTapCount || 0) > 0),
+                        isWebclient: location.href.includes('/wc/') || (window.name || '').toLowerCase().includes('webclient'),
+                    };
+                }""")
+                if not info or not info.get("hasIntercom"):
+                    continue
+                score = (
+                    (4 if info.get("hasMic") else 0)
+                    + (2 if info.get("hasAudio") else 0)
+                    + (1 if info.get("isWebclient") else 0)
+                )
+                if score > best_score:
+                    best_score = score
+                    best_frame = frame
+            except Exception:
+                continue
+        return best_frame
+
+    async def handle_webrtc_signal(self, signal: Dict[str, Any]) -> Dict[str, Any]:
+        """Dispatch an Admin WebRTC intercom signal into the active meeting frame."""
+        if not self.page or not isinstance(signal, dict):
+            return {"ok": False}
+        sig_type = str(signal.get("type") or "")
+
+        if sig_type in ("talk-state", "admin-left"):
+            for frame in self.page.frames:
+                try:
+                    await frame.evaluate(
+                        "(sig) => window.__AI_BOT_INTERCOM__ ? window.__AI_BOT_INTERCOM__.handleSignal(sig) : {ok: false}",
+                        signal,
+                    )
+                except Exception:
+                    continue
+            if sig_type == "admin-left":
+                self._intercom_frame = None
+            return {"ok": True}
+
+        if sig_type in ("admin-joined", "request-offer") or self._intercom_frame is None:
+            picked = await self._pick_intercom_frame()
+            if self._intercom_frame is not None and picked is not None and picked != self._intercom_frame:
+                try:
+                    await self._intercom_frame.evaluate("() => window.__AI_BOT_INTERCOM__?.close?.()")
+                except Exception:
+                    pass
+            self._intercom_frame = picked
+
+        target = self._intercom_frame or self.page.main_frame
+        try:
+            return await target.evaluate(
+                "(sig) => window.__AI_BOT_INTERCOM__ ? window.__AI_BOT_INTERCOM__.handleSignal(sig) : {ok: false}",
+                signal,
+            )
+        except Exception:
+            picked = await self._pick_intercom_frame()
+            self._intercom_frame = picked
+            if picked:
+                try:
+                    return await picked.evaluate(
+                        "(sig) => window.__AI_BOT_INTERCOM__ ? window.__AI_BOT_INTERCOM__.handleSignal(sig) : {ok: false}",
+                        signal,
+                    )
+                except Exception:
+                    pass
+            return {"ok": False}
+
+    async def stop(self) -> None:
+        await self.handle_webrtc_signal({"type": "admin-left"})
+        self._intercom_frame = None
+        await self.stop_screencast_stream()
+        for obj, method in ((self._verify_page, "close"), (self.page, "close"), (self._context, "close"), (self._browser, "close"), (self._pw, "stop")):
+            if obj is not None:
+                try:
+                    await getattr(obj, method)()
+                except Exception:
+                    pass
+        self._verify_page = None
+        self.page = None
+        self._context = None
+        self._browser = None
+        self._pw = None

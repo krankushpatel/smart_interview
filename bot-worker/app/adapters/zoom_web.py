@@ -1,0 +1,219 @@
+"""Zoom Web Client Adapter for Self-Hosted Bot."""
+from __future__ import annotations
+
+import asyncio
+import base64
+import logging
+import re
+from typing import List, Optional
+from urllib.parse import parse_qs, urlencode, urlparse
+
+from .base import BasePlatformAdapter, ChatMessage, FrameOrPage
+
+log = logging.getLogger("bot_worker.adapters.zoom")
+
+
+def to_zoom_web_client_url(meeting_url: str, bot_name: Optional[str] = None) -> str:
+    url = (meeting_url or "").strip()
+    if not url or url.startswith("file://") or "/wc/" in url:
+        return url
+    parsed = urlparse(url)
+    match = re.search(r"/(j|s)/(\d+)", parsed.path)
+    if not match:
+        return url
+    kind, meeting_id = match.group(1), match.group(2)
+    qs = parse_qs(parsed.query)
+    zak = (qs.get("zak") or [""])[0]
+    pwd = (qs.get("pwd") or [""])[0]
+
+    if kind == "s" or zak:
+        params = {"zak": zak} if zak else {}
+        web_url = f"https://app.zoom.us/wc/{meeting_id}/start"
+        return f"{web_url}?{urlencode(params)}" if params else web_url
+
+    params = {}
+    if pwd:
+        params["pwd"] = pwd
+    if bot_name:
+        params["uname"] = base64.b64encode(bot_name.encode("utf-8")).decode("ascii")
+    web_url = f"https://app.zoom.us/wc/{meeting_id}/join"
+    return f"{web_url}?{urlencode(params)}" if params else web_url
+
+
+class ZoomWebAdapter(BasePlatformAdapter):
+    platform_name = "zoom"
+
+    def _candidate_frames(self) -> List[FrameOrPage]:
+        frames: List[FrameOrPage] = []
+        for frame in self.page.frames:
+            try:
+                name = (frame.name or "").lower()
+                url = (frame.url or "").lower()
+                if frame != self.page.main_frame and ("webclient" in name or "/wc/" in url or "zoom.us/wc" in url):
+                    frames.append(frame)
+            except Exception:
+                continue
+        frames.append(self.page)
+        return frames
+
+    def _active_frame(self) -> FrameOrPage:
+        return self._candidate_frames()[0]
+
+    def _mic_frames(self) -> List[FrameOrPage]:
+        return self._candidate_frames()
+
+    async def _fill_name_strict(self, bot_name: str, timeout_sec: float = 12.0) -> bool:
+        selectors = ["#input-for-name", 'input[id*="name" i]', 'input[placeholder*="Name" i]', 'input[type="text"]']
+        deadline = asyncio.get_running_loop().time() + timeout_sec
+        while asyncio.get_running_loop().time() < deadline:
+            for frame in self._candidate_frames():
+                for sel in selectors:
+                    try:
+                        loc = frame.locator(sel).first
+                        if await loc.is_visible(timeout=500):
+                            await loc.click(timeout=1000)
+                            await self.page.keyboard.press("Control+A")
+                            await self.page.keyboard.press("Backspace")
+                            await loc.fill(bot_name, timeout=1500)
+                            return True
+                    except Exception:
+                        continue
+            await asyncio.sleep(0.4)
+        return False
+
+    async def _rename_self_in_call(self, target_name: str) -> None:
+        try:
+            for frame in self._candidate_frames():
+                if not await self._click_first(['button[aria-label*="Participants" i]', 'button:has-text("Participants")'], frame=frame, timeout_ms=2000):
+                    continue
+                await asyncio.sleep(0.8)
+                me_row = frame.locator('li:has-text("(Host, me)"), li:has-text("(Me)")').first
+                if await me_row.is_visible(timeout=2000):
+                    await me_row.hover()
+                    await asyncio.sleep(0.3)
+                    if await self._click_first(['button:has-text("More")', 'button[aria-label*="More" i]'], frame=frame, timeout_ms=1500):
+                        if await self._click_first(['a:has-text("Rename")', 'button:has-text("Rename")', '[role="menuitem"]:has-text("Rename")'], frame=frame, timeout_ms=1500):
+                            inp = frame.locator('#newname, input[id*="name" i], input[type="text"]').last
+                            if await inp.is_visible(timeout=1500):
+                                await inp.click()
+                                await self.page.keyboard.press("Control+A")
+                                await inp.fill(target_name)
+                                await self._click_first(['button:has-text("Change")', 'button:has-text("OK")', 'button:has-text("Save")'], frame=frame, timeout_ms=1500)
+                await self._click_first(['button[aria-label*="Participants" i]'], frame=frame, timeout_ms=1000)
+                return
+        except Exception:
+            pass
+
+    async def join(self, meeting_url: str, bot_name: Optional[str] = None, lobby_timeout_sec: int = 180) -> bool:
+        self.bot_name = (bot_name or self.worker.config.bot_name or "AI Interviewer").strip()
+        web_url = to_zoom_web_client_url(meeting_url, bot_name=self.bot_name)
+        is_host = "/start" in web_url or "zak=" in web_url
+        await self.worker.open_url(web_url)
+        await asyncio.sleep(2.5)
+
+        for frame in self._candidate_frames():
+            await self._click_first(["#onetrust-accept-btn-handler", 'button:has-text("I Agree")', 'button:has-text("Accept Cookies")'], frame=frame, timeout_ms=1200)
+
+        if not is_host:
+            await self._fill_name_strict(self.bot_name, timeout_sec=10.0)
+            pwd = (parse_qs(urlparse(web_url).query).get("pwd") or [""])[0]
+            if pwd:
+                for frame in self._candidate_frames():
+                    if await self._fill_first(["#input-for-pwd", 'input[type="password"]'], pwd, frame=frame, timeout_ms=1200):
+                        break
+            for frame in self._candidate_frames():
+                if await self._click_first(["button.preview-join-button", "#joinBtn", 'button:has-text("Join")', 'button[type="submit"]'], frame=frame, timeout_ms=3000):
+                    break
+        else:
+            for frame in self._candidate_frames():
+                await self._click_first(["button.preview-join-button", 'button:has-text("Start")', 'button:has-text("Join")'], frame=frame, timeout_ms=2500)
+
+        if not await self._wait_for_call_entry(timeout_sec=lobby_timeout_sec):
+            return False
+
+        await asyncio.sleep(1.5)
+        for frame in self._candidate_frames():
+            await self._click_first(['button:has-text("Join Audio by Computer")', 'button.join-audio-by-voip__join-btn', 'button[aria-label*="Join Audio" i]'], frame=frame, timeout_ms=3000)
+        await asyncio.sleep(0.6)
+        await self.set_mic_muted(True)
+        for frame in self._candidate_frames():
+            await self._click_first(['button[aria-label*="Start Video" i]', 'button[aria-label*="Start my video" i]'], frame=frame, timeout_ms=1200)
+        if is_host:
+            await self._rename_self_in_call(self.bot_name)
+        await self.open_chat()
+        return True
+
+    async def is_in_call(self) -> bool:
+        for frame in self._candidate_frames():
+            if await self._any_visible(['button[aria-label*="Leave" i]', 'button[aria-label*="End" i]', 'button.footer__leave-btn', 'button[aria-label*="Chat" i]', 'button[aria-label*="Participants" i]'], frame=frame, timeout_ms=600):
+                return True
+        return False
+
+    async def open_chat(self) -> bool:
+        checks = ['.ProseMirror[contenteditable="true"]', '.tiptap[contenteditable="true"]', 'div[contenteditable="true"][aria-label*="message" i]', 'textarea[placeholder*="Type message" i]', '[data-testid="chat-input"]']
+        for frame in self._candidate_frames():
+            if await self._any_visible(checks, frame=frame, timeout_ms=500):
+                return True
+        for frame in self._candidate_frames():
+            if await self._click_first(['button[aria-label*="open the chat pane" i]', 'button[aria-label*="Chat" i]', 'button:has-text("Chat")'], frame=frame, timeout_ms=2000):
+                await asyncio.sleep(0.8)
+                return True
+        return False
+
+    async def send_chat(self, text: str) -> bool:
+        await self.open_chat()
+        sels = ['.ProseMirror[contenteditable="true"]', '.tiptap[contenteditable="true"]', 'div[contenteditable="true"][aria-label*="message" i]', 'div[contenteditable="true"][role="textbox"]', 'textarea[placeholder*="Type message" i]', 'div[contenteditable="true"]']
+        btns = ['button.chat-rtf-box__send', 'button[aria-label="send" i]', 'button[aria-label*="Send" i]', 'button[data-testid="send-chat"]']
+        for frame in self._candidate_frames():
+            if await self._type_and_send(input_selectors=sels, text=text, frame=frame, send_button_selectors=btns):
+                return True
+        return False
+
+    async def read_new_messages(self) -> List[ChatMessage]:
+        for frame in self._candidate_frames():
+            try:
+                raw_items = await frame.evaluate("""() => {
+                    const out = [];
+                    document.querySelectorAll('.chat-item__chat-info, .new-chat-message__container, .chat-message__container, [data-testid="chat-message"]').forEach((el) => {
+                        const s = el.querySelector('.chat-item__sender, .new-chat-message__sender, [data-testid="chat-sender"]');
+                        const b = el.querySelector('.chat-message__text-content, .new-chat-message__text-content, [data-testid="chat-text"]');
+                        const text = (b ? b.innerText : el.innerText || "").trim();
+                        if (!text) return;
+                        if (!el.dataset.botMid) { window.__botSeq = (window.__botSeq || 0) + 1; el.dataset.botMid = "zm_" + window.__botSeq; }
+                        out.push({ id: el.getAttribute("data-id") || el.id || el.dataset.botMid, sender: (s ? s.innerText : "").trim(), text });
+                    });
+                    return out;
+                }""")
+                if raw_items:
+                    return self._filter_new_messages(raw_items)
+            except Exception:
+                pass
+        return []
+
+    async def start_screen_share(self) -> bool:
+        for frame in self._candidate_frames():
+            if await self._click_first(['button[aria-label*="Share Screen" i]', 'button[aria-label="Share" i]', 'button.sharing-entry-button__btn'], frame=frame, timeout_ms=2500):
+                await asyncio.sleep(1.0)
+                await self._click_first(['button:has-text("Share")', 'button:has-text("Continue")'], frame=frame, timeout_ms=1000)
+                return True
+        return False
+
+    async def get_participant_count(self) -> Optional[int]:
+        for frame in self._candidate_frames():
+            cnt = await self._extract_count_from_selectors(['.footer-button__number-counter', 'button[aria-label*="Participants" i]', '[data-testid="participant-count"]'], frame=frame)
+            if cnt is not None:
+                return cnt
+        return None
+
+    async def admit_waiting_participants(self) -> bool:
+        for frame in self._candidate_frames():
+            if await self._click_first(['button:has-text("Admit all")', 'button:has-text("Admit")'], frame=frame, timeout_ms=400):
+                return True
+        return False
+
+    async def leave(self) -> None:
+        for frame in self._candidate_frames():
+            if await self._click_first(['button[aria-label*="Leave" i]', 'button[aria-label*="End" i]', 'button.footer__leave-btn'], frame=frame, timeout_ms=2000):
+                await asyncio.sleep(0.5)
+                await self._click_first(['button:has-text("End Meeting for All")', 'button:has-text("Leave Meeting")'], frame=frame, timeout_ms=2000)
+                return

@@ -1,0 +1,105 @@
+"""Shared idempotent proctoring logger & violation strike tracker across Portal & Meetings."""
+from __future__ import annotations
+
+import base64
+import uuid
+from datetime import datetime, timezone
+from typing import Any, Dict, Optional
+
+from app.config import settings
+from app.realtime.admin_ws_manager import admin_ws_manager
+
+CRITICAL_PROCTOR_EVENTS = {
+    "tab_switch",
+    "fullscreen_exit",
+    "devtools_attempt",
+    "escape_key_exit",
+    "multiple_faces_detected",
+    "multiple_speakers_detected",
+    "split_screen_detected",
+    "app_switcher_detected",
+    "face_mismatch",
+    "no_face_detected",
+    "screenshot_attempt",
+}
+
+
+def _save_evidence_snapshot(tenant_id: str, session_id: str, event_id: str, snapshot_b64: str) -> str:
+    raw_b64 = snapshot_b64.split(",", 1)[1] if "," in snapshot_b64 else snapshot_b64
+    raw = base64.b64decode(raw_b64)
+    target_dir = settings.uploads_dir / "evidence" / tenant_id
+    target_dir.mkdir(parents=True, exist_ok=True)
+    rel_name = f"{session_id}_{event_id}.jpg"
+    (target_dir / rel_name).write_bytes(raw)
+    return f"evidence/{tenant_id}/{rel_name}"
+
+
+def record_proctor_event(
+    db: Any,
+    tenant_id: str,
+    username: str,
+    session_id: str,
+    event_type: str,
+    detail: str = "",
+    event_id: Optional[str] = None,
+    snapshot_b64: Optional[str] = None,
+    max_warnings: int = 5,
+) -> Dict[str, Any]:
+    """Record a proctoring event idempotently, save snapshot if present, and track strike count."""
+    eid = (event_id or "").strip() or uuid.uuid4().hex
+    existing = db.proctoring_logs.find_one({"tenant_id": tenant_id, "event_id": eid}, {"_id": 0})
+    if existing:
+        live = db.live_exams.find_one({"tenant_id": tenant_id, "username": username}, {"_id": 0, "warnings": 1}) or {}
+        warnings = int(live.get("warnings", 0))
+        return {"duplicate": True, "warnings": warnings, "should_terminate": warnings >= max_warnings}
+
+    now = datetime.now(timezone.utc).isoformat()
+    db.proctoring_logs.insert_one(
+        {
+            "tenant_id": tenant_id,
+            "username": username,
+            "session_id": session_id,
+            "event": event_type,
+            "detail": detail,
+            "event_id": eid,
+            "timestamp": now,
+        }
+    )
+
+    if snapshot_b64:
+        try:
+            rel_path = _save_evidence_snapshot(tenant_id, session_id, eid, snapshot_b64)
+            db.proctoring_evidence.insert_one(
+                {
+                    "tenant_id": tenant_id,
+                    "username": username,
+                    "session_id": session_id,
+                    "event_id": eid,
+                    "event_name": event_type,
+                    "camera_image_path": rel_path,
+                    "timestamp": now,
+                }
+            )
+        except Exception:
+            pass
+
+    is_critical = event_type in CRITICAL_PROCTOR_EVENTS
+    live_update: Dict[str, Any] = {"$set": {"updated_at": now}}
+    if is_critical:
+        live_update["$inc"] = {"warnings": 1}
+    if event_type == "face_mismatch":
+        live_update["$set"]["identity_status"] = "mismatch"
+    elif event_type == "no_face_detected":
+        live_update["$set"]["identity_status"] = "pending"
+
+    db.live_exams.update_one({"tenant_id": tenant_id, "username": username}, live_update)
+    admin_ws_manager.schedule_broadcast(db, tenant_id)
+    live = db.live_exams.find_one({"tenant_id": tenant_id, "username": username}, {"_id": 0, "warnings": 1}) or {}
+    warnings = int(live.get("warnings", 0))
+
+    return {
+        "duplicate": False,
+        "warnings": warnings,
+        "max_warnings": max_warnings,
+        "should_terminate": warnings >= max_warnings,
+    }

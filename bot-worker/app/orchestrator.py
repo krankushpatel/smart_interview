@@ -1,0 +1,516 @@
+"""Autonomous Multi-Tenant Interview Orchestrator for Self-Hosted Bot Worker."""
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Awaitable, Callable, Dict, List, Optional
+
+from .adapters import BasePlatformAdapter, ChatMessage, create_adapter_for_url
+from .browser_worker import BrowserWorker
+from .config import BotWorkerSettings
+from .transcriber import AudioTranscriber, TranscriptionResult
+
+log = logging.getLogger("bot_worker.orchestrator")
+
+
+@dataclass
+class InterviewQuestion:
+    question_id: int
+    text: str
+    time_limit_sec: int = 300
+    category: str = "Technical"
+
+
+@dataclass
+class QuestionAnswerRecord:
+    question_id: int
+    question_text: str
+    category: str
+    status: str
+    answer: str = ""
+    word_count: int = 0
+    duration_sec: int = 0
+    audio_path: Optional[str] = None
+
+
+@dataclass
+class InterviewResult:
+    tenant_id: str
+    username: str
+    session_id: str
+    candidate_name: str
+    platform: str
+    status: str
+    answers: List[QuestionAnswerRecord] = field(default_factory=list)
+    started_at: float = 0.0
+    finished_at: float = 0.0
+    error: Optional[str] = None
+    video_file: Optional[str] = None
+    size_mb: float = 0.0
+
+
+def parse_chat_command(text: str) -> Optional[str]:
+    clean = (text or "").strip().lower().rstrip(".,!? ")
+    if not clean:
+        return None
+    if clean in ("/submit", "/next", "submit", "next") or clean.startswith("/submit"):
+        return "/submit"
+    if clean in ("/skip", "skip") or clean.startswith("/skip"):
+        return "/skip"
+    if clean in ("/repeat", "repeat") or clean.startswith("/repeat"):
+        return "/repeat"
+    if clean in ("/help", "help") or clean.startswith("/help"):
+        return "/help"
+    if clean in ("/end", "/exit", "end") or clean.startswith("/end"):
+        return "/end"
+    return None
+
+
+def _fmt_mmss(sec: float) -> str:
+    s = max(0, int(round(sec)))
+    m, r = divmod(s, 60)
+    return f"{m}:{r:02d}"
+
+
+class InterviewOrchestrator:
+    def __init__(
+        self,
+        *,
+        tenant_id: str,
+        username: str,
+        session_id: str,
+        candidate_name: str,
+        meeting_url: str,
+        provider: str,
+        questions: List[Dict[str, Any]],
+        config: BotWorkerSettings,
+        expected_descriptors: Optional[List[List[float]]] = None,
+        on_event_cb: Optional[Callable[[Dict[str, Any]], Awaitable[None]]] = None,
+        on_frame_cb: Optional[Callable[[str, str], Awaitable[None]]] = None,
+        on_webrtc_cb: Optional[Callable[[Dict[str, Any]], Awaitable[None]]] = None,
+    ) -> None:
+        self.tenant_id = tenant_id
+        self.username = username
+        self.session_id = session_id
+        self.candidate_name = candidate_name or username
+        self.meeting_url = meeting_url
+        self.provider = provider
+        self.config = config
+        self.on_event_cb = on_event_cb
+        self.on_webrtc_cb = on_webrtc_cb
+
+        self.questions: List[InterviewQuestion] = [
+            InterviewQuestion(
+                question_id=int(q.get("question_id") or (i + 1)),
+                text=str(q.get("question") or "").strip(),
+                time_limit_sec=int(q.get("time_limit_sec") or config.default_time_limit_sec),
+                category=str(q.get("category") or "Technical"),
+            )
+            for i, q in enumerate(questions)
+            if str(q.get("question") or "").strip()
+        ]
+        if not self.questions:
+            self.questions = [
+                InterviewQuestion(1, "Please introduce yourself and your technical background.", config.default_time_limit_sec, "General")
+            ]
+
+        self.transcriber = AudioTranscriber(config)
+        self.worker = BrowserWorker(
+            config,
+            tenant_id=tenant_id,
+            username=username,
+            expected_descriptors=expected_descriptors,
+            on_frame_cb=on_frame_cb,
+            on_webrtc_signal_cb=on_webrtc_cb,
+        )
+        self.adapter: Optional[BasePlatformAdapter] = None
+        self._abort_requested = False
+        self._last_identity_seq = 0
+        self._last_identity_warn_ts = 0.0
+        self._last_multi_face_warn_ts = 0.0
+        self._face_missing_since = 0.0
+        self._last_face_warn_ts = 0.0
+        self.status = "created"
+        self.current_index = -1
+
+    def request_abort(self) -> None:
+        self._abort_requested = True
+
+    async def send_proctor_chat(self, text: str) -> bool:
+        """Allow Admin Live View ('Talk to Student') to post an immediate chat alert into the call."""
+        if not self.adapter:
+            return False
+        await self.worker.update_display({"statusText": text[:120]})
+        return await self.adapter.send_chat(text)
+
+    async def handle_admin_webrtc_signal(self, signal: Dict[str, Any]) -> Dict[str, Any]:
+        """Handle live WebRTC intercom signaling and meeting mic mute/unmute from Admin."""
+        res = await self.worker.handle_webrtc_signal(signal)
+        sig_type = str(signal.get("type") or "")
+        if self.adapter:
+            if sig_type == "talk-state":
+                await self.adapter.set_mic_muted(not bool(signal.get("talking")))
+            elif sig_type == "admin-left":
+                await self.adapter.set_mic_muted(True)
+        return res
+
+    async def _emit_webrtc(self, payload: Dict[str, Any]) -> None:
+        if self.on_webrtc_cb:
+            try:
+                await self.on_webrtc_cb(payload)
+            except Exception:
+                pass
+
+    async def _emit(self, payload: Dict[str, Any]) -> None:
+        if self.on_event_cb:
+            try:
+                await self.on_event_cb({"tenant_id": self.tenant_id, "username": self.username, "session_id": self.session_id, **payload})
+            except Exception:
+                pass
+
+    async def run(self) -> InterviewResult:
+        started_at = time.time()
+        audio_dir = self.config.audio_dir / self.tenant_id / self.session_id
+        audio_dir.mkdir(parents=True, exist_ok=True)
+        rec_rel = f"recordings/{self.tenant_id}/{self.session_id}.webm"
+        rec_path = self.config.uploads_dir / rec_rel
+
+        records: List[QuestionAnswerRecord] = []
+        pending_stt: List[tuple[QuestionAnswerRecord, asyncio.Task[TranscriptionResult]]] = []
+        final_status = "completed"
+        err_msg: Optional[str] = None
+
+        try:
+            self.status = "joining"
+            await self._emit({"event": "status", "status": "joining"})
+            await self.worker.start()
+
+            self.adapter = create_adapter_for_url(self.meeting_url, self.worker, provider_hint=self.provider)
+            first_topic = self.questions[0].category
+            await self.worker.show_welcome(self.candidate_name, len(self.questions), topic=first_topic)
+
+            joined = await self.adapter.join(
+                self.meeting_url,
+                bot_name=self.config.bot_name,
+                lobby_timeout_sec=self.config.lobby_wait_timeout_sec,
+            )
+            if not joined:
+                final_status = "failed"
+                err_msg = f"Bot was not admitted into {self.provider} call."
+                await self._emit({"event": "status", "status": "failed"})
+                return InterviewResult(self.tenant_id, self.username, self.session_id, self.candidate_name, self.provider, "failed", error=err_msg, started_at=started_at, finished_at=time.time())
+
+            await self.worker.show_welcome(self.candidate_name, len(self.questions), topic=first_topic)
+            try:
+                await self.adapter.start_screen_share()
+            except Exception:
+                pass
+            await self.adapter.open_chat()
+            await self.worker.start_screencast_stream()
+            await self.worker.start_candidate_video_recording(self.candidate_name, rec_path)
+            await self._emit_webrtc({"type": "peer-status", "role": "bot", "status": "online", "username": self.username})
+
+            if not await self._wait_for_candidate():
+                final_status = "aborted" if self._abort_requested else "failed"
+                return InterviewResult(self.tenant_id, self.username, self.session_id, self.candidate_name, self.provider, final_status, started_at=started_at, finished_at=time.time(), error="Candidate did not join call.")
+
+            await self.adapter.send_chat(
+                f"Welcome {self.candidate_name}! We have {len(self.questions)} question(s). Speak clearly and type /submit when ready for the next question (or /skip to skip)."
+            )
+            await asyncio.sleep(min(8.0, float(self.config.ready_buffer_sec)))
+
+            self.status = "in_progress"
+            await self._emit({"event": "status", "status": "in_progress"})
+            await self.adapter.read_new_messages()
+
+            total = len(self.questions)
+            for idx, q in enumerate(self.questions):
+                if self._abort_requested:
+                    final_status = "aborted"
+                    break
+                self.current_index = idx
+                await self._emit({"event": "progress", "question_index": idx, "question_text": q.text})
+                await self.worker.show_question(
+                    candidate_name=self.candidate_name,
+                    q_index=idx,
+                    total_questions=total,
+                    question_text=q.text,
+                    time_limit_sec=q.time_limit_sec,
+                    topic=q.category,
+                )
+                await self.adapter.send_chat(f"Question {idx + 1} of {total} ({q.category}):\n{q.text}\n\nType /submit when done or /skip to skip.")
+                q_start = time.time()
+                await self.worker.start_audio_segment(idx)
+                outcome = await self._wait_question_outcome(idx, q, q_start)
+                elapsed = max(1, int(round(time.time() - q_start)))
+
+                q_audio = audio_dir / f"q{idx + 1}.webm"
+                stop_info = await self.worker.stop_audio_segment(save_path=q_audio if outcome != "skipped" else None)
+                saved_audio = stop_info.get("saved_path")
+                rec = QuestionAnswerRecord(
+                    question_id=q.question_id,
+                    question_text=q.text,
+                    category=q.category,
+                    status=outcome,
+                    duration_sec=elapsed,
+                    audio_path=saved_audio,
+                )
+                records.append(rec)
+                if outcome in ("submitted", "auto_submitted", "ended") and saved_audio:
+                    pending_stt.append((rec, asyncio.create_task(self.transcriber.transcribe_file(Path(saved_audio)))))
+
+                if outcome == "ended":
+                    await self.adapter.send_chat("Interview ended. Generating evaluation...")
+                    break
+                if outcome == "disconnected":
+                    rec.status = "auto_submitted"
+                    break
+                if idx + 1 < total and not self._abort_requested:
+                    await self.worker.show_transition(f"Question {idx + 1} Recorded", "Loading next question...")
+                    await asyncio.sleep(2.0)
+
+            seen_ids = {r.question_id for r in records}
+            for q in self.questions:
+                if q.question_id not in seen_ids:
+                    records.append(QuestionAnswerRecord(q.question_id, q.text, q.category, "skipped"))
+
+            if await self.adapter.is_in_call():
+                await self.worker.show_completed(self.candidate_name)
+                await self.adapter.send_chat("All questions completed! Generating your evaluation report.")
+                await asyncio.sleep(2.0)
+
+            await self.worker.stop_screencast_stream()
+            vid_info = await self.worker.stop_candidate_video_recording(rec_path)
+            saved_vid_rel: Optional[str] = rec_rel if vid_info.get("saved_path") else None
+            size_mb = round(float(vid_info.get("sizeBytes") or 0) / (1024 * 1024), 2)
+
+            if await self.adapter.is_in_call():
+                await self.adapter.leave()
+
+            for rec, task in pending_stt:
+                try:
+                    tr = await asyncio.wait_for(task, timeout=60.0)
+                    rec.answer = tr.text
+                    rec.word_count = tr.word_count
+                except Exception:
+                    pass
+
+            result = InterviewResult(
+                tenant_id=self.tenant_id,
+                username=self.username,
+                session_id=self.session_id,
+                candidate_name=self.candidate_name,
+                platform=self.provider,
+                status=final_status,
+                answers=records,
+                started_at=started_at,
+                finished_at=time.time(),
+                video_file=saved_vid_rel,
+                size_mb=size_mb,
+            )
+            await self._emit({
+                "event": "completed",
+                "status": final_status,
+                "video_file": saved_vid_rel,
+                "size_mb": size_mb,
+                "duration_sec": int(max(1, result.finished_at - result.started_at)),
+                "answers": [
+                    {
+                        "question_id": r.question_id,
+                        "question_text": r.question_text,
+                        "category": r.category,
+                        "answer": r.answer,
+                        "status": r.status,
+                    }
+                    for r in records
+                ],
+            })
+            return result
+        except Exception as exc:
+            log.exception("[Orchestrator:%s] Fatal error", self.session_id)
+            err_msg = str(exc)
+            await self._emit({"event": "completed", "status": "failed", "error": err_msg, "answers": []})
+            return InterviewResult(self.tenant_id, self.username, self.session_id, self.candidate_name, self.provider, "failed", error=err_msg, started_at=started_at, finished_at=time.time())
+        finally:
+            await self._emit_webrtc({"type": "peer-status", "role": "bot", "status": "offline", "username": self.username})
+            await self.worker.stop()
+
+    async def _wait_for_candidate(self) -> bool:
+        assert self.adapter is not None
+        deadline = time.time() + self.config.candidate_wait_timeout_sec
+        last_alive = time.time()
+        while time.time() < deadline:
+            if self._abort_requested:
+                return False
+            await self.adapter.admit_waiting_participants()
+            cnt = await self.adapter.get_participant_count()
+            if cnt is not None and cnt >= 2:
+                return True
+            if (await self.worker.get_audio_status()).get("tappedTracks", 0) >= 1:
+                return True
+            if await self.adapter.read_new_messages():
+                return True
+            if time.time() - last_alive >= 5.0:
+                last_alive = time.time()
+                if not await self.adapter.is_in_call():
+                    return False
+            await asyncio.sleep(1.0)
+        return False
+
+    async def _wait_question_outcome(self, q_idx: int, q: InterviewQuestion, q_started_at: float) -> str:
+        assert self.adapter is not None
+        deadline = q_started_at + q.time_limit_sec
+        warned = False
+        nudged = False
+        last_alive = time.time()
+        left_since = 0.0
+
+        while time.time() < deadline:
+            if self._abort_requested:
+                return "ended"
+            now = time.time()
+            rem = deadline - now
+            elapsed = now - q_started_at
+
+            for msg in await self.adapter.read_new_messages():
+                cmd = parse_chat_command(msg.text)
+                if not cmd:
+                    continue
+                if cmd in ("/submit", "/skip", "/end") and elapsed < 1.2:
+                    continue
+                if cmd == "/submit":
+                    return "submitted"
+                if cmd == "/skip":
+                    return "skipped"
+                if cmd == "/end":
+                    return "ended"
+                if cmd == "/repeat":
+                    await self.adapter.send_chat(f"Q{q_idx + 1} ({_fmt_mmss(rem)} left): {q.text}")
+                elif cmd == "/help":
+                    await self.adapter.send_chat("Commands: /submit, /skip, /repeat, /end")
+
+            if not warned and q.time_limit_sec > self.config.warn_before_sec + 15 and rem <= self.config.warn_before_sec:
+                warned = True
+                await self.adapter.send_chat(f"{_fmt_mmss(rem)} remaining for Question {q_idx + 1}. Type /submit when done.")
+
+            if not nudged and elapsed >= self.config.silence_timeout_sec and rem > self.config.warn_before_sec:
+                st = await self.worker.get_audio_status()
+                ms_sil = st.get("msSinceSpeech")
+                if ms_sil is None or ms_sil >= self.config.silence_timeout_sec * 1000:
+                    nudged = True
+                    await self.adapter.send_chat(f"Still thinking? {_fmt_mmss(rem)} left. Speak your answer or type /skip.")
+
+            if now - last_alive >= 3.0:
+                last_alive = now
+                if not await self.adapter.is_in_call():
+                    return "disconnected"
+                alone = False
+                if hasattr(self.adapter, "has_everyone_else_left"):
+                    try:
+                        alone = await self.adapter.has_everyone_else_left()
+                    except Exception:
+                        pass
+                cnt = await self.adapter.get_participant_count()
+                if (cnt is not None and cnt <= 1) or alone:
+                    if left_since == 0.0:
+                        left_since = now
+                    elif now - left_since >= 10.0:
+                        return "disconnected"
+                else:
+                    left_since = 0.0
+
+                await self._check_identity(now)
+                await self._check_face_presence(now)
+
+            await asyncio.sleep(0.5)
+        return "auto_submitted"
+
+    async def _emit_multi_face(
+        self,
+        now: float,
+        face_count: int,
+        detail: str,
+        snapshot_b64: Optional[str] = None,
+    ) -> None:
+        if self._last_multi_face_warn_ts != 0.0 and now - self._last_multi_face_warn_ts < 15.0:
+            return
+        self._last_multi_face_warn_ts = now
+        snap = snapshot_b64 or await self.worker.get_latest_snapshot()
+        await self._emit({
+            "event": "proctor",
+            "proctor_event": "multiple_faces_detected",
+            "detail": detail,
+            "face_count": face_count,
+            "snapshot_b64": snap,
+        })
+        if self.adapter:
+            await self.adapter.send_chat("⚠️ Multiple faces detected on camera. Only the registered candidate is allowed.")
+
+    async def _check_identity(self, now: float) -> None:
+        payload = self.worker._last_identity_result
+        if not payload or payload.get("seq", 0) <= self._last_identity_seq:
+            return
+        self._last_identity_seq = payload["seq"]
+
+        face_count = int(payload.get("faceCount") or (2 if payload.get("multipleFaces") else (1 if payload.get("hasFace", True) else 0)))
+        if payload.get("multipleFaces") or face_count > 1:
+            self._face_missing_since = 0.0
+            await self._emit_multi_face(
+                now,
+                face_count=face_count,
+                detail=f"Multiple faces detected ({face_count} faces, source={payload.get('context', 'unknown')})",
+                snapshot_b64=payload.get("snapshotB64"),
+            )
+            return
+
+        if payload.get("hasFace") is False or face_count == 0:
+            return
+
+        if payload.get("match") is False:
+            if self._last_identity_warn_ts == 0.0 or now - self._last_identity_warn_ts >= 15.0:
+                self._last_identity_warn_ts = now
+                snap = payload.get("snapshotB64") or await self.worker.get_latest_snapshot()
+                await self._emit({
+                    "event": "proctor",
+                    "proctor_event": "face_mismatch",
+                    "detail": f"Bot identity mismatch (distance={payload.get('distance')}, source={payload.get('context', 'unknown')})",
+                    "snapshot_b64": snap,
+                })
+                if self.adapter:
+                    await self.adapter.send_chat("⚠️ Identity mismatch detected. Registered candidate must remain on camera.")
+
+    async def _check_face_presence(self, now: float) -> None:
+        st = await self.worker.get_candidate_video_status()
+        face_count = int(st.get("faceCount") or (1 if st.get("hasFace") else 0))
+
+        if st.get("multipleFaces") or face_count > 1:
+            self._face_missing_since = 0.0
+            await self._emit_multi_face(
+                now,
+                face_count=face_count,
+                detail=f"Multiple faces visible in meeting camera ({face_count} faces, source={st.get('faceSource', 'unknown')})",
+            )
+            return
+
+        has_face = bool(st.get("hasActiveCandidateStream", False) and st.get("hasFace", False))
+        if not has_face:
+            if self._face_missing_since == 0.0:
+                self._face_missing_since = now
+            elif now - self._face_missing_since >= 8.0 and (
+                self._last_face_warn_ts == 0.0 or now - self._last_face_warn_ts >= 20.0
+            ):
+                self._last_face_warn_ts = now
+                snap = await self.worker.get_latest_snapshot()
+                await self._emit({
+                    "event": "proctor",
+                    "proctor_event": "no_face_detected",
+                    "detail": f"Candidate face not visible in meeting camera (source={st.get('faceSource', 'none')})",
+                    "snapshot_b64": snap,
+                })
+                if self.adapter:
+                    await self.adapter.send_chat("⚠️ Warning: Your face is not visible on camera.")
+        else:
+            self._face_missing_since = 0.0

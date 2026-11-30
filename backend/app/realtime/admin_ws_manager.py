@@ -1,0 +1,84 @@
+"""Tenant-isolated real-time push manager for Admin Live Tracking (/ws/admin/live-exams)."""
+from __future__ import annotations
+
+import asyncio
+from typing import Any, Dict, List, Optional
+from fastapi import WebSocket
+
+
+def _tid(tenant_id: str) -> str:
+    return (tenant_id or "default").strip().lower()
+
+
+class AdminLiveWsManager:
+    def __init__(self) -> None:
+        self.connections: Dict[str, List[WebSocket]] = {}
+        self._main_loop: Optional[asyncio.AbstractEventLoop] = None
+
+    def _build_payload(self, db: Any, tenant_id: str) -> Dict[str, Any]:
+        tid = _tid(tenant_id)
+        exams = list(db.live_exams.find({"tenant_id": tid, "is_live": True}, {"_id": 0}))
+        return {"type": "live_exams_update", "tenant_id": tid, "count": len(exams), "exams": exams}
+
+    async def connect(self, websocket: WebSocket, tenant_id: str, db: Any = None) -> None:
+        await websocket.accept()
+        try:
+            self._main_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            pass
+        k = _tid(tenant_id)
+        conns = self.connections.setdefault(k, [])
+        if websocket not in conns:
+            conns.append(websocket)
+        if db is not None:
+            try:
+                await websocket.send_json(self._build_payload(db, k))
+            except Exception:
+                pass
+
+    def disconnect(self, websocket: WebSocket, tenant_id: str) -> None:
+        k = _tid(tenant_id)
+        conns = self.connections.get(k)
+        if conns and websocket in conns:
+            conns.remove(websocket)
+            if not conns:
+                del self.connections[k]
+
+    async def _push_payload(self, key: str, payload: Dict[str, Any]) -> None:
+        conns = self.connections.get(key)
+        if not conns:
+            return
+        dead: List[WebSocket] = []
+        for ws in list(conns):
+            try:
+                await ws.send_json(payload)
+            except Exception:
+                dead.append(ws)
+        for ws in dead:
+            self.disconnect(ws, key)
+
+    async def broadcast_live_exams(self, db: Any, tenant_id: str) -> None:
+        k = _tid(tenant_id)
+        if not self.connections.get(k):
+            return
+        payload = self._build_payload(db, k)
+        await self._push_payload(k, payload)
+
+    def schedule_broadcast(self, db: Any, tenant_id: str) -> None:
+        """Thread-safe / sync-safe trigger to push live exam list updates to connected org admins."""
+        k = _tid(tenant_id)
+        if not self.connections.get(k):
+            return
+        payload = self._build_payload(db, k)
+        try:
+            cur_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            cur_loop = None
+
+        if cur_loop and cur_loop.is_running():
+            cur_loop.create_task(self._push_payload(k, payload))
+        elif self._main_loop and self._main_loop.is_running():
+            asyncio.run_coroutine_threadsafe(self._push_payload(k, payload), self._main_loop)
+
+
+admin_ws_manager = AdminLiveWsManager()

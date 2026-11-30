@@ -1,0 +1,364 @@
+import { Component, EventEmitter, HostListener, Input, OnChanges, Output, inject } from '@angular/core';
+import { CommonModule } from '@angular/common';
+import { AdminService, CategoryOption, StudentProfileResponse, StudentRow } from '../../../services/admin.service';
+import { PdfReportService } from '../../../services/pdf-report.service';
+import { environment } from '../../../../environments/environment';
+import { ConfirmDeleteModalComponent } from './confirm-delete-modal.component';
+import { CategoryPickerComponent } from './category-picker.component';
+import { AttemptPreviewModalComponent } from './attempt-preview-modal.component';
+
+@Component({
+  selector: 'app-student-profile-modal',
+  standalone: true,
+  imports: [
+    CommonModule,
+    ConfirmDeleteModalComponent,
+    CategoryPickerComponent,
+    AttemptPreviewModalComponent,
+  ],
+  template: `
+    <div class="modal-backdrop" *ngIf="open" (click)="closed.emit()">
+      <div class="modal-box" (click)="$event.stopPropagation()">
+        <div class="modal-head">
+          <h3>Student Profile</h3>
+          <div class="head-actions">
+            <button type="button" class="btn-sm" *ngIf="data?.profile" (click)="editRequested.emit(data!.profile)">Edit</button>
+            <button type="button" class="btn-sm danger" *ngIf="data?.profile" (click)="confirmDeleteOpen = true">Delete</button>
+            <button type="button" class="btn-sm" (click)="closed.emit()">✕ Close</button>
+          </div>
+        </div>
+
+        <div class="loading-box" *ngIf="loading">Loading student profile &amp; history...</div>
+        <div class="msg-err" *ngIf="err && !loading">{{ err }}</div>
+
+        <ng-container *ngIf="!loading && data">
+          <!-- Hero Profile Card -->
+          <div class="ph-card">
+            <div
+              class="ph-avatar"
+              [class.clickable]="!!data.profile.face_photo_path"
+              [class.faded]="photoZoomOpen"
+              [attr.title]="data.profile.face_photo_path ? 'Click to view full photo' : null"
+              (click)="openPhotoZoom()"
+            >
+              <img *ngIf="data.profile.face_photo_path" [src]="apiUrl + data.profile.face_photo_path" alt="Face" />
+              <span *ngIf="!data.profile.face_photo_path">{{ (data.profile.name || data.profile.username).charAt(0).toUpperCase() }}</span>
+            </div>
+            <div class="ph-info">
+              <h4>{{ data.profile.name }}</h4>
+              <p>&#64;{{ data.profile.username }} &middot; {{ data.profile.email }}</p>
+              <div class="ph-tags">
+                <span class="pill" [class.ok]="!data.profile.is_terminated" [class.danger]="data.profile.is_terminated">
+                  {{ data.profile.is_terminated ? 'Terminated' : 'Active' }}
+                </span>
+                <span class="pill info">
+                  Attempts: {{ data.profile.attempts_taken }} / {{ data.profile.max_attempts }}
+                </span>
+                <span class="pill" [class.ok]="data.profile.face_registered">
+                  {{ data.profile.face_registered ? 'Face ID Registered' : 'Face ID Pending' }}
+                </span>
+                <span class="pill">
+                  {{ data.profile.group_name ? 'Group: ' + data.profile.group_name : 'Individual (None)' }}
+                </span>
+              </div>
+              <div class="meta-date" *ngIf="data.profile.created_at">
+                Created: {{ data.profile.created_at | date:'medium' }} &middot; Org: {{ data.profile.tenant_id }}
+              </div>
+            </div>
+            <div class="ph-actions">
+              <button type="button" class="btn-sm primary" (click)="addOneAttempt()">+1 Attempt</button>
+              <button type="button" class="btn-sm" *ngIf="data.profile.is_terminated" (click)="resetTermination()">Reset Termination</button>
+              <button type="button" class="btn-sm" *ngIf="data.profile.face_registered" (click)="resetFaceId()">Reset Face ID</button>
+            </div>
+          </div>
+
+          <!-- Preferred Categories -->
+          <div class="section-card">
+            <h5 style="margin-bottom: 10px;">Preferred Categories / Topics</h5>
+            <app-category-picker
+              [options]="categoryOptions"
+              [(selected)]="selectedCatsList"
+              [showSaveButton]="true"
+              [saving]="savingCats"
+              (saveClicked)="saveCategories($event)"
+            ></app-category-picker>
+          </div>
+
+          <!-- Exam Schedule -->
+          <div class="section-card">
+            <h5>Exam Schedule</h5>
+            <div *ngIf="!data.schedule" class="muted">No schedule assigned yet.</div>
+            <div class="sched-grid" *ngIf="data.schedule">
+              <div><strong>Start:</strong> {{ data.schedule.start_time | date:'medium' }}</div>
+              <div><strong>End:</strong> {{ data.schedule.end_time | date:'medium' }}</div>
+              <div><strong>Topics:</strong> {{ data.schedule.topics.join(', ') || 'All org topics' }}</div>
+              <div><strong>Status:</strong> {{ data.schedule.is_active ? 'Active' : 'Inactive' }}</div>
+            </div>
+          </div>
+
+          <!-- Exam Attempt History -->
+          <div class="section-card">
+            <h5>Exam Attempt History ({{ data.history.length }})</h5>
+            <div *ngIf="data.history.length === 0" class="muted">No exam attempts recorded yet.</div>
+            <div class="history-list" *ngIf="data.history.length > 0">
+              <div class="hist-row" *ngFor="let h of data.history; let i = index">
+                <div>
+                  <strong>Attempt #{{ h.attempt_number || (data.history.length - i) }}</strong>
+                  <div class="muted">{{ h.submitted_at ? (h.submitted_at | date:'medium') : 'Completed' }}</div>
+                </div>
+                <div class="hist-right">
+                  <span class="pill info" *ngIf="h.score !== undefined">Score: {{ h.score }}%</span>
+                  <span class="pill" [class.ok]="h.decision === 'Selected'" [class.danger]="h.decision === 'Rejected'">
+                    {{ h.decision || 'Submitted' }}
+                  </span>
+                  <button type="button" class="btn-sm" (click)="openAttemptPreview(h, data.history.length - i)">Preview</button>
+                  <button type="button" class="btn-sm" (click)="downloadAttemptReport(h, data.history.length - i)">Report</button>
+                  <button type="button" class="btn-sm primary" [disabled]="evaluatingSid === (h.session_id || 'default')" (click)="askReEvaluate(h, data.history.length - i)">
+                    {{ evaluatingSid === (h.session_id || 'default') ? 'Evaluating...' : 'Evaluate' }}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </ng-container>
+      </div>
+    </div>
+
+    <app-confirm-delete-modal
+      [open]="confirmDeleteOpen"
+      title="Delete Student"
+      [message]="'Permanently delete ' + (data?.profile?.name || '') + ' (' + (data?.profile?.username || '') + ')? This action cannot be undone.'"
+      [busy]="deleting"
+      (cancelled)="confirmDeleteOpen = false"
+      (confirmed)="deleteStudent()"
+    ></app-confirm-delete-modal>
+
+    <app-confirm-delete-modal
+      [open]="confirmEvalOpen"
+      title="Re-evaluate Attempt?"
+      [message]="'Re-run evaluation for Attempt #' + evalAttemptNum + ' and update score & decision?'"
+      confirmLabel="Yes, Evaluate"
+      [busy]="!!evaluatingSid"
+      (cancelled)="confirmEvalOpen = false"
+      (confirmed)="runReEvaluation()"
+    ></app-confirm-delete-modal>
+
+    <app-attempt-preview-modal
+      [open]="previewOpen"
+      [username]="data?.profile?.username || ''"
+      [sessionId]="previewSessionId"
+      [attemptNumber]="previewAttemptNum"
+      (closed)="previewOpen = false"
+    ></app-attempt-preview-modal>
+
+    <div class="wa-photo-backdrop" *ngIf="photoZoomOpen && data?.profile?.face_photo_path" (click)="photoZoomOpen = false">
+      <div class="wa-photo-header" (click)="$event.stopPropagation()">
+        <div class="wa-photo-title">
+          <strong>{{ data?.profile?.name }}</strong>
+          <span>&#64;{{ data?.profile?.username }} &middot; Registered Face ID</span>
+        </div>
+        <button type="button" class="wa-close-btn" (click)="photoZoomOpen = false" aria-label="Close photo">✕</button>
+      </div>
+      <div class="wa-photo-stage" (click)="$event.stopPropagation()">
+        <img [src]="apiUrl + data!.profile.face_photo_path" [alt]="data?.profile?.name || 'Student Face'" />
+      </div>
+    </div>
+  `,
+  styles: [`
+    .modal-backdrop { position: fixed; inset: 0; background: rgba(2,6,23,0.75); display: flex; align-items: center; justify-content: center; padding: 16px; z-index: 230; }
+    .modal-box { width: 100%; max-width: 760px; max-height: 90vh; overflow-y: auto; background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: 16px; padding: 22px; }
+    .modal-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; h3 { margin: 0; } }
+    .head-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+    .loading-box { padding: 36px; text-align: center; color: var(--text-secondary); }
+    .msg-err { padding: 10px 12px; border-radius: 8px; background: rgba(239,68,68,0.14); color: var(--danger); margin-bottom: 12px; }
+    .ph-card { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; padding: 16px; border-radius: 12px; background: var(--bg-primary); border: 1px solid var(--border-color); margin-bottom: 14px; }
+    .ph-avatar { width: 58px; height: 58px; border-radius: 50%; background: var(--accent); color: #fff; display: flex; align-items: center; justify-content: center; font-size: 1.5rem; font-weight: 800; flex-shrink: 0; overflow: hidden; transition: opacity 0.22s ease, transform 0.22s ease, box-shadow 0.2s ease; img { width: 100%; height: 100%; object-fit: cover; } &.clickable { cursor: zoom-in; &:hover { transform: scale(1.06); box-shadow: 0 0 0 3px rgba(59,130,246,0.45); } } &.faded { opacity: 0.2; transform: scale(0.92); } }
+    .wa-photo-backdrop { position: fixed; inset: 0; background: rgba(2,6,23,0.9); backdrop-filter: blur(6px); display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 20px; z-index: 280; animation: waFadeIn 0.18s ease-out; }
+    .wa-photo-header { position: fixed; top: 0; left: 0; right: 0; display: flex; justify-content: space-between; align-items: center; padding: 14px 22px; background: linear-gradient(180deg, rgba(2,6,23,0.85), transparent); color: #f8fafc; }
+    .wa-photo-title { display: flex; flex-direction: column; gap: 2px; strong { font-size: 1rem; } span { font-size: 0.78rem; color: #cbd5e1; } }
+    .wa-close-btn { width: 38px; height: 38px; border-radius: 50%; border: 1px solid rgba(255,255,255,0.2); background: rgba(15,23,42,0.75); color: #fff; font-size: 1.05rem; cursor: pointer; display: flex; align-items: center; justify-content: center; &:hover { background: rgba(255,255,255,0.16); } }
+    .wa-photo-stage { max-width: min(88vw, 480px); max-height: 76vh; border-radius: 14px; overflow: hidden; background: #0f172a; border: 1px solid rgba(255,255,255,0.12); box-shadow: 0 24px 60px rgba(0,0,0,0.65); animation: waZoomIn 0.2s cubic-bezier(0.2, 0.8, 0.2, 1); img { display: block; max-width: min(88vw, 480px); max-height: 76vh; width: auto; height: auto; object-fit: contain; } }
+    @keyframes waFadeIn { from { opacity: 0; } to { opacity: 1; } }
+    @keyframes waZoomIn { from { opacity: 0; transform: scale(0.86); } to { opacity: 1; transform: scale(1); } }
+    .ph-info { flex: 1; min-width: 220px; h4 { margin: 0 0 3px; font-size: 1.15rem; } p { margin: 0 0 8px; font-size: 0.88rem; color: var(--text-secondary); } }
+    .ph-tags { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
+    .meta-date { font-size: 0.78rem; color: var(--text-muted); }
+    .ph-actions { display: flex; flex-direction: column; gap: 6px; }
+    .section-card { padding: 14px 16px; border-radius: 12px; background: var(--bg-primary); border: 1px solid var(--border-color); margin-bottom: 12px; h5 { margin: 0 0 10px; font-size: 0.95rem; } }
+    .sec-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 10px; h5 { margin: 0; } }
+    .chips { display: flex; flex-wrap: wrap; gap: 8px; }
+    .chip { padding: 5px 12px; border-radius: 999px; border: 1px solid var(--border-color); background: var(--bg-secondary); color: var(--text-secondary); font-size: 0.82rem; font-weight: 600; cursor: pointer; &.selected { background: var(--accent); color: #fff; border-color: var(--accent); } }
+    .sched-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px; font-size: 0.86rem; color: var(--text-secondary); }
+    .history-list { display: grid; gap: 8px; }
+    .hist-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 9px; background: var(--bg-secondary); border: 1px solid var(--border-color); }
+    .hist-right { display: flex; gap: 6px; align-items: center; }
+    .pill { font-size: 0.74rem; font-weight: 600; padding: 2px 9px; border-radius: 999px; background: rgba(245,158,11,0.14); color: #f59e0b; &.ok { background: rgba(16,185,129,0.14); color: #10b981; } &.info { background: rgba(59,130,246,0.14); color: var(--accent); } &.danger { background: rgba(239,68,68,0.14); color: var(--danger); } }
+    .muted { font-size: 0.84rem; color: var(--text-muted); }
+    .btn-sm { padding: 6px 12px; border: 1px solid var(--border-color); border-radius: 7px; background: var(--bg-secondary); color: var(--text-primary); font-weight: 600; cursor: pointer; font-size: 0.82rem; &.primary { background: var(--accent); color: #fff; border-color: var(--accent); } &.danger { border-color: rgba(239,68,68,0.35); color: var(--danger); } &:disabled { opacity: 0.6; cursor: not-allowed; } }
+  `],
+})
+export class StudentProfileModalComponent implements OnChanges {
+  @Input() open = false;
+  @Input() username: string | null = null;
+  @Output() closed = new EventEmitter<void>();
+  @Output() updated = new EventEmitter<void>();
+  @Output() editRequested = new EventEmitter<StudentRow>();
+
+  private adminService = inject(AdminService);
+  private pdfReport = inject(PdfReportService);
+  apiUrl = environment.apiUrl;
+
+  loading = false;
+  savingCats = false;
+  confirmDeleteOpen = false;
+  deleting = false;
+  previewOpen = false;
+  previewSessionId = '';
+  previewAttemptNum = 1;
+  confirmEvalOpen = false;
+  evalAttemptNum = 1;
+  evalTargetSid = '';
+  evaluatingSid = '';
+  photoZoomOpen = false;
+  err = '';
+  data: StudentProfileResponse | null = null;
+  categoryOptions: CategoryOption[] = [];
+  selectedCatsList: string[] = [];
+
+  @HostListener('document:keydown.escape')
+  onEscapeKey(): void {
+    if (this.photoZoomOpen) {
+      this.photoZoomOpen = false;
+    }
+  }
+
+  openPhotoZoom(): void {
+    if (this.data?.profile?.face_photo_path) {
+      this.photoZoomOpen = true;
+    }
+  }
+
+  ngOnChanges(): void {
+    this.photoZoomOpen = false;
+    if (this.open && this.username) {
+      this.loadProfile();
+    }
+  }
+
+  async loadProfile(): Promise<void> {
+    if (!this.username) return;
+    this.loading = true;
+    this.err = '';
+    try {
+      this.data = await this.adminService.getStudentProfile(this.username);
+      this.categoryOptions = this.data.category_options || (this.data.available_categories || []).map((c) => ({ name: c, class_names: ['General'] }));
+      this.selectedCatsList = [...(this.data.profile.preferred_categories || [])];
+    } catch (e: any) {
+      this.err = e?.error?.detail || 'Could not load student profile.';
+    } finally {
+      this.loading = false;
+    }
+  }
+
+  async saveCategories(nextCats: string[]): Promise<void> {
+    if (!this.data) return;
+    this.savingCats = true;
+    try {
+      await this.adminService.updateStudent(this.data.profile.username, {
+        preferred_categories: nextCats,
+      });
+      await this.loadProfile();
+      this.updated.emit();
+    } finally {
+      this.savingCats = false;
+    }
+  }
+
+  async addOneAttempt(): Promise<void> {
+    if (!this.data) return;
+    const nextMax = Math.min(20, (this.data.profile.max_attempts || 3) + 1);
+    await this.adminService.updateStudent(this.data.profile.username, { max_attempts: nextMax });
+    await this.loadProfile();
+    this.updated.emit();
+  }
+
+  async resetTermination(): Promise<void> {
+    if (!this.data) return;
+    await this.adminService.updateStudent(this.data.profile.username, { is_terminated: false });
+    await this.loadProfile();
+    this.updated.emit();
+  }
+
+  async resetFaceId(): Promise<void> {
+    if (!this.data) return;
+    await this.adminService.updateStudent(this.data.profile.username, { reset_face_id: true });
+    await this.loadProfile();
+    this.updated.emit();
+  }
+
+  async deleteStudent(): Promise<void> {
+    if (!this.data) return;
+    this.deleting = true;
+    this.err = '';
+    try {
+      await this.adminService.deleteStudent(this.data.profile.username);
+      this.confirmDeleteOpen = false;
+      this.updated.emit();
+      this.closed.emit();
+    } catch (e: any) {
+      this.confirmDeleteOpen = false;
+      this.err = e?.error?.detail || 'Failed to delete student.';
+    } finally {
+      this.deleting = false;
+    }
+  }
+
+  openAttemptPreview(h: any, fallbackNum: number): void {
+    this.previewSessionId = h.session_id || 'default';
+    this.previewAttemptNum = h.attempt_number || fallbackNum;
+    this.previewOpen = true;
+  }
+
+  async downloadAttemptReport(h: any, fallbackNum: number): Promise<void> {
+    if (!this.data) return;
+    const sid = h.session_id || 'default';
+    const details = await this.adminService.getAttemptDetails(this.data.profile.username, sid);
+    const evalRes = details?.result?.final_result || {};
+    const questions = (details?.submissions?.length ? details.submissions : details?.result?.questions || []).map((q: any) => ({
+      question: q.question_text || q.question || '',
+      answer: q.answer || '',
+      score: q.score,
+      feedback: q.feedback,
+    }));
+    this.pdfReport.downloadAttemptReport({
+      studentName: this.data.profile.name,
+      username: this.data.profile.username,
+      email: this.data.profile.email,
+      tenantId: this.data.profile.tenant_id,
+      attemptNumber: h.attempt_number || fallbackNum,
+      score: evalRes.adjusted_score ?? h.score ?? 0,
+      decision: evalRes.decision || h.decision || 'Submitted',
+      summary: evalRes.summary || '',
+      questions,
+    });
+  }
+
+  askReEvaluate(h: any, fallbackNum: number): void {
+    this.evalTargetSid = h.session_id || 'default';
+    this.evalAttemptNum = h.attempt_number || fallbackNum;
+    this.confirmEvalOpen = true;
+  }
+
+  async runReEvaluation(): Promise<void> {
+    if (!this.data || !this.evalTargetSid) return;
+    this.evaluatingSid = this.evalTargetSid;
+    try {
+      await this.adminService.reEvaluateAttempt(this.data.profile.username, this.evalTargetSid);
+      this.confirmEvalOpen = false;
+      await this.loadProfile();
+      this.updated.emit();
+    } finally {
+      this.evaluatingSid = '';
+    }
+  }
+}
