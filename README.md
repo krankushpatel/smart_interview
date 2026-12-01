@@ -24,11 +24,19 @@ cd smart_interview
 ## 1. First-Time Setup (Run Once)
 
 1. Ensure **MongoDB** is running locally (or configure `MONGO_URI` in `.env`).
-2. Run the one-time setup script:
+2. Run the one-time setup script for your OS:
+
+   **Windows:**
    ```bat
    setup_first_time.bat
    ```
-   This creates `.env` (from `.env.example`), installs Python packages (`backend` + `bot-worker`), installs `frontend/node_modules`, syncs `.env`, seeds default MongoDB accounts, and verifies the production build (`frontend/dist`).
+
+   **Linux / macOS:**
+   ```bash
+   chmod +x setup_first_time.sh
+   ./setup_first_time.sh
+   ```
+   This creates `.env` (from `.env.example`), creates the Python virtual environment in `backend/.venv` and installs packages from `backend/requirements.txt` and `bot-worker/requirements.txt`, installs Playwright Chromium, installs `frontend/node_modules`, syncs `.env`, seeds default MongoDB accounts, and verifies the production build (`frontend/dist`).
 3. Open `.env` and set your keys (`GEMINI_API_KEY`, `DEEPGRAM_API_KEY`, `JWT_SECRET_KEY`, and optional `SMTP_*` / `NGROK_*`).
 
 ---
@@ -50,6 +58,8 @@ Run the fast launcher (no re-installing libraries):
 start.bat
 ```
 Or start each service manually in 3 separate terminals from the repo root:
+
+**Windows:**
 ```bat
 :: Terminal 1 - Backend (Port 7500)
 python -m uvicorn app.main:app --app-dir backend --reload-dir backend --host 0.0.0.0 --port 7500 --reload
@@ -58,6 +68,18 @@ python -m uvicorn app.main:app --app-dir backend --reload-dir backend --host 0.0
 python -m uvicorn app.main:app --app-dir bot-worker --reload-dir bot-worker --host 0.0.0.0 --port 7501 --reload
 
 :: Terminal 3 - Frontend (Port 1903)
+cd frontend && npm run dev
+```
+
+**Linux / macOS:**
+```bash
+# Terminal 1 - Backend (Port 7500)
+backend/.venv/bin/python -m uvicorn app.main:app --app-dir backend --reload-dir backend --host 0.0.0.0 --port 7500 --reload
+
+# Terminal 2 - Bot Worker (Port 7501)
+backend/.venv/bin/python -m uvicorn app.main:app --app-dir bot-worker --reload-dir bot-worker --host 0.0.0.0 --port 7501 --reload
+
+# Terminal 3 - Frontend (Port 1903)
 cd frontend && npm run dev
 ```
 
