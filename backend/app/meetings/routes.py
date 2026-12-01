@@ -21,12 +21,16 @@ from app.services.exam_session_service import end_exam_session, start_exam_sessi
 from app.services.face_service import register_student_face
 from app.services.meeting_service import (
     bot_internal_secret,
+    create_open_google_meet,
+    create_zoom_meeting,
     generate_meeting_sdk_signature,
     generate_video_sdk_token,
     get_fresh_zoom_start_url,
+    is_google_meet_api_configured,
     is_zoom_oauth_configured,
     is_zoom_video_sdk_configured,
     launch_bot_worker_session,
+    normalize_meeting_room_key,
     sign_face_page_token,
     stop_bot_worker_session,
     verify_face_page_token,
@@ -112,6 +116,64 @@ def _render_gate_page(
     return HTMLResponse(content=body, status_code=status_code)
 
 
+def _find_active_room_conflict(
+    db: Any,
+    tenant_id: str,
+    username: str,
+    provider: str,
+    join_url: str,
+) -> Optional[Dict[str, Any]]:
+    """Return another live candidate's exam doc if it occupies the same normalized meeting room."""
+    target_key = normalize_meeting_room_key(provider, join_url)
+    clean_url = (join_url or "").strip()
+    if not target_key and not clean_url:
+        return None
+    for live in db.live_exams.find(
+        {"is_live": True},
+        {"_id": 0, "tenant_id": 1, "username": 1, "room_key": 1, "meeting_url": 1, "mode": 1},
+    ):
+        same_user = (
+            str(live.get("tenant_id") or "").strip().lower() == tenant_id.strip().lower()
+            and str(live.get("username") or "").strip() == username.strip()
+        )
+        if same_user:
+            continue
+        other_url = str(live.get("meeting_url") or "").strip()
+        other_key = str(live.get("room_key") or "").strip() or normalize_meeting_room_key(
+            str(live.get("mode") or ""), other_url
+        )
+        if (target_key and other_key and target_key == other_key) or (clean_url and other_url and clean_url == other_url):
+            return live
+    return None
+
+
+async def _provision_private_room(
+    provider: str,
+    tenant_id: str,
+    username: str,
+    disp_name: str,
+) -> tuple[str, str, str]:
+    """Create a dedicated 1-on-1 Zoom or Google Meet room for a single candidate attempt."""
+    if provider == "zoom":
+        created = await create_zoom_meeting(
+            topic=f"Interview ({tenant_id}): {disp_name} [@{username}]",
+            candidate_username=disp_name or username,
+            duration_minutes=60,
+        )
+        j_url = (created.get("join_url") or "").strip()
+        h_url = (created.get("host_url") or "").strip() or j_url
+        m_id = str(created.get("meeting_id") or "").strip()
+        return j_url, h_url, m_id
+    if provider == "google_meet":
+        created = await create_open_google_meet(
+            topic=f"Interview ({tenant_id}): {disp_name} [@{username}]",
+        )
+        j_url = (created.get("join_url") or "").strip()
+        m_id = str(created.get("meeting_id") or "").strip()
+        return j_url, j_url, m_id
+    raise ValueError(f"Auto-create is not supported for provider '{provider}'.")
+
+
 async def prepare_and_dispatch_meeting(
     *,
     db: Any,
@@ -121,7 +183,7 @@ async def prepare_and_dispatch_meeting(
     effective: Dict[str, Any],
     sched_info: Dict[str, Any],
 ) -> Dict[str, Any]:
-    """Start tracked session + dispatch isolated self-hosted bot on-demand and return candidate join URL."""
+    """Start tracked session + provision isolated 1-on-1 room + dispatch bot and return candidate join URL."""
     schedule = sched_info.get("schedule") or {}
     org_settings = get_org_exam_settings(db, tenant_id)
     provider = schedule.get("conferencing_provider") or org_settings.get("conferencing_provider") or "web_portal"
@@ -129,37 +191,102 @@ async def prepare_and_dispatch_meeting(
     if provider == "web_portal":
         return {"provider": "web_portal", "redirect_url": f"{get_public_base_url()}/student"}
 
-    join_url = (schedule.get("meeting_link") or "").strip()
-    if not join_url:
-        link_key = {"zoom": "zoom_meeting_link", "google_meet": "google_meet_link", "teams": "teams_meeting_link"}.get(provider, "")
-        join_url = (org_settings.get(link_key) or "").strip()
-    if not join_url:
-        raise HTTPException(status_code=400, detail=f"Meeting link not configured for {provider}.")
-
     selected = select_interview_questions_for_student(db, tenant_id, student_doc, effective)
     questions = selected.get("questions") or []
     if not questions:
         raise HTTPException(status_code=400, detail="No questions found for this organization/group.")
 
-    # Reuse currently active live session if student re-clicks link accidentally
+    disp_name = (student_doc.get("name") or username).strip()
     active_live = db.live_exams.find_one(
         {"tenant_id": tenant_id, "username": username, "is_live": True},
         {"_id": 0},
     )
-    if active_live and active_live.get("session_id"):
-        session_id = active_live["session_id"]
-    else:
-        started = start_exam_session(db, tenant_id, username, len(questions))
-        session_id = started["session_id"]
 
-    bot_meeting_url = join_url
-    meeting_id = schedule.get("meeting_id") or ""
-    if provider == "zoom" and meeting_id:
-        fresh_start = await get_fresh_zoom_start_url(str(meeting_id))
-        if fresh_start:
-            bot_meeting_url = fresh_start
-        elif schedule.get("zoom_host_url"):
-            bot_meeting_url = schedule["zoom_host_url"]
+    join_url = ""
+    bot_meeting_url = ""
+    meeting_id = ""
+    room_key = ""
+
+    if active_live and active_live.get("session_id") and (active_live.get("meeting_url") or "").strip():
+        session_id = str(active_live["session_id"])
+        join_url = str(active_live["meeting_url"]).strip()
+        meeting_id = str(active_live.get("meeting_id") or "").strip()
+        room_key = str(active_live.get("room_key") or "").strip() or normalize_meeting_room_key(provider, join_url)
+        bot_meeting_url = join_url
+        if provider == "zoom" and meeting_id:
+            fresh_start = await get_fresh_zoom_start_url(meeting_id)
+            if fresh_start:
+                bot_meeting_url = fresh_start
+    else:
+        explicit_sched_link = (schedule.get("meeting_link") or "").strip()
+        link_key = {"zoom": "zoom_meeting_link", "google_meet": "google_meet_link", "teams": "teams_meeting_link"}.get(provider, "")
+        org_saved_link = (org_settings.get(link_key) or "").strip()
+        can_auto = (
+            (provider == "zoom" and is_zoom_oauth_configured())
+            or (provider == "google_meet" and is_google_meet_api_configured())
+        )
+        should_auto_create = bool(schedule.get("auto_create_room")) or (
+            not explicit_sched_link and not org_saved_link and can_auto
+        )
+
+        if should_auto_create:
+            if not can_auto:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Platform API Auto-Create credentials are not configured for {provider.replace('_', ' ').title()}.",
+                )
+            try:
+                join_url, bot_meeting_url, meeting_id = await _provision_private_room(
+                    provider, tenant_id, username, disp_name
+                )
+            except Exception as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_502_BAD_GATEWAY,
+                    detail=f"Could not create private {provider.replace('_', ' ').title()} room: {exc}",
+                )
+            if not join_url:
+                raise HTTPException(status_code=502, detail="Auto-created meeting did not return a valid join URL.")
+            room_key = normalize_meeting_room_key(provider, join_url)
+        else:
+            join_url = explicit_sched_link or org_saved_link
+            if not join_url:
+                raise HTTPException(status_code=400, detail=f"Meeting link not configured for {provider}.")
+            room_key = normalize_meeting_room_key(provider, join_url)
+            conflict = _find_active_room_conflict(db, tenant_id, username, provider, join_url)
+            if conflict:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=(
+                        "This meeting room is currently occupied by another candidate's active interview. "
+                        "Please wait until their interview completes or ask your administrator for a separate link / enable Auto-Create Rooms."
+                    ),
+                )
+            meeting_id = str(schedule.get("meeting_id") or "").strip()
+            bot_meeting_url = join_url
+            if provider == "zoom" and meeting_id:
+                fresh_start = await get_fresh_zoom_start_url(meeting_id)
+                if fresh_start:
+                    bot_meeting_url = fresh_start
+                elif schedule.get("zoom_host_url"):
+                    bot_meeting_url = schedule["zoom_host_url"]
+
+        if active_live and active_live.get("session_id"):
+            session_id = str(active_live["session_id"])
+            db.live_exams.update_one(
+                {"tenant_id": tenant_id, "username": username, "session_id": session_id},
+                {"$set": {"meeting_url": join_url, "meeting_id": meeting_id, "room_key": room_key}},
+            )
+        else:
+            started = start_exam_session(
+                db,
+                tenant_id,
+                username,
+                len(questions),
+                meeting_url=join_url,
+                meeting_id=meeting_id,
+                room_key=room_key,
+            )
+            session_id = started["session_id"]
 
     eff_platform = get_effective_settings()
     templates: List[List[float]] = []
@@ -297,14 +424,30 @@ async def launch_meeting_from_email(
             action_label="Register Face ID Now",
         )
 
-    result = await prepare_and_dispatch_meeting(
-        db=db,
-        tenant_id=tid,
-        username=uname,
-        student_doc=user,
-        effective=effective,
-        sched_info=sched,
-    )
+    try:
+        result = await prepare_and_dispatch_meeting(
+            db=db,
+            tenant_id=tid,
+            username=uname,
+            student_doc=user,
+            effective=effective,
+            sched_info=sched,
+        )
+    except HTTPException as exc:
+        retry_url = f"/meetings/launch?tenant_id={quote(tid)}&username={quote(uname)}"
+        is_busy = exc.status_code == status.HTTP_409_CONFLICT
+        return _render_gate_page(
+            headline="Interview Room Currently Busy" if is_busy else "Unable to Launch Interview",
+            message=str(exc.detail or "Please retry shortly or contact your administrator."),
+            candidate_name=disp,
+            username=uname,
+            tenant_id=tid,
+            badge="Room In Use" if is_busy else "Launch Error",
+            badge_color="#f59e0b" if is_busy else "#ef4444",
+            action_url=retry_url if is_busy else "",
+            action_label="Retry Joining Now" if is_busy else "",
+            status_code=exc.status_code,
+        )
     return RedirectResponse(url=result["redirect_url"])
 
 

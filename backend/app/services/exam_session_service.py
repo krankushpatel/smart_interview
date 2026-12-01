@@ -12,7 +12,16 @@ from app.services.settings_resolver import resolve_effective_student_settings
 from app.services.timetable_service import resolve_student_timetable
 
 
-def start_exam_session(db: Any, tenant_id: str, username: str, total_questions: int) -> Dict[str, Any]:
+def start_exam_session(
+    db: Any,
+    tenant_id: str,
+    username: str,
+    total_questions: int,
+    *,
+    meeting_url: str = "",
+    meeting_id: str = "",
+    room_key: str = "",
+) -> Dict[str, Any]:
     """Verify eligibility, increment attempts_taken, and register active live_exams + exam_sessions rows."""
     user = db.users.find_one({"tenant_id": tenant_id, "username": username, "role": "student"}, {"_id": 0})
     if not user:
@@ -51,6 +60,9 @@ def start_exam_session(db: Any, tenant_id: str, username: str, total_questions: 
         "attempt_number": new_attempt,
         "total_questions": total_questions,
         "status": "started",
+        "meeting_url": meeting_url,
+        "meeting_id": meeting_id,
+        "room_key": room_key,
         "started_at": now,
     }
     db.exam_sessions.insert_one(session_doc)
@@ -63,6 +75,9 @@ def start_exam_session(db: Any, tenant_id: str, username: str, total_questions: 
         "is_live": True,
         "status": "active",
         "mode": (sched.get("schedule") or {}).get("conferencing_provider", "web_portal"),
+        "meeting_url": meeting_url,
+        "meeting_id": meeting_id,
+        "room_key": room_key,
         "question_index": 1,
         "answered_count": 0,
         "total_questions": max(1, total_questions),

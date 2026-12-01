@@ -5,10 +5,11 @@ import base64
 import hashlib
 import hmac
 import logging
+import re
 import time
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
-from urllib.parse import quote
+from urllib.parse import parse_qs, quote, urlencode, urlparse
 
 import httpx
 
@@ -37,6 +38,35 @@ def sign_face_page_token(tenant_id: str, username: str) -> str:
 def verify_face_page_token(tenant_id: str, username: str, token: str) -> bool:
     expected = sign_face_page_token(tenant_id, username)
     return hmac.compare_digest(expected, (token or "").strip())
+
+
+def normalize_meeting_room_key(provider: str, url: str) -> str:
+    """Normalize Zoom/Meet/Teams URLs into a canonical room key so variants match identically."""
+    raw = (url or "").strip()
+    if not raw:
+        return ""
+    parsed = urlparse(raw)
+    host = (parsed.netloc or "").lower()
+    path = (parsed.path or "").strip()
+    prov = (provider or "").strip().lower()
+
+    if prov == "zoom" or "zoom.us" in host:
+        m = re.search(r"/(?:j|s|wc)/(\d{7,14})", path)
+        if m:
+            return f"zoom:{m.group(1)}"
+
+    if prov == "google_meet" or "meet.google.com" in host:
+        code = path.strip("/").split("/")[0]
+        if code:
+            return f"google_meet:{code.lower()}"
+
+    qs = parse_qs(parsed.query, keep_blank_values=False)
+    for transient in ("uname", "authuser", "hs"):
+        qs.pop(transient, None)
+    clean_q = urlencode(sorted((k, v[0]) for k, v in qs.items() if v))
+    clean_path = path.rstrip("/") or "/"
+    base = f"{parsed.scheme.lower() or 'https'}://{host}{clean_path}"
+    return f"{base}?{clean_q}" if clean_q else base
 
 
 def is_zoom_oauth_configured() -> bool:

@@ -78,6 +78,8 @@ export interface TimetableRow {
   is_active: boolean;
   conferencing_provider?: 'web_portal' | 'zoom' | 'google_meet' | 'teams';
   meeting_link?: string;
+  use_auto_create_room?: boolean;
+  auto_create_room?: boolean;
   send_email?: boolean;
 }
 
@@ -251,6 +253,7 @@ export class AdminService {
     is_active: boolean;
     conferencing_provider: string;
     meeting_link?: string;
+    use_auto_create_room?: boolean;
     send_email?: boolean;
   }) {
     return lastValueFrom(this.http.post(`${this.base}/timetable/bulk-set`, payload));

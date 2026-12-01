@@ -267,7 +267,9 @@ async def send_schedule_email_async(
         "<li>Click the button above during your scheduled window to pass Face &amp; Mic verification and begin on the Web Portal.</li>"
         if provider == "web_portal"
         else (
-            "<li>Click the Join button above during your scheduled window (verifies Face ID, attempts &amp; timetable automatically).</li>"
+            "<li>Click the Join button above during your scheduled window (verifies Face ID, attempts &amp; timetable"
+            + ("" if meeting_link else ", then opens your private 1-on-1 room automatically")
+            + ").</li>"
             "<li>Once in the meeting, our AI Interviewer displays questions on screen and in chat; type <code>/submit</code> or <code>/skip</code> after speaking.</li>"
         )
     )

@@ -52,9 +52,8 @@ import { environment } from '../../../../environments/environment';
             <div class="acc-body" *ngIf="sections.answers">
               <div *ngIf="answerRows.length === 0" class="muted">No question answers recorded.</div>
               <div class="qa-card" *ngFor="let q of answerRows; let i = index">
-                <div class="q-row" style="display:flex; justify-content:space-between; gap:8px;">
+                <div class="q-row">
                   <span><strong>Q{{ i + 1 }}:</strong> {{ q.question_text || q.question }}</span>
-                  <span class="pill ok" *ngIf="q.score !== undefined">{{ q.score }}/100</span>
                 </div>
                 <div class="muted" *ngIf="q.scores" style="margin-bottom:4px; font-size:0.78rem;">
                   Correctness: {{ q.scores.correctness }}/10 &middot; Completeness: {{ q.scores.completeness }}/10 &middot; Clarity: {{ q.scores.clarity }}/10

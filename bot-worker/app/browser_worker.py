@@ -518,31 +518,40 @@ class BrowserWorker:
             return None
         js_query = """
         () => {
-            const isBadContainer = (el) => Boolean(el.closest(
-                '[data-ai-bot-display="true"], #ai-interviewer-display-canvas, ' +
-                '[data-self-name], [data-is-self="true"], [aria-label*="Your presentation"], .self-view, ' +
-                '[data-is-presentation="true"], [data-tid*="presentation"], [data-tid*="screenshare"], ' +
-                '[class*="presentation"], [class*="screenshare"], [class*="sharing"], ' +
-                '[class*="chat-container"], [data-testid*="chat"]'
-            ));
+            const isBadContainer = (el) => {
+                if (el.closest(
+                    '[data-ai-bot-display="true"], #ai-interviewer-display-canvas, ' +
+                    '[data-self-name], [data-is-self="true"], [aria-label*="Your presentation"], .self-view, ' +
+                    '[class*="self-view"], [data-is-presentation="true"], [data-tid*="presentation"], ' +
+                    '[data-tid*="screenshare"], [class*="presentation"], [class*="screenshare"], ' +
+                    '[class*="sharing-canvas"], [class*="share-screen"], [class*="screen-share"], ' +
+                    '[class*="chat-container"], [data-testid*="chat"]'
+                )) return true;
+                const labeled = el.closest('[aria-label]');
+                if (labeled) {
+                    const lbl = (labeled.getAttribute('aria-label') || '').trim();
+                    if (/\\byou\\b/i.test(lbl) || /ai\\s*interviewer/i.test(lbl)) return true;
+                }
+                return false;
+            };
             const best = [];
             for (const v of Array.from(document.querySelectorAll('video'))) {
                 if (v.__isAiInterviewerBot || v.hasAttribute('data-ai-tapped-remote') || v.hasAttribute('data-ai-bot-virtual-preview')) continue;
                 if (v.readyState < 2 || v.videoWidth < 50 || isBadContainer(v)) continue;
                 const r = v.getBoundingClientRect();
-                if (r.width >= 90 && r.height >= 70) {
+                if (r.width >= 64 && r.height >= 48) {
                     best.push({ x: r.x, y: r.y, w: r.width, h: r.height, area: r.width * r.height, prio: 2 });
                 }
             }
             for (const c of Array.from(document.querySelectorAll('canvas'))) {
                 const idL = (c.id || '').toLowerCase();
                 const clsL = (typeof c.className === 'string' ? c.className : '').toLowerCase();
-                if (c.__isAiInterviewerBot || idL.includes('ai-interviewer') || idL.includes('sharing') || clsL.includes('sharing') || isBadContainer(c)) continue;
+                if (c.__isAiInterviewerBot || idL.includes('ai-interviewer') || idL.includes('sharing') || clsL.includes('sharing-canvas') || clsL.includes('share-screen') || isBadContainer(c)) continue;
                 const isVideo = idL.includes('video') || idL.includes('speaker') || clsL.includes('video') || clsL.includes('speaker') || clsL.includes('gallery')
-                    || Boolean(c.closest('[class*="video-avatar"], [class*="gallery-video"], [class*="speaker-active"], [data-testid="video-player"]'));
+                    || Boolean(c.closest('[class*="video-avatar"], [class*="video-cell"], [class*="participant-video"], [class*="speaker-bar"], [class*="video-item"], [class*="gallery-video"], [class*="speaker-active"], [data-testid="video-player"]'));
                 if (!isVideo) continue;
                 const r = c.getBoundingClientRect();
-                if (r.width >= 100 && r.height >= 75) {
+                if (r.width >= 64 && r.height >= 48) {
                     best.push({ x: r.x, y: r.y, w: r.width, h: r.height, area: r.width * r.height, prio: 1 });
                 }
             }
@@ -581,7 +590,7 @@ class BrowserWorker:
         return None
 
     async def _screencast_loop(self) -> None:
-        scale = 0.75
+        scale = 1.0
         last_bbox_ts = 0.0
         cached_bbox: Optional[tuple[int, int, int, int]] = None
         while self._screencast_active and self._cdp_session and self.page:
@@ -597,7 +606,7 @@ class BrowserWorker:
 
                 res = await self._cdp_session.send(
                     "Page.captureScreenshot",
-                    {"format": "jpeg", "quality": 65, "clip": {"x": 0, "y": 0, "width": 1280, "height": 720, "scale": scale}},
+                    {"format": "jpeg", "quality": 70, "clip": {"x": 0, "y": 0, "width": 1280, "height": 720, "scale": scale}},
                 )
                 b64 = res.get("data")
                 if b64:
@@ -612,8 +621,13 @@ class BrowserWorker:
                             sx2, sy2 = min(im.width, int(bx2 * scale)), min(im.height, int(by2 * scale))
                             if sx2 - sx1 > 40 and sy2 - sy1 > 40:
                                 cropped = im.crop((sx1, sy1, sx2, sy2))
+                                if cropped.width < 240:
+                                    target_w = 320
+                                    target_h = max(48, int(round(cropped.height * (target_w / cropped.width))))
+                                    resample = getattr(getattr(Image, "Resampling", Image), "LANCZOS", Image.BICUBIC)
+                                    cropped = cropped.resize((target_w, target_h), resample)
                                 buf = io.BytesIO()
-                                cropped.save(buf, format="JPEG", quality=70)
+                                cropped.save(buf, format="JPEG", quality=80)
                                 cam_url = f"data:image/jpeg;base64,{base64.b64encode(buf.getvalue()).decode('ascii')}"
                         except Exception:
                             pass
@@ -699,14 +713,42 @@ class BrowserWorker:
                         const img = new Image();
                         img.onload = async () => {
                             try {
-                                const opts = new window.faceapi.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.40 });
-                                const rawDets = await window.faceapi
-                                    .detectAllFaces(img, opts)
-                                    .withFaceLandmarks()
-                                    .withFaceDescriptors();
-                                const dets = (rawDets || []).filter(
-                                    (d) => d && d.detection && d.detection.score >= 0.40 && d.detection.box.width >= 22 && d.detection.box.height >= 22
-                                );
+                                const opts = new window.faceapi.TinyFaceDetectorOptions({ inputSize: 512, scoreThreshold: 0.30 });
+                                const runDetect = async (target, minBox) => {
+                                    const rawDets = await window.faceapi
+                                        .detectAllFaces(target, opts)
+                                        .withFaceLandmarks()
+                                        .withFaceDescriptors();
+                                    return (rawDets || []).filter(
+                                        (d) => d && d.detection && d.detection.score >= 0.30 && d.detection.box.width >= minBox && d.detection.box.height >= minBox
+                                    );
+                                };
+                                let dets = await runDetect(img, 14);
+                                if (dets.length === 0 && img.width >= 700) {
+                                    const regions = [
+                                        [0.65, 0.00, 0.35, 0.45],
+                                        [0.72, 0.00, 0.28, 1.00],
+                                        [0.25, 0.00, 0.75, 0.28],
+                                        [0.65, 0.55, 0.35, 0.45],
+                                    ];
+                                    const c = document.createElement('canvas');
+                                    const ctx = c.getContext('2d');
+                                    for (const [rx, ry, rw, rh] of regions) {
+                                        const sx = Math.floor(img.width * rx);
+                                        const sy = Math.floor(img.height * ry);
+                                        const sw = Math.max(60, Math.floor(img.width * rw));
+                                        const sh = Math.max(60, Math.floor(img.height * rh));
+                                        c.width = sw * 2;
+                                        c.height = sh * 2;
+                                        ctx.clearRect(0, 0, c.width, c.height);
+                                        ctx.drawImage(img, sx, sy, sw, sh, 0, 0, c.width, c.height);
+                                        const subDets = await runDetect(c, 20);
+                                        if (subDets.length > 0) {
+                                            dets = subDets;
+                                            break;
+                                        }
+                                    }
+                                }
                                 if (dets.length === 0) {
                                     return resolve({ faceCount: 0, hasFace: false, multipleFaces: false });
                                 }

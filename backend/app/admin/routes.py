@@ -114,6 +114,7 @@ class TimetablePayload(BaseModel):
     is_active: bool = True
     conferencing_provider: Optional[Literal["web_portal", "zoom", "google_meet", "teams"]] = None
     meeting_link: str = Field(default="", max_length=500)
+    use_auto_create_room: Optional[bool] = None
     send_email: bool = False
 
 
@@ -125,6 +126,7 @@ class BulkTimetablePayload(BaseModel):
     is_active: bool = True
     conferencing_provider: Optional[Literal["web_portal", "zoom", "google_meet", "teams"]] = None
     meeting_link: str = Field(default="", max_length=500)
+    use_auto_create_room: Optional[bool] = None
     send_email: bool = False
 
 
@@ -443,6 +445,7 @@ async def _save_and_dispatch_timetable_target(
     conferencing_provider: Optional[str],
     meeting_link: str,
     send_email: bool,
+    use_auto_create_room: Optional[bool] = None,
 ) -> dict:
     import asyncio
 
@@ -450,30 +453,15 @@ async def _save_and_dispatch_timetable_target(
     provider = (conferencing_provider or org_settings.get("conferencing_provider") or "web_portal").strip()
 
     explicit_link = (meeting_link or "").strip()
-    meeting_id = ""
-    zoom_passcode = ""
-    zoom_host_url = ""
-    auto_created_meeting = False
-
-    if not explicit_link and provider != "web_portal":
-        link_key = {"zoom": "zoom_meeting_link", "google_meet": "google_meet_link", "teams": "teams_meeting_link"}.get(provider, "")
-        org_saved_link = (org_settings.get(link_key) or "").strip()
-        if provider == "zoom" and is_zoom_oauth_configured() and not org_saved_link:
-            created = await create_zoom_meeting(
-                topic=f"Interview ({tid}): {target_id}",
-                candidate_username=target_id,
-                start_time=start_time,
-            )
-            explicit_link = created.get("join_url") or ""
-            meeting_id = created.get("meeting_id") or ""
-            zoom_passcode = created.get("password") or ""
-            zoom_host_url = created.get("host_url") or ""
-            auto_created_meeting = True
-        elif provider == "google_meet" and is_google_meet_api_configured() and not org_saved_link:
-            created = await create_open_google_meet(topic=f"Interview ({tid}): {target_id}")
-            explicit_link = created.get("join_url") or ""
-            meeting_id = created.get("meeting_id") or ""
-            auto_created_meeting = True
+    can_auto = (
+        (provider == "zoom" and is_zoom_oauth_configured())
+        or (provider == "google_meet" and is_google_meet_api_configured())
+    )
+    want_auto = (
+        bool(can_auto and not explicit_link)
+        if use_auto_create_room is None
+        else bool(use_auto_create_room and can_auto and not explicit_link)
+    )
 
     doc = save_timetable_record(
         db=db,
@@ -485,10 +473,9 @@ async def _save_and_dispatch_timetable_target(
         is_active=is_active,
         conferencing_provider=provider,
         meeting_link=explicit_link,
-        meeting_id=meeting_id,
-        zoom_passcode=zoom_passcode,
-        zoom_host_url=zoom_host_url,
+        auto_create_room=want_auto,
     )
+    auto_created_meeting = bool(doc.get("auto_create_room"))
 
     emails_sent = 0
     recipients_count = 0
@@ -557,6 +544,7 @@ async def save_timetable(body: TimetablePayload, admin: dict = Depends(require_a
         conferencing_provider=body.conferencing_provider,
         meeting_link=body.meeting_link,
         send_email=body.send_email,
+        use_auto_create_room=body.use_auto_create_room,
     )
     return {"success": True, **res}
 
@@ -593,6 +581,7 @@ async def bulk_set_timetables(body: BulkTimetablePayload, admin: dict = Depends(
             conferencing_provider=body.conferencing_provider,
             meeting_link=body.meeting_link,
             send_email=body.send_email,
+            use_auto_create_room=body.use_auto_create_room,
         )
         scheduled.append(uname)
         total_emails += int(res.get("emails_sent") or 0)

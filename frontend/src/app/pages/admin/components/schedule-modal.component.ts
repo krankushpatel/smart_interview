@@ -73,12 +73,22 @@ type ConfMode = 'web_portal' | 'zoom' | 'google_meet' | 'teams';
         </div>
 
         <div class="field" *ngIf="mode !== 'web_portal'">
-          <label>{{ modeLabel }} Link</label>
-          <input type="text" [(ngModel)]="meetingLink" [placeholder]="canAutoCreateMode ? ('Optional — leave blank to auto-create ' + modeLabel + ' room') : ('Paste ' + modeLabel + ' URL (pre-filled from Company Settings if saved)')" />
+          <div class="lbl-row">
+            <label style="margin:0">{{ modeLabel }} Link</label>
+            <button
+              type="button"
+              class="btn-link"
+              *ngIf="canAutoCreateMode && orgSavedLinkForMode && !meetingLink.trim()"
+              (click)="meetingLink = orgSavedLinkForMode"
+            >
+              Use saved company link
+            </button>
+          </div>
+          <input type="text" [(ngModel)]="meetingLink" [placeholder]="canAutoCreateMode ? ('Leave blank to auto-create private 1-on-1 ' + modeLabel + ' room per student') : ('Paste ' + modeLabel + ' URL (pre-filled from Company Settings if saved)')" />
           <span class="link-hint">
             {{ canAutoCreateMode
-              ? 'Platform API Auto-Create is active: leave blank to generate a fresh room automatically, or paste your own link.'
-              : 'Uses your Company Settings link by default — edit above to customize for this schedule.' }}
+              ? 'On-Demand 1-on-1 Isolation Active: Leave blank so every candidate automatically receives their own separate private room when joining (safe for groups & bulk). Or paste a manual URL above.'
+              : 'Uses your Company Settings link by default. Note: A single manual link permits 1 live interview at a time to prevent candidate collision.' }}
           </span>
         </div>
 
@@ -136,6 +146,8 @@ type ConfMode = 'web_portal' | 'zoom' | 'google_meet' | 'teams';
     .ampm-select { font-weight: 600; cursor: pointer; height: 39px; }
     .mode-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
     .mode-btn { padding: 8px 6px; border: 1px solid var(--border-color); border-radius: 8px; background: var(--bg-primary); color: var(--text-secondary); font-weight: 600; font-size: 0.8rem; cursor: pointer; text-align: center; &.active { background: var(--accent); color: #fff; border-color: var(--accent); } }
+    .lbl-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px; }
+    .btn-link { border: none; background: transparent; color: var(--accent); font-size: 0.76rem; font-weight: 600; cursor: pointer; padding: 0; &:hover { text-decoration: underline; } }
     .link-hint { display: block; margin-top: 4px; font-size: 0.76rem; color: var(--text-muted); }
     .check-row { display: flex; align-items: center; gap: 8px; font-size: 0.84rem; color: var(--text-secondary); margin-bottom: 12px; cursor: pointer; }
     .msg-ok { margin-bottom: 10px; padding: 10px; border-radius: 8px; background: rgba(16,185,129,0.14); color: #10b981; font-size: 0.86rem; }
@@ -202,6 +214,13 @@ export class ScheduleModalComponent implements OnChanges {
     return 'Web Portal';
   }
 
+  get orgSavedLinkForMode(): string {
+    if (this.mode === 'zoom') return (this.orgSettings.zoom_meeting_link || '').trim();
+    if (this.mode === 'google_meet') return (this.orgSettings.google_meet_link || '').trim();
+    if (this.mode === 'teams') return (this.orgSettings.teams_meeting_link || '').trim();
+    return '';
+  }
+
   async ngOnChanges(): Promise<void> {
     if (this.open && (this.isBulkMode || this.targetId)) {
       this.err = '';
@@ -245,6 +264,10 @@ export class ScheduleModalComponent implements OnChanges {
     this.mode = m;
     if (explicitLink !== undefined && explicitLink) {
       this.meetingLink = explicitLink;
+      return;
+    }
+    if (this.canAutoCreateMode) {
+      this.meetingLink = '';
       return;
     }
     if (m === 'zoom') this.meetingLink = this.orgSettings.zoom_meeting_link || '';
@@ -345,13 +368,15 @@ export class ScheduleModalComponent implements OnChanges {
     this.saving = true;
     this.infoMsg = '';
     try {
+      const trimmedLink = this.meetingLink.trim();
       const basePayload = {
         start_time: startDt.toISOString(),
         end_time: endDt.toISOString(),
         topics: this.topics.split(',').map((t) => t.trim()).filter(Boolean),
         is_active: true,
         conferencing_provider: this.mode,
-        meeting_link: this.meetingLink.trim(),
+        meeting_link: trimmedLink,
+        use_auto_create_room: this.canAutoCreateMode && !trimmedLink,
         send_email: this.sendEmail,
       };
       const res: any = this.isBulkMode

@@ -36,6 +36,7 @@ def save_timetable(
     meeting_id: str = "",
     zoom_passcode: str = "",
     zoom_host_url: str = "",
+    auto_create_room: bool = False,
 ) -> Dict[str, Any]:
     """Validate and save a schedule in MongoDB for a student, group, or global target."""
     start_dt = _parse_iso_utc(start_time, "start_time")
@@ -60,20 +61,24 @@ def save_timetable(
         provider = "web_portal"
 
     link = (meeting_link or "").strip()
-    if provider != "web_portal" and not link:
-        link_key = {
-            "zoom": "zoom_meeting_link",
-            "google_meet": "google_meet_link",
-            "teams": "teams_meeting_link",
-        }.get(provider, "")
-        link = (org_settings.get(link_key) or "").strip()
-        if not link:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Please provide a {provider.replace('_', ' ').title()} link, configure Platform Auto-Create, or save a permanent link in Company Settings.",
-            )
+    effective_auto_create = False
     if provider == "web_portal":
         link = ""
+    elif not link:
+        if auto_create_room:
+            effective_auto_create = True
+        else:
+            link_key = {
+                "zoom": "zoom_meeting_link",
+                "google_meet": "google_meet_link",
+                "teams": "teams_meeting_link",
+            }.get(provider, "")
+            link = (org_settings.get(link_key) or "").strip()
+            if not link:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Please provide a {provider.replace('_', ' ').title()} link, configure Platform Auto-Create, or save a permanent link in Company Settings.",
+                )
 
     now_iso = now_utc.isoformat()
     doc = {
@@ -85,9 +90,10 @@ def save_timetable(
         "is_active": is_active,
         "conferencing_provider": provider,
         "meeting_link": link,
-        "meeting_id": (meeting_id or "").strip(),
-        "zoom_passcode": (zoom_passcode or "").strip(),
-        "zoom_host_url": (zoom_host_url or "").strip(),
+        "meeting_id": "" if effective_auto_create else (meeting_id or "").strip(),
+        "zoom_passcode": "" if effective_auto_create else (zoom_passcode or "").strip(),
+        "zoom_host_url": "" if effective_auto_create else (zoom_host_url or "").strip(),
+        "auto_create_room": effective_auto_create,
         "updated_at": now_iso,
     }
     db.timetables.update_one(
