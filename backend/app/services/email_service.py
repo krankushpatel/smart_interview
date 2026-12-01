@@ -6,6 +6,7 @@ import html
 import logging
 import smtplib
 from datetime import datetime, timedelta, timezone
+from email.mime.application import MIMEApplication
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from email.utils import formataddr
@@ -340,3 +341,147 @@ async def send_schedule_email_async(
         sender_display=sender_display,
         reply_to=reply_to,
     )
+
+
+async def send_student_credentials_email_async(
+    to_email: str,
+    candidate_name: str,
+    org_name: str,
+    *,
+    tenant_id: str,
+    username: str,
+    raw_password: str,
+    group_name: str = "Individual",
+    reply_to: str = "",
+) -> bool:
+    """Send onboarding credentials email with a one-time Face ID registration link."""
+    cfg = _get_smtp_config()
+    if not cfg["configured"]:
+        return False
+
+    base_url = get_public_base_url().rstrip("/")
+    t_q = quote(tenant_id or "")
+    u_q = quote(username or "")
+    face_url = (
+        f"{base_url}/meetings/face-register-page?tenant_id={t_q}&username={u_q}"
+        if (tenant_id and username)
+        else f"{base_url}/student"
+    )
+    portal_url = f"{base_url}/login"
+
+    subject = f"Your Interview Portal Credentials & Face ID Setup ({org_name})"
+    html_body = f"""<!DOCTYPE html>
+<html>
+<body style="margin:0;padding:0;background:#f1f5f9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#0f172a;">
+  <div style="max-width:600px;margin:24px auto;background:#ffffff;border-radius:12px;overflow:hidden;border:1px solid #e2e8f0;box-shadow:0 4px 12px rgba(15,23,42,0.06);">
+    <div style="background:#2563eb;color:#ffffff;padding:22px 26px;">
+      <div style="font-size:12px;letter-spacing:0.08em;text-transform:uppercase;opacity:0.9;">{html.escape(cfg['app_name'])}</div>
+      <h1 style="margin:6px 0 0;font-size:21px;font-weight:700;">Account Created &amp; Face ID Setup</h1>
+    </div>
+    <div style="padding:26px;">
+      <p style="margin:0 0 14px;font-size:15px;">Hello <strong>{html.escape(candidate_name)}</strong>,</p>
+      <p style="margin:0 0 16px;font-size:14px;color:#334155;line-height:1.55;">
+        Your student account has been created by <strong>{html.escape(org_name)}</strong>. Use the credentials below to access the portal.
+      </p>
+      <div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;padding:15px;margin:16px 0;font-size:14px;">
+        <div style="margin-bottom:6px;"><strong>Organization ID:</strong> {html.escape(tenant_id)}</div>
+        <div style="margin-bottom:6px;"><strong>Username:</strong> <code>{html.escape(username)}</code></div>
+        <div style="margin-bottom:6px;"><strong>Password:</strong> <code>{html.escape(raw_password)}</code></div>
+        <div><strong>Group:</strong> {html.escape(group_name or 'Individual')}</div>
+      </div>
+      <div style="background:#fffbeb;border:1px solid #fcd34d;border-radius:10px;padding:16px;margin:18px 0;text-align:center;">
+        <div style="font-size:14px;font-weight:700;color:#92400e;margin-bottom:6px;">
+          📸 Step 1 (Required Once): Register Your Face ID
+        </div>
+        <div style="font-size:13px;color:#78350f;margin-bottom:14px;line-height:1.5;">
+          Please complete your one-time Face ID scan now so you can join your scheduled interview without delay.
+        </div>
+        <a href="{html.escape(face_url)}" style="display:inline-block;background:#f59e0b;color:#ffffff !important;padding:11px 24px;border-radius:8px;font-weight:700;text-decoration:none;font-size:14px;">
+          Register Your Face ID
+        </a>
+      </div>
+      <div style="margin:18px 0 6px;text-align:center;">
+        <a href="{html.escape(portal_url)}" style="display:inline-block;background:#2563eb;color:#ffffff !important;padding:11px 22px;border-radius:8px;font-weight:600;text-decoration:none;font-size:14px;">
+          Open Student Portal
+        </a>
+      </div>
+    </div>
+    <div style="background:#f8fafc;border-top:1px solid #e2e8f0;padding:14px;text-align:center;font-size:12px;color:#64748b;">
+      Sent for {html.escape(org_name)} via {html.escape(cfg['app_name'])}
+    </div>
+  </div>
+</body>
+</html>"""
+
+    plain_body = (
+        f"Hello {candidate_name},\n\n"
+        f"Your student account has been created by {org_name}.\n\n"
+        f"Organization ID: {tenant_id}\n"
+        f"Username: {username}\n"
+        f"Password: {raw_password}\n"
+        f"Group: {group_name or 'Individual'}\n\n"
+        f"Step 1 (Required Once): Register Your Face ID before your exam:\n"
+        f"{face_url}\n\n"
+        f"Student Portal Login: {portal_url}\n\n"
+        f"Please keep these credentials safe.\n\nBest regards,\n{org_name}"
+    )
+
+    sender_display = f"{org_name} ({cfg['app_name']})"
+    return await send_email_async(
+        to_email,
+        subject,
+        plain_body,
+        html_body=html_body,
+        sender_display=sender_display,
+        reply_to=reply_to,
+    )
+
+
+async def send_report_email_async(
+    to_email: str,
+    name: str,
+    pdf_bytes: bytes,
+    filename: str,
+    *,
+    org_name: str = "",
+) -> bool:
+    """Send the generated PDF evaluation report to the student's email as an attachment."""
+    cfg = _get_smtp_config()
+    if not cfg["configured"] or not to_email or "@" not in to_email:
+        return False
+
+    display_org = org_name or cfg["app_name"]
+    subject = f"Your AI Interview Evaluation Report - {name}"
+    body = (
+        f"Dear {name},\n\n"
+        f"Congratulations on completing your interview!\n\n"
+        f"Attached to this email, you will find your detailed AI-generated performance evaluation report, "
+        f"breakdown metrics, and proctoring log summary.\n\n"
+        f"Best regards,\n{display_org}"
+    )
+
+    def _send_sync() -> None:
+        msg = MIMEMultipart()
+        msg["From"] = formataddr((f"{display_org}", cfg["from_addr"]))
+        msg["To"] = to_email.strip()
+        msg["Subject"] = subject
+        msg.attach(MIMEText(body, "plain", "utf-8"))
+
+        attachment = MIMEApplication(pdf_bytes, _subtype="pdf")
+        attachment.add_header("Content-Disposition", "attachment", filename=filename or "Interview_Report.pdf")
+        msg.attach(attachment)
+
+        with smtplib.SMTP(cfg["host"], cfg["port"], timeout=20) as server:
+            server.ehlo()
+            server.starttls()
+            server.ehlo()
+            server.login(cfg["user"], cfg["password"])
+            server.send_message(msg)
+
+    try:
+        await asyncio.to_thread(_send_sync)
+        log.info("Report PDF emailed to %s", to_email)
+        return True
+    except Exception as exc:
+        log.error("Failed to email report PDF to %s: %s", to_email, exc)
+        return False

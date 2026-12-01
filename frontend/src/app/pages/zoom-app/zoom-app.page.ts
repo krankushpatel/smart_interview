@@ -9,6 +9,7 @@ import { AuthService } from '../../services/auth.service';
 import { FaceIdService } from '../../services/face-id.service';
 import { ProctorEngineService } from '../../services/proctor-engine.service';
 import { StudentService } from '../../services/student.service';
+import { PdfGeneratorService } from '../../services/pdf-generator.service';
 
 type SidebarStage = 'login' | 'loading' | 'blocked' | 'ready' | 'exam' | 'finished' | 'terminated';
 
@@ -166,9 +167,17 @@ type SidebarStage = 'login' | 'loading' | 'blocked' | 'ready' | 'exam' | 'finish
         <h2>Interview Completed</h2>
         <p class="sub" *ngIf="!evalData?.done">Evaluating your responses...</p>
         <div class="score-box" *ngIf="evalData?.done && evalData?.final_result as fr">
-          <div class="score-val">{{ fr.overall_score ?? '-' }} / 10</div>
-          <div class="sub">{{ fr.recommendation || '' }}</div>
+          <div class="score-val">{{ fr.adjusted_score ?? fr.overall_score ?? '-' }} / 100</div>
+          <div class="sub">{{ fr.decision || fr.recommendation || '' }}</div>
         </div>
+        <button
+          *ngIf="evalData?.done && evalData?.final_result"
+          type="button"
+          class="btn-primary full"
+          [disabled]="downloadingPdf"
+          (click)="downloadPdfReport()">
+          {{ downloadingPdf ? 'Generating PDF...' : '📄 Download PDF Report' }}
+        </button>
         <button type="button" class="btn-secondary full" (click)="loadStatus()">Return to Overview</button>
       </section>
     </div>
@@ -219,6 +228,8 @@ export class ZoomAppPage implements OnInit, OnDestroy {
   private http = inject(HttpClient);
   private auth = inject(AuthService);
   private studentService = inject(StudentService);
+  private pdfGenerator = inject(PdfGeneratorService);
+  downloadingPdf = false;
   private faceId = inject(FaceIdService);
   private proctor = inject(ProctorEngineService);
 
@@ -259,6 +270,25 @@ export class ZoomAppPage implements OnInit, OnDestroy {
   private timerRef: any = null;
   private evalPollRef: any = null;
   private speechRec: any = null;
+
+  async downloadPdfReport(): Promise<void> {
+    if (!this.evalData || this.downloadingPdf) return;
+    this.downloadingPdf = true;
+    try {
+      await this.pdfGenerator.generateFromResult(
+        {
+          ...this.evalData,
+          student_name: this.evalData.student_name || this.studentName,
+          username: this.evalData.username || this.username,
+          session_id: this.evalData.session_id || this.sessionId,
+        },
+        '',
+        true,
+      );
+    } finally {
+      this.downloadingPdf = false;
+    }
+  }
 
   get isStudentSignedIn(): boolean {
     return Boolean(this.auth.getToken()) && this.auth.getRole() === 'student';

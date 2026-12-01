@@ -348,11 +348,13 @@ def bulk_import_students_records(
     raw_bytes: bytes,
     filename: str,
     group_id: Optional[str] = None,
+    include_created: bool = False,
 ) -> Dict[str, Any]:
     """Bulk import students from CSV or Excel (.xlsx), optionally auto-assigning to a group."""
     rows = parse_spreadsheet_rows(raw_bytes, filename)
 
     created, skipped, errors = 0, 0, []
+    created_students: List[Dict[str, Any]] = []
     for idx, row in enumerate(rows, start=2):
         name = row.get("name") or row.get("full name") or row.get("student name") or ""
         email = (row.get("email") or row.get("email id") or "").strip().lower()
@@ -360,12 +362,23 @@ def bulk_import_students_records(
             errors.append(f"Row {idx}: valid name and email are required")
             continue
         try:
-            create_student_record(db=db, tenant_id=tenant_id, name=name, email=email, group_id=group_id)
+            doc, raw_password = create_student_record(
+                db=db,
+                tenant_id=tenant_id,
+                name=name,
+                email=email,
+                group_id=group_id,
+            )
             created += 1
+            if include_created:
+                created_students.append({"doc": doc, "raw_password": raw_password})
         except HTTPException as exc:
             if exc.status_code == status.HTTP_409_CONFLICT:
                 skipped += 1
             else:
                 errors.append(f"Row {idx}: {exc.detail}")
 
-    return {"success": True, "created": created, "skipped": skipped, "errors": errors}
+    res: Dict[str, Any] = {"success": True, "created": created, "skipped": skipped, "errors": errors}
+    if include_created:
+        res["created_students"] = created_students
+    return res

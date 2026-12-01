@@ -1,7 +1,7 @@
 import { Component, EventEmitter, HostListener, Input, OnChanges, Output, inject } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { AdminService, CategoryOption, StudentProfileResponse, StudentRow } from '../../../services/admin.service';
-import { PdfReportService } from '../../../services/pdf-report.service';
+import { PdfGeneratorService } from '../../../services/pdf-generator.service';
 import { environment } from '../../../../environments/environment';
 import { ConfirmDeleteModalComponent } from './confirm-delete-modal.component';
 import { CategoryPickerComponent } from './category-picker.component';
@@ -205,7 +205,7 @@ export class StudentProfileModalComponent implements OnChanges {
   @Output() editRequested = new EventEmitter<StudentRow>();
 
   private adminService = inject(AdminService);
-  private pdfReport = inject(PdfReportService);
+  private pdfGenerator = inject(PdfGeneratorService);
   apiUrl = environment.apiUrl;
 
   loading = false;
@@ -323,24 +323,42 @@ export class StudentProfileModalComponent implements OnChanges {
     if (!this.data) return;
     const sid = h.session_id || 'default';
     const details = await this.adminService.getAttemptDetails(this.data.profile.username, sid);
-    const evalRes = details?.result?.final_result || {};
-    const questions = (details?.submissions?.length ? details.submissions : details?.result?.questions || []).map((q: any) => ({
-      question: q.question_text || q.question || '',
-      answer: q.answer || '',
-      score: q.score,
-      feedback: q.feedback,
-    }));
-    this.pdfReport.downloadAttemptReport({
-      studentName: this.data.profile.name,
+    const submissions = details?.submissions || [];
+    const result = details?.result || (submissions.length ? {
+      student_name: this.data.profile.name,
       username: this.data.profile.username,
       email: this.data.profile.email,
-      tenantId: this.data.profile.tenant_id,
-      attemptNumber: h.attempt_number || fallbackNum,
-      score: evalRes.adjusted_score ?? h.score ?? 0,
-      decision: evalRes.decision || h.decision || 'Submitted',
-      summary: evalRes.summary || '',
-      questions,
-    });
+      final_result: {
+        adjusted_score: h.score ?? 0,
+        raw_score: h.score ?? 0,
+        decision: h.decision || 'Pending Evaluation',
+        summary: 'Evaluation is pending or in progress. Recorded answers are listed below.',
+      },
+      questions: submissions.map((s: any, idx: number) => ({
+        id: s.question_id ?? idx + 1,
+        question: s.question_text || s.question || '',
+        answer: s.answer || '',
+        score: s.score ?? 0,
+        feedback: s.feedback || '',
+      })),
+    } : null);
+    if (!result) {
+      window.alert('No evaluation result or recorded responses found for this attempt yet.');
+      return;
+    }
+    const attemptNum = h.attempt_number || fallbackNum;
+    const sidShort = sid ? sid.substring(0, 8) : 'unknown';
+    const suffix = `_Attempt${attemptNum}_${sidShort}`;
+    await this.pdfGenerator.generateFromResult(
+      {
+        ...result,
+        student_name: result.student_name || this.data.profile.name,
+        username: result.username || this.data.profile.username,
+        email: result.email || this.data.profile.email,
+      },
+      suffix,
+      false,
+    );
   }
 
   askReEvaluate(h: any, fallbackNum: number): void {

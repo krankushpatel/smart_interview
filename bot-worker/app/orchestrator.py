@@ -132,6 +132,7 @@ class InterviewOrchestrator:
         self._last_identity_warn_ts = 0.0
         self._last_multi_face_warn_ts = 0.0
         self._face_missing_since = 0.0
+        self._face_missing_streak = 0
         self._last_face_warn_ts = 0.0
         self.status = "created"
         self.current_index = -1
@@ -458,6 +459,7 @@ class InterviewOrchestrator:
         face_count = int(payload.get("faceCount") or (2 if payload.get("multipleFaces") else (1 if payload.get("hasFace", True) else 0)))
         if payload.get("multipleFaces") or face_count > 1:
             self._face_missing_since = 0.0
+            self._face_missing_streak = 0
             await self._emit_multi_face(
                 now,
                 face_count=face_count,
@@ -488,6 +490,7 @@ class InterviewOrchestrator:
 
         if st.get("multipleFaces") or face_count > 1:
             self._face_missing_since = 0.0
+            self._face_missing_streak = 0
             await self._emit_multi_face(
                 now,
                 face_count=face_count,
@@ -497,10 +500,13 @@ class InterviewOrchestrator:
 
         has_face = bool(st.get("hasActiveCandidateStream", False) and st.get("hasFace", False))
         if not has_face:
+            self._face_missing_streak += 1
             if self._face_missing_since == 0.0:
                 self._face_missing_since = now
-            elif now - self._face_missing_since >= 8.0 and (
-                self._last_face_warn_ts == 0.0 or now - self._last_face_warn_ts >= 20.0
+            elif (
+                self._face_missing_streak >= 2
+                and now - self._face_missing_since >= 8.0
+                and (self._last_face_warn_ts == 0.0 or now - self._last_face_warn_ts >= 20.0)
             ):
                 self._last_face_warn_ts = now
                 snap = await self.worker.get_latest_snapshot()
@@ -514,3 +520,4 @@ class InterviewOrchestrator:
                     await self.adapter.send_chat("⚠️ Warning: Your face is not visible on camera.")
         else:
             self._face_missing_since = 0.0
+            self._face_missing_streak = 0

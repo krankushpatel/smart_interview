@@ -1,4 +1,5 @@
 """Protected Company / College Admin routes (strictly tenant-isolated by JWT tenant_id)."""
+import asyncio
 import csv
 import io
 import re
@@ -14,7 +15,12 @@ from app.auth.dependencies import require_admin
 from app.auth.password import hash_password
 from app.config import settings
 from app.db import get_db
-from app.services.email_service import is_smtp_configured, send_email_async, send_schedule_email_async
+from app.services.email_service import (
+    is_smtp_configured,
+    send_email_async,
+    send_schedule_email_async,
+    send_student_credentials_email_async,
+)
 from app.services.evaluation_service import (
     force_terminate_live_exam,
     get_attempt_full_details,
@@ -183,6 +189,13 @@ async def list_students(admin: dict = Depends(require_admin)):
     return {"success": True, "tenant_id": tid, "students": students}
 
 
+def _resolve_org_email_meta(db, tid: str, admin: dict) -> tuple[str, str]:
+    tenant_doc = db.tenants.find_one({"tenant_id": tid}, {"_id": 0, "org_name": 1, "name": 1, "admin_email": 1}) or {}
+    org_name = tenant_doc.get("org_name") or tenant_doc.get("name") or tid
+    reply_to = (admin.get("email") or tenant_doc.get("admin_email") or "").strip()
+    return org_name, reply_to
+
+
 @router.post("/students", status_code=status.HTTP_201_CREATED)
 async def create_student(body: CreateStudentRequest, admin: dict = Depends(require_admin)):
     db = get_db()
@@ -196,17 +209,18 @@ async def create_student(body: CreateStudentRequest, admin: dict = Depends(requi
     )
 
     email_sent = False
-    if body.send_email:
-        subject = f"Your Interview Portal Credentials ({tid})"
-        mail_body = (
-            f"Hello {doc['name']},\n\n"
-            f"Your student account has been created for organization '{tid}'.\n"
-            f"Username: {doc['username']}\n"
-            f"Password: {raw_password}\n"
-            f"Group: {doc.get('group_name') or 'Individual'}\n\n"
-            f"Please keep these credentials safe."
+    if body.send_email and doc.get("email"):
+        org_name, reply_to = _resolve_org_email_meta(db, tid, admin)
+        email_sent = await send_student_credentials_email_async(
+            to_email=doc["email"],
+            candidate_name=doc.get("name") or doc["username"],
+            org_name=org_name,
+            tenant_id=tid,
+            username=doc["username"],
+            raw_password=raw_password,
+            group_name=doc.get("group_name") or "Individual",
+            reply_to=reply_to,
         )
-        email_sent = await send_email_async(doc["email"], subject, mail_body)
 
     return {
         "success": True,
@@ -762,17 +776,50 @@ async def download_bulk_template(
 async def bulk_import_students(
     file: UploadFile = File(...),
     group_id: Optional[str] = Query(default=None, max_length=64),
+    send_email: bool = Query(default=True),
     admin: dict = Depends(require_admin),
 ):
     raw_bytes = await file.read()
     db = get_db()
-    return bulk_import_students_records(
+    tid = admin["tenant_id"]
+    res = bulk_import_students_records(
         db=db,
-        tenant_id=admin["tenant_id"],
+        tenant_id=tid,
         raw_bytes=raw_bytes,
         filename=file.filename or "students.csv",
         group_id=group_id.strip() if group_id else None,
+        include_created=send_email,
     )
+
+    created_students = res.pop("created_students", [])
+    emails_sent = 0
+    smtp_ready = is_smtp_configured()
+    if send_email and smtp_ready and created_students:
+        org_name, reply_to = _resolve_org_email_meta(db, tid, admin)
+        sem = asyncio.Semaphore(10)
+
+        async def _send_one(item: dict) -> bool:
+            doc = item["doc"]
+            if not doc.get("email"):
+                return False
+            async with sem:
+                return await send_student_credentials_email_async(
+                    to_email=doc["email"],
+                    candidate_name=doc.get("name") or doc["username"],
+                    org_name=org_name,
+                    tenant_id=tid,
+                    username=doc["username"],
+                    raw_password=item["raw_password"],
+                    group_name=doc.get("group_name") or "Individual",
+                    reply_to=reply_to,
+                )
+
+        results = await asyncio.gather(*[_send_one(item) for item in created_students], return_exceptions=True)
+        emails_sent = sum(1 for ok in results if ok is True)
+
+    res["emails_sent"] = emails_sent
+    res["smtp_configured"] = smtp_ready
+    return res
 
 
 @router.post("/bulk-import/questions")

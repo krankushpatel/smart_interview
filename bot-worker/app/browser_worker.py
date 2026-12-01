@@ -693,6 +693,11 @@ class BrowserWorker:
                 await window.faceapi.nets.tinyFaceDetector.loadFromUri('https://ai-bot-models.local');
                 await window.faceapi.nets.faceLandmark68Net.loadFromUri('https://ai-bot-models.local');
                 await window.faceapi.nets.faceRecognitionNet.loadFromUri('https://ai-bot-models.local');
+                try {
+                    if (window.faceapi.nets.ssdMobilenetv1) {
+                        await window.faceapi.nets.ssdMobilenetv1.loadFromUri('https://ai-bot-models.local');
+                    }
+                } catch {}
             }""")
             self._verify_page_ready = True
             return True
@@ -713,51 +718,68 @@ class BrowserWorker:
                         const img = new Image();
                         img.onload = async () => {
                             try {
-                                const opts = new window.faceapi.TinyFaceDetectorOptions({ inputSize: 512, scoreThreshold: 0.30 });
-                                const runDetect = async (target, minBox) => {
+                                const runDetect = async (target, minBox, opts, minScore) => {
                                     const rawDets = await window.faceapi
                                         .detectAllFaces(target, opts)
                                         .withFaceLandmarks()
                                         .withFaceDescriptors();
                                     return (rawDets || []).filter(
-                                        (d) => d && d.detection && d.detection.score >= 0.30 && d.detection.box.width >= minBox && d.detection.box.height >= minBox
+                                        (d) => d && d.detection && d.detection.score >= minScore && d.detection.box.width >= minBox && d.detection.box.height >= minBox
                                     );
                                 };
-                                let dets = await runDetect(img, 14);
-                                if (dets.length === 0 && img.width >= 700) {
-                                    const regions = [
-                                        [0.65, 0.00, 0.35, 0.45],
-                                        [0.72, 0.00, 0.28, 1.00],
-                                        [0.25, 0.00, 0.75, 0.28],
-                                        [0.65, 0.55, 0.35, 0.45],
-                                    ];
-                                    const c = document.createElement('canvas');
-                                    const ctx = c.getContext('2d');
-                                    for (const [rx, ry, rw, rh] of regions) {
-                                        const sx = Math.floor(img.width * rx);
-                                        const sy = Math.floor(img.height * ry);
-                                        const sw = Math.max(60, Math.floor(img.width * rw));
-                                        const sh = Math.max(60, Math.floor(img.height * rh));
-                                        c.width = sw * 2;
-                                        c.height = sh * 2;
-                                        ctx.clearRect(0, 0, c.width, c.height);
-                                        ctx.drawImage(img, sx, sy, sw, sh, 0, 0, c.width, c.height);
-                                        const subDets = await runDetect(c, 20);
-                                        if (subDets.length > 0) {
-                                            dets = subDets;
-                                            break;
+                                const detectFullOrZoomed = async (opts, minScore) => {
+                                    let found = await runDetect(img, 14, opts, minScore);
+                                    if (found.length === 0 && img.width >= 700) {
+                                        const regions = [
+                                            [0.65, 0.00, 0.35, 0.45],
+                                            [0.72, 0.00, 0.28, 1.00],
+                                            [0.25, 0.00, 0.75, 0.28],
+                                            [0.65, 0.55, 0.35, 0.45],
+                                        ];
+                                        const c = document.createElement('canvas');
+                                        const ctx = c.getContext('2d');
+                                        for (const [rx, ry, rw, rh] of regions) {
+                                            const sx = Math.floor(img.width * rx);
+                                            const sy = Math.floor(img.height * ry);
+                                            const sw = Math.max(60, Math.floor(img.width * rw));
+                                            const sh = Math.max(60, Math.floor(img.height * rh));
+                                            c.width = sw * 2;
+                                            c.height = sh * 2;
+                                            ctx.clearRect(0, 0, c.width, c.height);
+                                            ctx.drawImage(img, sx, sy, sw, sh, 0, 0, c.width, c.height);
+                                            const subDets = await runDetect(c, 20, opts, minScore);
+                                            if (subDets.length > 0) {
+                                                found = subDets;
+                                                break;
+                                            }
                                         }
                                     }
+                                    return found;
+                                };
+
+                                // Stage 1: Fast TinyFaceDetector
+                                const tinyOpts = new window.faceapi.TinyFaceDetectorOptions({ inputSize: 512, scoreThreshold: 0.30 });
+                                let dets = await detectFullOrZoomed(tinyOpts, 0.30);
+                                let detectorUsed = dets.length > 0 ? 'tiny_face_detector' : 'none';
+
+                                // Stage 2: Re-verify same frame with SSD MobileNet v1 before declaring no face
+                                if (dets.length === 0 && window.faceapi.nets.ssdMobilenetv1 && window.faceapi.nets.ssdMobilenetv1.isLoaded) {
+                                    const ssdOpts = new window.faceapi.SsdMobilenetv1Options({ minConfidence: 0.32 });
+                                    dets = await detectFullOrZoomed(ssdOpts, 0.32);
+                                    if (dets.length > 0) {
+                                        detectorUsed = 'ssd_mobilenetv1';
+                                    }
                                 }
+
                                 if (dets.length === 0) {
-                                    return resolve({ faceCount: 0, hasFace: false, multipleFaces: false });
+                                    return resolve({ faceCount: 0, hasFace: false, multipleFaces: false, detector: detectorUsed });
                                 }
                                 if (dets.length > 1) {
-                                    return resolve({ faceCount: dets.length, hasFace: true, multipleFaces: true });
+                                    return resolve({ faceCount: dets.length, hasFace: true, multipleFaces: true, detector: detectorUsed });
                                 }
                                 const hasExpected = Array.isArray(expected) && expected.length > 0;
                                 if (!hasExpected || !dets[0].descriptor) {
-                                    return resolve({ faceCount: 1, hasFace: true, multipleFaces: false });
+                                    return resolve({ faceCount: 1, hasFace: true, multipleFaces: false, detector: detectorUsed });
                                 }
                                 const raw = dets[0].descriptor;
                                 let norm = 0; for (let i = 0; i < raw.length; i++) norm += raw[i]*raw[i]; norm = Math.sqrt(norm);

@@ -7,6 +7,7 @@ import { FaceIdService } from '../../services/face-id.service';
 import { ProctorEngineService } from '../../services/proctor-engine.service';
 import { StudentService } from '../../services/student.service';
 import { WebRtcService } from '../../services/webrtc.service';
+import { PdfGeneratorService } from '../../services/pdf-generator.service';
 import { environment } from '../../../environments/environment';
 
 @Component({
@@ -140,7 +141,15 @@ import { environment } from '../../../environments/environment';
       </ng-container>
 
       <div class="done-actions">
-        <button type="button" class="btn-primary" (click)="exited.emit()">Return to Portal</button>
+        <button
+          *ngIf="evalData?.done && evalData?.final_result"
+          type="button"
+          class="btn-primary"
+          [disabled]="downloadingPdf"
+          (click)="downloadPdfReport()">
+          {{ downloadingPdf ? 'Generating PDF...' : '📄 Download PDF Report' }}
+        </button>
+        <button type="button" class="btn-secondary" (click)="exited.emit()">Return to Portal</button>
       </div>
     </div>
   `,
@@ -201,7 +210,10 @@ export class ExamRunnerComponent implements OnInit, OnDestroy {
   private studentService = inject(StudentService);
   private proctor = inject(ProctorEngineService);
   private webrtc = inject(WebRtcService);
+  private pdfGenerator = inject(PdfGeneratorService);
   apiUrl = environment.apiUrl;
+
+  downloadingPdf = false;
 
   currentIndex = 0;
   answerText = '';
@@ -230,6 +242,24 @@ export class ExamRunnerComponent implements OnInit, OnDestroy {
       .split('\n')
       .map((l: string) => l.trim())
       .filter(Boolean);
+  }
+
+  async downloadPdfReport(): Promise<void> {
+    if (!this.evalData || this.downloadingPdf) return;
+    this.downloadingPdf = true;
+    try {
+      const storedName = sessionStorage.getItem('name') || '';
+      const storedUser = sessionStorage.getItem('username') || '';
+      const resultPayload = {
+        ...this.evalData,
+        student_name: this.evalData.student_name || storedName || storedUser || 'Student',
+        username: this.evalData.username || storedUser,
+        session_id: this.evalData.session_id || this.sessionId,
+      };
+      await this.pdfGenerator.generateFromResult(resultPayload, '', true);
+    } finally {
+      this.downloadingPdf = false;
+    }
   }
 
   get currentQ(): any {

@@ -1,11 +1,12 @@
 """Protected student routes (JWT + student role required)."""
 from datetime import datetime, timezone
 from typing import List, Optional
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, UploadFile, status
 from pydantic import BaseModel
 
 from app.auth.dependencies import require_student
 from app.db import get_db
+from app.services.email_service import send_report_email_async
 from app.services.evaluation_service import run_session_ai_evaluation_task
 from app.services.exam_session_service import end_exam_session, start_exam_session, submit_question_answer
 from app.services.face_service import register_student_face, verify_student_face
@@ -383,3 +384,44 @@ async def student_launch_meeting(student: dict = Depends(require_student)):
         sched_info=sched,
     )
     return {"success": True, **res}
+
+
+@router.post("/send-report")
+async def student_send_report(
+    username: str = Form(""),
+    pdf_report: UploadFile = File(...),
+    student: dict = Depends(require_student),
+):
+    """Email the downloaded PDF evaluation report to the authenticated student's registered email."""
+    db = get_db()
+    tid = student["tenant_id"]
+    uname = student["username"]
+    if username and username.strip() != uname:
+        raise HTTPException(status_code=403, detail="Cannot email report for another user")
+
+    user = db.users.find_one(
+        {"tenant_id": tid, "username": uname, "role": "student"},
+        {"_id": 0, "email": 1, "name": 1},
+    )
+    if not user:
+        raise HTTPException(status_code=404, detail="Student not found")
+
+    student_email = (user.get("email") or "").strip()
+    if not student_email:
+        raise HTTPException(status_code=400, detail="No registered email address found for this user")
+
+    tenant_doc = db.tenants.find_one({"tenant_id": tid}, {"_id": 0, "org_name": 1, "name": 1}) or {}
+    org_name = tenant_doc.get("org_name") or tenant_doc.get("name") or ""
+
+    pdf_content = await pdf_report.read()
+    dispatched = await send_report_email_async(
+        to_email=student_email,
+        name=user.get("name") or uname,
+        pdf_bytes=pdf_content,
+        filename=pdf_report.filename or f"Report_{uname}.pdf",
+        org_name=org_name,
+    )
+    if not dispatched:
+        raise HTTPException(status_code=500, detail="Report downloaded, but failed to send email.")
+
+    return {"success": True, "message": "Report emailed successfully!"}
