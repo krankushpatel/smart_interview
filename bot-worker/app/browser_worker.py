@@ -7,6 +7,7 @@ import io
 import json
 import logging
 import time
+from collections import deque
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, List, Optional
 
@@ -59,6 +60,7 @@ class BrowserWorker:
         self._video_chunk_callback_registered = False
         self._identity_callback_registered = False
         self._last_identity_result: Optional[Dict[str, Any]] = None
+        self._identity_events: deque[Dict[str, Any]] = deque(maxlen=32)
         self._identity_event_seq = 0
         self._verify_page: Optional[Page] = None
         self._verify_page_ready = False
@@ -66,6 +68,9 @@ class BrowserWorker:
         self._verifying_identity = False
         self._verify_task: Optional[asyncio.Task] = None
         self._active_video_target: Optional[Path] = None
+        self._screen_rec_page: Optional[Page] = None
+        self._screen_rec_active = False
+        self._active_screen_target: Optional[Path] = None
         self._cdp_session = None
         self._screencast_active = False
         self._screencast_task: Optional[asyncio.Task] = None
@@ -191,15 +196,7 @@ class BrowserWorker:
 
         async def _on_id_result(payload: Dict[str, Any]) -> None:
             if isinstance(payload, dict):
-                self._identity_event_seq += 1
-                payload["seq"] = self._identity_event_seq
-                self._last_identity_result = payload
-                if "faceCount" in payload:
-                    self._last_frame_face_status = {
-                        "face_count": int(payload.get("faceCount") or 0),
-                        "has_face": bool(payload.get("hasFace", True)),
-                        "updated_at": time.monotonic(),
-                    }
+                self._push_identity_event(payload)
 
         async def _on_video_chunk(chunk_b64: str) -> None:
             if chunk_b64 and self._active_video_target:
@@ -221,7 +218,7 @@ class BrowserWorker:
             if (
                 frame_data
                 and not self._verifying_identity
-                and (now_m - self._last_verify_ts) >= 4.0
+                and (now_m - self._last_verify_ts) >= 3.0
             ):
                 self._last_verify_ts = now_m
                 self._verify_task = asyncio.create_task(self._verify_camera_frame_identity(frame_data))
@@ -254,6 +251,24 @@ class BrowserWorker:
                 await self._context.expose_function(name, fn)
             except Exception:
                 pass
+
+    def _push_identity_event(self, payload: Dict[str, Any]) -> None:
+        ev = dict(payload)
+        self._identity_event_seq += 1
+        ev["seq"] = self._identity_event_seq
+        self._last_identity_result = ev
+        self._identity_events.append(ev)
+        if "faceCount" in ev:
+            self._last_frame_face_status = {
+                "face_count": int(ev.get("faceCount") or 0),
+                "has_face": bool(ev.get("hasFace", True)),
+                "updated_at": time.monotonic(),
+            }
+
+    def pop_identity_events(self) -> List[Dict[str, Any]]:
+        out = list(self._identity_events)
+        self._identity_events.clear()
+        return out
 
     async def open_url(self, url: str, wait_until: str = "domcontentloaded", timeout_ms: int = 45000) -> None:
         if not self.page:
@@ -426,6 +441,117 @@ class BrowserWorker:
             return {"ok": True, "saved_path": str(target), "sizeBytes": target.stat().st_size}
         return {"ok": False, "saved_path": None, "sizeBytes": 0}
 
+    async def start_screen_recording(self, save_path: Path) -> None:
+        if not self._context or self._screen_rec_active:
+            return
+        try:
+            save_path.parent.mkdir(parents=True, exist_ok=True)
+            save_path.write_bytes(b"")
+            self._active_screen_target = save_path
+            rec_page = await self._context.new_page()
+            self._screen_rec_page = rec_page
+
+            async def _on_screen_chunk(chunk_b64: str) -> None:
+                if chunk_b64 and self._active_screen_target:
+                    try:
+                        data = base64.b64decode(chunk_b64)
+                        if data:
+                            with open(self._active_screen_target, "ab") as f:
+                                f.write(data)
+                    except Exception:
+                        pass
+
+            await rec_page.expose_function("__onScreenVideoChunk", _on_screen_chunk)
+            await rec_page.set_content(
+                "<!doctype html><html><body style='margin:0;background:#000;'>"
+                "<canvas id='c' width='1280' height='720'></canvas></body></html>"
+            )
+            await rec_page.evaluate("""() => {
+                const canvas = document.getElementById('c');
+                const ctx = canvas.getContext('2d', { alpha: false });
+                ctx.fillStyle = '#0f172a';
+                ctx.fillRect(0, 0, 1280, 720);
+                let lastImg = null;
+                let loading = false;
+                window.__pushScreenFrame = (dataUrl) => {
+                    if (!dataUrl || loading) return;
+                    loading = true;
+                    const img = new Image();
+                    img.onload = () => {
+                        loading = false;
+                        lastImg = img;
+                        ctx.drawImage(img, 0, 0, 1280, 720);
+                    };
+                    img.onerror = () => { loading = false; };
+                    img.src = dataUrl;
+                };
+                const keepAlive = setInterval(() => {
+                    if (lastImg) ctx.drawImage(lastImg, 0, 0, 1280, 720);
+                }, 400);
+                const stream = canvas.captureStream(5);
+                const mimes = ['video/webm;codecs=vp8', 'video/webm;codecs=vp9', 'video/webm'];
+                const mime = mimes.find((m) => MediaRecorder.isTypeSupported(m)) || '';
+                const rec = mime ? new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 600000 }) : new MediaRecorder(stream);
+                const pendingWrites = [];
+                rec.ondataavailable = (ev) => {
+                    if (ev.data && ev.data.size > 0) {
+                        const p = new Promise((res) => {
+                            const r = new FileReader();
+                            r.onloadend = async () => {
+                                const s = String(r.result || '');
+                                const idx = s.indexOf(',');
+                                const b64 = idx >= 0 ? s.slice(idx + 1) : '';
+                                if (b64 && window.__onScreenVideoChunk) {
+                                    try { await window.__onScreenVideoChunk(b64); } catch {}
+                                }
+                                res();
+                            };
+                            r.onerror = () => res();
+                            r.readAsDataURL(ev.data);
+                        });
+                        pendingWrites.push(p);
+                    }
+                };
+                rec.start(1000);
+                window.__stopScreenRecording = () => new Promise((resolve) => {
+                    clearInterval(keepAlive);
+                    if (rec.state === 'inactive') {
+                        Promise.all(pendingWrites).then(() => resolve({ ok: true }));
+                        return;
+                    }
+                    rec.onstop = () => {
+                        Promise.all(pendingWrites).then(() => resolve({ ok: true }));
+                    };
+                    try { rec.stop(); } catch { resolve({ ok: true }); }
+                });
+            }""")
+            self._screen_rec_active = True
+        except Exception as exc:
+            log.debug("Bot screen recording init failed: %s", exc)
+            self._screen_rec_active = False
+
+    async def stop_screen_recording(self, save_path: Optional[Path] = None) -> Dict[str, Any]:
+        target = save_path or self._active_screen_target
+        self._screen_rec_active = False
+        if self._screen_rec_page:
+            try:
+                await asyncio.wait_for(
+                    self._screen_rec_page.evaluate(
+                        "async () => window.__stopScreenRecording ? await window.__stopScreenRecording() : {ok: false}"
+                    ),
+                    timeout=8.0,
+                )
+            except Exception:
+                pass
+            try:
+                await self._screen_rec_page.close()
+            except Exception:
+                pass
+            self._screen_rec_page = None
+        if target and target.exists() and target.stat().st_size > 0:
+            return {"ok": True, "saved_path": str(target), "sizeBytes": target.stat().st_size}
+        return {"ok": False, "saved_path": None, "sizeBytes": 0}
+
     @staticmethod
     def merge_video_statuses(
         frame_statuses: List[Dict[str, Any]],
@@ -470,6 +596,9 @@ class BrowserWorker:
             merged["multipleFaces"] = False
         else:
             merged["multipleFaces"] = bool(merged.get("multipleFaces") or int(merged.get("faceCount") or 0) > 1)
+
+        if frame_statuses and any(bool(s.get("streamFrozen")) for s in frame_statuses):
+            merged["streamFrozen"] = True
 
         return merged
 
@@ -522,7 +651,7 @@ class BrowserWorker:
                 if (el.closest(
                     '[data-ai-bot-display="true"], #ai-interviewer-display-canvas, ' +
                     '[data-self-name], [data-is-self="true"], [aria-label*="Your presentation"], .self-view, ' +
-                    '[class*="self-view"], [data-is-presentation="true"], [data-tid*="presentation"], ' +
+                    '[class*="self-view"], [class*="self-video"], [class*="local-video"], [data-is-presentation="true"], [data-tid*="presentation"], ' +
                     '[data-tid*="screenshare"], [class*="presentation"], [class*="screenshare"], ' +
                     '[class*="sharing-canvas"], [class*="share-screen"], [class*="screen-share"], ' +
                     '[class*="chat-container"], [data-testid*="chat"]'
@@ -530,7 +659,7 @@ class BrowserWorker:
                 const labeled = el.closest('[aria-label]');
                 if (labeled) {
                     const lbl = (labeled.getAttribute('aria-label') || '').trim();
-                    if (/\\byou\\b/i.test(lbl) || /ai\\s*interviewer/i.test(lbl)) return true;
+                    if (/\\byou\\b/i.test(lbl) || /your\\s+(camera|video)/i.test(lbl) || /self\\s*view/i.test(lbl) || /ai\\s*interviewer/i.test(lbl)) return true;
                 }
                 return false;
             };
@@ -606,7 +735,7 @@ class BrowserWorker:
 
                 res = await self._cdp_session.send(
                     "Page.captureScreenshot",
-                    {"format": "jpeg", "quality": 70, "clip": {"x": 0, "y": 0, "width": 1280, "height": 720, "scale": scale}},
+                    {"format": "jpeg", "quality": 55, "clip": {"x": 0, "y": 0, "width": 1280, "height": 720, "scale": scale}},
                 )
                 b64 = res.get("data")
                 if b64:
@@ -636,16 +765,25 @@ class BrowserWorker:
                     if not direct_fresh:
                         self._last_snapshot_b64 = cam_url
 
+                    if self._screen_rec_active and self._screen_rec_page:
+                        try:
+                            await self._screen_rec_page.evaluate(
+                                "(u) => window.__pushScreenFrame && window.__pushScreenFrame(u)",
+                                full_url,
+                            )
+                        except Exception:
+                            pass
+
                     if self._on_frame_cb:
                         await self._on_frame_cb("" if direct_fresh else cam_url, full_url)
 
-                    if not direct_fresh and not self._verifying_identity and (now_m - self._last_verify_ts) >= 4.0:
+                    if not direct_fresh and not self._verifying_identity and (now_m - self._last_verify_ts) >= 3.0:
                         self._last_verify_ts = now_m
                         self._verify_task = asyncio.create_task(self._verify_camera_frame_identity(cam_url))
             except Exception as exc:
                 if "closed" in str(exc).lower() or "destroyed" in str(exc).lower():
                     break
-            await asyncio.sleep(0.25)
+            await asyncio.sleep(0.15)
 
     async def stop_screencast_stream(self) -> None:
         self._screencast_active = False
@@ -729,8 +867,9 @@ class BrowserWorker:
                                 };
                                 const detectFullOrZoomed = async (opts, minScore) => {
                                     let found = await runDetect(img, 14, opts, minScore);
-                                    if (found.length === 0 && img.width >= 700) {
+                                    if (found.length === 0 && img.width >= 320) {
                                         const regions = [
+                                            [0.20, 0.05, 0.60, 0.90],
                                             [0.65, 0.00, 0.35, 0.45],
                                             [0.72, 0.00, 0.28, 1.00],
                                             [0.25, 0.00, 0.75, 0.28],
@@ -812,21 +951,17 @@ class BrowserWorker:
                     "updated_at": time.monotonic(),
                 }
                 if res.get("multipleFaces"):
-                    self._identity_event_seq += 1
-                    self._last_identity_result = {
-                        "seq": self._identity_event_seq,
+                    self._push_identity_event({
                         "match": True,
                         "multipleFaces": True,
                         "faceCount": fc,
                         "hasFace": True,
                         "context": "multi_face",
                         "snapshotB64": frame_data,
-                    }
+                    })
                 elif "match" in res:
                     matched = bool(res.get("match"))
-                    self._identity_event_seq += 1
-                    self._last_identity_result = {
-                        "seq": self._identity_event_seq,
+                    self._push_identity_event({
                         "match": matched,
                         "multipleFaces": False,
                         "faceCount": 1,
@@ -834,7 +969,7 @@ class BrowserWorker:
                         "distance": res.get("distance", 0.0),
                         "context": "continuous",
                         "snapshotB64": "" if matched else frame_data,
-                    }
+                    })
         finally:
             self._verifying_identity = False
 
@@ -921,12 +1056,14 @@ class BrowserWorker:
         await self.handle_webrtc_signal({"type": "admin-left"})
         self._intercom_frame = None
         await self.stop_screencast_stream()
-        for obj, method in ((self._verify_page, "close"), (self.page, "close"), (self._context, "close"), (self._browser, "close"), (self._pw, "stop")):
+        self._screen_rec_active = False
+        for obj, method in ((self._screen_rec_page, "close"), (self._verify_page, "close"), (self.page, "close"), (self._context, "close"), (self._browser, "close"), (self._pw, "stop")):
             if obj is not None:
                 try:
                     await getattr(obj, method)()
                 except Exception:
                     pass
+        self._screen_rec_page = None
         self._verify_page = None
         self.page = None
         self._context = None

@@ -66,6 +66,7 @@ export class SuperAdminPage implements OnInit, OnDestroy {
     bot_headless: true,
     bot_silence_timeout_sec: 25,
     bot_warn_before_sec: 60,
+    bot_candidate_wait_timeout_sec: 300,
     single_session_per_user: false,
     demo_notify_email: '',
     gemini_api_key: '',

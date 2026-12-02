@@ -100,6 +100,9 @@ class MultiTenantBotPool:
                 default_time_limit_sec=int(payload.get("default_time_limit_sec") or bot_settings.default_time_limit_sec),
                 silence_timeout_sec=int(payload.get("silence_timeout_sec") or bot_settings.silence_timeout_sec),
                 warn_before_sec=int(payload.get("warn_before_sec") or bot_settings.warn_before_sec),
+                candidate_wait_timeout_sec=int(payload.get("candidate_wait_timeout_sec") or bot_settings.candidate_wait_timeout_sec),
+                record_camera=bool(payload.get("record_camera", bot_settings.record_camera)),
+                record_screen=bool(payload.get("record_screen", bot_settings.record_screen)),
                 stt_provider=str(payload.get("stt_provider") or bot_settings.stt_provider),
                 deepgram_api_key=str(payload.get("deepgram_api_key") or bot_settings.deepgram_api_key),
                 deepgram_model=str(payload.get("deepgram_model") or bot_settings.deepgram_model),
@@ -117,7 +120,34 @@ class MultiTenantBotPool:
                 )
             )
             sec_hdr = {"X-Bot-Secret": str(payload.get("secret") or _expected_secret())}
-            last_frame_sent = [0.0]
+            frame_state = {"cam": "", "scr": "", "sending": False, "client": None}
+
+            async def _flush_frames() -> None:
+                try:
+                    client = frame_state["client"]
+                    if client is None:
+                        client = httpx.AsyncClient(timeout=3.0)
+                        frame_state["client"] = client
+                    while frame_state["cam"] or frame_state["scr"]:
+                        cam_to_send = frame_state["cam"]
+                        scr_to_send = frame_state["scr"]
+                        frame_state["cam"] = ""
+                        frame_state["scr"] = ""
+                        try:
+                            await client.post(
+                                fr_url,
+                                json={
+                                    "tenant_id": tid,
+                                    "username": uname,
+                                    "camera_frame": cam_to_send,
+                                    "screen_frame": scr_to_send,
+                                },
+                                headers=sec_hdr,
+                            )
+                        except Exception:
+                            pass
+                finally:
+                    frame_state["sending"] = False
 
             async def _on_event(ev: Dict[str, Any]) -> None:
                 try:
@@ -127,19 +157,13 @@ class MultiTenantBotPool:
                     pass
 
             async def _on_frame(cam_b64: str, scr_b64: str) -> None:
-                now_t = time.monotonic()
-                if now_t - last_frame_sent[0] < 0.2:
-                    return
-                last_frame_sent[0] = now_t
-                try:
-                    async with httpx.AsyncClient(timeout=3.0) as client:
-                        await client.post(
-                            fr_url,
-                            json={"tenant_id": tid, "username": uname, "camera_frame": cam_b64, "screen_frame": scr_b64},
-                            headers=sec_hdr,
-                        )
-                except Exception:
-                    pass
+                if cam_b64:
+                    frame_state["cam"] = cam_b64
+                if scr_b64:
+                    frame_state["scr"] = scr_b64
+                if not frame_state["sending"] and (frame_state["cam"] or frame_state["scr"]):
+                    frame_state["sending"] = True
+                    asyncio.create_task(_flush_frames())
 
             async def _on_webrtc_signal(sig: Dict[str, Any]) -> None:
                 try:
@@ -174,6 +198,11 @@ class MultiTenantBotPool:
                 try:
                     bot_loop.run_until_complete(orch.run())
                 finally:
+                    if frame_state["client"] is not None:
+                        try:
+                            bot_loop.run_until_complete(frame_state["client"].aclose())
+                        except Exception:
+                            pass
                     try:
                         bot_loop.close()
                     except Exception:

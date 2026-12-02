@@ -41,6 +41,11 @@ class PlatformSettingsPayload(BaseModel):
     bot_headless: bool = True
     bot_silence_timeout_sec: int = Field(default=25, ge=5, le=180)
     bot_warn_before_sec: int = Field(default=60, ge=10, le=300)
+    bot_candidate_wait_timeout_sec: int = Field(
+        default=int(os.getenv("BOT_CANDIDATE_WAIT_TIMEOUT_SEC", "300") or 300),
+        ge=10,
+        le=1800,
+    )
 
     # Security & Demo
     single_session_per_user: bool = Field(default=settings.single_session_per_user)

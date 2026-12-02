@@ -84,7 +84,14 @@ class GoogleMeetAdapter(BasePlatformAdapter):
             return []
 
     async def has_everyone_else_left(self) -> bool:
-        return await self._any_visible([':has-text("You\'re the only one here")', ':has-text("Everyone else has left")'], timeout_ms=300)
+        return await self._any_visible(
+            [
+                ':has-text("You\'re the only one here")',
+                ':has-text("Everyone else has left")',
+                ':has-text("No one else is here")',
+            ],
+            timeout_ms=300,
+        )
 
     async def start_screen_share(self) -> bool:
         if not await self._click_first(['button[aria-label*="Present now" i]', 'button[aria-label*="Share screen" i]'], timeout_ms=2000):
@@ -94,13 +101,32 @@ class GoogleMeetAdapter(BasePlatformAdapter):
         return True
 
     async def get_participant_count(self) -> Optional[int]:
-        return await self._extract_count_from_selectors(['button[aria-label*="Show everyone" i]', 'button[aria-label*="People" i]', '[data-testid="participant-count"]'])
+        if await self.has_everyone_else_left():
+            return 1
+        cnt = await self._extract_count_from_selectors(
+            [
+                '[data-testid="participant-count"]',
+                '[data-participant-count]',
+                'button[aria-label*="Show everyone" i]',
+                'button[aria-label*="People" i]',
+                'button[aria-label*="People" i] ~ div',
+                '.uGOf1d',
+            ],
+            allow_hidden=True,
+        )
+        if cnt is not None:
+            return cnt
+        return await self._extract_count_from_button_parents(
+            'button[aria-label*="People" i], button[aria-label*="Show everyone" i]'
+        )
 
     async def admit_waiting_participants(self) -> bool:
         return await self._click_first(['button:has-text("Admit all")', 'button:has-text("Admit")'], timeout_ms=400)
 
     async def leave(self) -> None:
-        await self._click_first(['button[aria-label*="Leave call" i]', 'button[data-testid="leave-call"]'], timeout_ms=2500)
+        if await self._click_first(['button[aria-label*="Leave call" i]', 'button[data-testid="leave-call"]'], timeout_ms=2500):
+            await asyncio.sleep(0.4)
+            await self._click_first(['button:has-text("Just leave the call")', 'button:has-text("Leave call")'], timeout_ms=1000)
 
 
 class TeamsWebAdapter(BasePlatformAdapter):
@@ -161,14 +187,43 @@ class TeamsWebAdapter(BasePlatformAdapter):
     async def start_screen_share(self) -> bool:
         return await self._click_first(['#share-button', 'button[data-tid="share-button"]', 'button[aria-label*="Share" i]'], timeout_ms=2000)
 
+    async def has_everyone_else_left(self) -> bool:
+        return await self._any_visible(
+            [
+                ':has-text("Waiting for others to join")',
+                ':has-text("You\'re the only one here")',
+                ':has-text("No one else is in this meeting")',
+            ],
+            timeout_ms=300,
+        )
+
     async def get_participant_count(self) -> Optional[int]:
-        return await self._extract_count_from_selectors(['#roster-button [data-tid*="count"]', '#roster-button', 'button[data-tid="roster-button"]'])
+        if await self.has_everyone_else_left():
+            return 1
+        cnt = await self._extract_count_from_selectors(
+            [
+                '#roster-button [data-tid*="count"]',
+                '[data-tid="roster-badge"]',
+                '#roster-button',
+                'button[data-tid="roster-button"]',
+                'button[aria-label*="People" i]',
+                'button[aria-label*="Participants" i]',
+            ],
+            allow_hidden=True,
+        )
+        if cnt is not None:
+            return cnt
+        return await self._extract_count_from_button_parents(
+            '#roster-button, button[data-tid="roster-button"], button[aria-label*="People" i], button[aria-label*="Participants" i]'
+        )
 
     async def admit_waiting_participants(self) -> bool:
         return await self._click_first(['button[data-tid="lobby-admit-all-btn"]', 'button:has-text("Admit all")', 'button:has-text("Admit")'], timeout_ms=400)
 
     async def leave(self) -> None:
-        await self._click_first(['#hangup-button', 'button[data-tid="hangup-main-btn"]', 'button[aria-label*="Leave" i]'], timeout_ms=2500)
+        if await self._click_first(['#hangup-button', 'button[data-tid="hangup-main-btn"]', 'button[aria-label*="Leave" i]'], timeout_ms=2500):
+            await asyncio.sleep(0.4)
+            await self._click_first(['button[data-tid="leave-btn"]', 'button:has-text("Leave")'], timeout_ms=1000)
 
 
 def create_adapter_for_url(meeting_url: str, worker, provider_hint: Optional[str] = None) -> BasePlatformAdapter:

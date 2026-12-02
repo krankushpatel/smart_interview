@@ -97,11 +97,20 @@
         pc.addTransceiver("audio", { direction: "sendrecv" });
       }
 
+      let cameraStreamId = null;
+      const camStream = window.__AI_CANDIDATE_VIDEO__?.getLiveVideoStream?.() || null;
+      const camTrack = camStream && typeof camStream.getVideoTracks === "function" ? camStream.getVideoTracks()[0] : null;
+      if (camTrack && camTrack.readyState === "live") {
+        pc.addTrack(camTrack, camStream);
+        cameraStreamId = camStream.id;
+      }
+
       const offer = await pc.createOffer({ offerToReceiveAudio: true, offerToReceiveVideo: false });
       await pc.setLocalDescription(offer);
       emitSignal({
         type: "offer",
         sdp: { type: offer.type, sdp: offer.sdp },
+        cameraStreamId,
       });
       return true;
     } catch (e) {

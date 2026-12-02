@@ -75,11 +75,68 @@ class BasePlatformAdapter(ABC):
     async def get_participant_count(self) -> Optional[int]:
         return None
 
+    async def has_everyone_else_left(self) -> bool:
+        return False
+
     async def admit_waiting_participants(self) -> bool:
         return False
 
     def _mic_frames(self) -> List[FrameOrPage]:
         return [self.page]
+
+    async def set_camera_enabled(self, enabled: bool) -> bool:
+        """Explicitly turn the bot's meeting camera on or off without blind toggling."""
+        js_fn = """(wantOn) => {
+            const sels = [
+                'button[aria-label*="camera" i]',
+                'button[aria-label*="video" i]',
+                'button[data-tid="toggle-video"]',
+                '#video-button',
+                'button[jsname="BOHaEe"]'
+            ];
+            const seen = new Set();
+            for (const sel of sels) {
+                for (const el of Array.from(document.querySelectorAll(sel))) {
+                    if (seen.has(el)) continue;
+                    seen.add(el);
+                    const r = el.getBoundingClientRect();
+                    if (r.width <= 0 || r.height <= 0 || el.disabled) continue;
+                    const label = (
+                        el.getAttribute('aria-label') ||
+                        el.getAttribute('title') ||
+                        el.innerText ||
+                        ''
+                    ).toLowerCase().trim();
+                    if (!label && el.id !== 'video-button') continue;
+                    if (/video settings|more video|background|blur|effects|choose virtual|select camera/i.test(label)) {
+                        continue;
+                    }
+                    const pressed = el.getAttribute('aria-pressed');
+                    const looksOff = /\\bstart\\s*(my\\s*)?video\\b|turn on camera|camera is off|video is off|start camera|camera off/i.test(label)
+                        || (pressed === 'false' && /camera|video/i.test(label));
+                    const looksOn = (/\\bstop\\s*(my\\s*)?video\\b|turn off camera|camera is on|video is on|stop camera|camera on/i.test(label) && !/\\bstart\\b|off/i.test(label))
+                        || (pressed === 'true' && /camera|video/i.test(label));
+
+                    if (wantOn && looksOff) {
+                        el.click();
+                        return { clicked: true, label, cameraOn: true };
+                    }
+                    if (!wantOn && looksOn) {
+                        el.click();
+                        return { clicked: true, label, cameraOn: false };
+                    }
+                }
+            }
+            return { clicked: false };
+        }"""
+        for target in self._mic_frames():
+            try:
+                res = await target.evaluate(js_fn, enabled)
+                if isinstance(res, dict) and res.get("clicked"):
+                    return True
+            except Exception:
+                continue
+        return False
 
     async def set_mic_muted(self, muted: bool) -> bool:
         """Explicitly mute or unmute the bot's meeting microphone without blind toggling."""
@@ -141,23 +198,63 @@ class BasePlatformAdapter(ABC):
         selectors: Sequence[str],
         *,
         frame: Optional[FrameOrPage] = None,
+        allow_hidden: bool = False,
     ) -> Optional[int]:
         target = frame or self._active_frame()
         for sel in selectors:
             try:
                 loc = target.locator(sel).first
-                if not await loc.is_visible(timeout=350):
+                if not allow_hidden and not await loc.is_visible(timeout=350):
                     continue
-                txt = (await loc.inner_text(timeout=350) or "").strip()
+                if allow_hidden and await loc.count() == 0:
+                    continue
+                raw_txt = (
+                    await loc.text_content(timeout=350)
+                    if allow_hidden
+                    else await loc.inner_text(timeout=350)
+                )
+                txt = (raw_txt or "").strip()
                 aria = (await loc.get_attribute("aria-label", timeout=350) or "").strip()
                 for src in (txt, aria):
-                    m = re.search(r"\b(\d+)\b", src)
+                    m = re.search(r"\b(\d+)\b", src or "")
                     if m:
                         val = int(m.group(1))
                         if val >= 1:
                             return val
             except Exception:
                 continue
+        return None
+
+    async def _extract_count_from_button_parents(
+        self,
+        button_css: str,
+        *,
+        frame: Optional[FrameOrPage] = None,
+    ) -> Optional[int]:
+        target = frame or self._active_frame()
+        try:
+            val = await target.evaluate(
+                """(css) => {
+                    const btns = Array.from(document.querySelectorAll(css));
+                    for (const b of btns) {
+                        const wrap = b.parentElement;
+                        const sources = [b.getAttribute("aria-label") || "", b.innerText || "", wrap ? (wrap.innerText || "") : ""];
+                        for (const s of sources) {
+                            const m = s.match(/\\b(\\d+)\\b/);
+                            if (m) {
+                                const n = parseInt(m[1], 10);
+                                if (n >= 1) return n;
+                            }
+                        }
+                    }
+                    return null;
+                }""",
+                button_css,
+            )
+            if isinstance(val, int) and val >= 1:
+                return val
+        except Exception:
+            pass
         return None
 
     async def _click_first(

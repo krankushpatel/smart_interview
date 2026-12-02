@@ -22,6 +22,7 @@ CRITICAL_PROCTOR_EVENTS = {
     "face_mismatch",
     "no_face_detected",
     "screenshot_attempt",
+    "screen_share_stopped",
 }
 
 

@@ -110,7 +110,7 @@ import { environment } from '../../../../environments/environment';
     .feed-card { border: 1px solid var(--border-color); border-radius: 10px; background: var(--bg-primary); overflow: hidden; }
     .feed-label { display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; font-size: 0.82rem; font-weight: 700; border-bottom: 1px solid var(--border-color); }
     .badge { font-size: 0.7rem; padding: 2px 8px; border-radius: 999px; background: var(--bg-secondary); color: var(--text-muted); &.live { background: rgba(16,185,129,0.16); color: #10b981; } }
-    .feed-frame { height: 220px; display: flex; align-items: center; justify-content: center; background: #020617; img, video { width: 100%; height: 100%; object-fit: cover; display: block; } }
+    .feed-frame { height: 220px; display: flex; align-items: center; justify-content: center; background: #020617; img, video { width: 100%; height: 100%; object-fit: contain; display: block; } }
     .logs-card { border: 1px solid var(--border-color); border-radius: 10px; background: var(--bg-primary); padding: 14px; h5 { margin: 0 0 10px; } }
     .log-row { display: flex; justify-content: space-between; gap: 10px; padding: 6px 0; border-bottom: 1px dashed var(--border-color); font-size: 0.84rem; }
     .muted { font-size: 0.82rem; color: var(--text-muted); }
@@ -300,7 +300,7 @@ export class LiveViewModalComponent implements OnChanges, OnDestroy {
   private async refreshLogs(): Promise<void> {
     if (!this.open || !this.exam?.username) return;
     try {
-      const res = await this.adminService.getLiveProctorLogs(this.exam.username);
+      const res = await this.adminService.getLiveProctorLogs(this.exam.username, this.exam.session_id);
       this.logs = res.logs || [];
     } catch {
       this.logs = [];
@@ -309,6 +309,7 @@ export class LiveViewModalComponent implements OnChanges, OnDestroy {
 
   private teardownStreams(): void {
     this.connectedKey = '';
+    this.logs = [];
     this.subs.forEach((s) => s.unsubscribe());
     this.subs = [];
     if (this.logTimer) {

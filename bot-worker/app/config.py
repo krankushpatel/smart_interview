@@ -36,8 +36,10 @@ class BotWorkerSettings:
     default_time_limit_sec: int = 300
     warn_before_sec: int = _get_int("BOT_WARN_BEFORE_SEC", 60)
     silence_timeout_sec: int = _get_int("BOT_SILENCE_TIMEOUT_SEC", 25)
-    lobby_wait_timeout_sec: int = 180
-    candidate_wait_timeout_sec: int = 300
+    lobby_wait_timeout_sec: int = _get_int("BOT_LOBBY_WAIT_TIMEOUT_SEC", 180)
+    candidate_wait_timeout_sec: int = _get_int("BOT_CANDIDATE_WAIT_TIMEOUT_SEC", 300)
+    record_camera: bool = _get_bool("BOT_RECORD_CAMERA", False)
+    record_screen: bool = _get_bool("BOT_RECORD_SCREEN", False)
     candidate_settle_sec: float = 3.0
     ready_buffer_sec: int = 15
     stt_provider: str = os.getenv("STT_PROVIDER", "deepgram").strip().lower() or "deepgram"

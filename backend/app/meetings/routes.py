@@ -319,6 +319,9 @@ async def prepare_and_dispatch_meeting(
         "headless": bool(eff_platform.get("bot_headless", True)),
         "silence_timeout_sec": int(eff_platform.get("bot_silence_timeout_sec", 25)),
         "warn_before_sec": int(eff_platform.get("bot_warn_before_sec", 60)),
+        "candidate_wait_timeout_sec": int(eff_platform.get("bot_candidate_wait_timeout_sec", 300)),
+        "record_camera": bool(effective.get("record_camera", False)),
+        "record_screen": bool(effective.get("record_screen", False)),
         "stt_provider": eff_platform.get("stt_provider", "deepgram"),
         "deepgram_api_key": eff_platform.get("deepgram_api_key", ""),
         "deepgram_model": eff_platform.get("deepgram_model", "nova-3"),
@@ -785,14 +788,48 @@ async def handle_bot_callback(
                 {"tenant_id": tid, "username": uname, "session_id": sid},
                 {"$set": {"has_video": True, "video_file": video_file}},
             )
+        screen_file = payload.get("screen_file")
+        if screen_file:
+            db.screen_recordings.update_one(
+                {"tenant_id": tid, "username": uname, "session_id": sid},
+                {
+                    "$set": {
+                        "tenant_id": tid,
+                        "username": uname,
+                        "session_id": sid,
+                        "video_file": screen_file,
+                        "duration_sec": int(payload.get("duration_sec") or 0),
+                        "size_mb": float(payload.get("screen_size_mb") or 0.0),
+                        "submitted_at": now,
+                    }
+                },
+                upsert=True,
+            )
+            db.submissions.update_many(
+                {"tenant_id": tid, "username": uname, "session_id": sid},
+                {"$set": {"has_screen": True, "screen_file": screen_file}},
+            )
+        bot_status_final = str(payload.get("status") or "completed")
+        is_no_show = bot_status_final in ("no_show", "aborted")
         end_exam_session(
             db=db,
             tenant_id=tid,
             username=uname,
             session_id=sid,
-            completed=(payload.get("status") != "failed"),
-            termination_reason=str(payload.get("error") or ""),
+            completed=(bot_status_final not in ("failed", "no_show", "aborted")),
+            termination_reason="" if is_no_show else str(payload.get("error") or ""),
         )
+        if is_no_show and payload.get("reason"):
+            db.session_logs.insert_one(
+                {
+                    "tenant_id": tid,
+                    "username": uname,
+                    "session_id": sid,
+                    "action": f"bot_{bot_status_final}",
+                    "details": str(payload.get("reason")),
+                    "timestamp": now,
+                }
+            )
         if answers:
             background_tasks.add_task(run_session_ai_evaluation_task, tid, uname, sid)
 

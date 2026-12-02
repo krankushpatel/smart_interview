@@ -11,6 +11,7 @@ export function formatProctorEventLabel(ev?: string): string {
     face_mismatch: 'Face Identity Mismatch',
     multiple_faces_detected: 'Multiple Faces Detected',
     no_face_detected: 'No Face Visible',
+    screen_share_stopped: 'Screen Sharing Stopped',
   };
   return map[ev || ''] || ev || 'Alert';
 }
@@ -60,10 +61,41 @@ export class ProctorEngineService {
     this.startPeriodicChecks();
   }
 
-  private isMobileDevice(): boolean {
+  isMobileDevice(): boolean {
     const ua = navigator.userAgent || '';
     if (/android|iphone|ipad|ipod|mobile/i.test(ua)) return true;
     return window.innerWidth <= 768 && 'ontouchstart' in window;
+  }
+
+  async requestEntireScreenStream(): Promise<{ stream?: MediaStream; error?: string; skippedMobile?: boolean }> {
+    if (this.isMobileDevice() || typeof navigator.mediaDevices?.getDisplayMedia !== 'function') {
+      return { skippedMobile: true };
+    }
+    let stream: MediaStream;
+    try {
+      stream = await navigator.mediaDevices.getDisplayMedia({
+        video: { displaySurface: 'monitor' } as any,
+        audio: false,
+        preferCurrentTab: false,
+      } as any);
+    } catch {
+      try {
+        stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+      } catch {
+        return {
+          error: 'Entire screen sharing is mandatory to take this exam. Please allow screen sharing and try again.',
+        };
+      }
+    }
+    const track = stream.getVideoTracks()[0];
+    const surface = (track?.getSettings?.() as any)?.displaySurface;
+    if (surface && surface !== 'monitor') {
+      stream.getTracks().forEach((t) => t.stop());
+      return {
+        error: 'Please choose "Entire Screen" (not a single tab or window) so live proctoring can monitor your full screen.',
+      };
+    }
+    return { stream };
   }
 
   stop(): void {

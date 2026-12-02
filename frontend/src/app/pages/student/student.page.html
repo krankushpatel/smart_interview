@@ -284,6 +284,14 @@
       </div>
     </div>
 
+    <div class="permission-notice" *ngIf="scheduledProvider === 'web_portal' && !proctor.isMobileDevice()">
+      <div class="perm-icon">🖥️</div>
+      <div>
+        <strong>Mandatory Entire Screen Share</strong>
+        <p>When you click Start, your browser will ask you to share your <strong>Entire Screen</strong> for live proctoring.</p>
+      </div>
+    </div>
+
     <div class="permission-notice" *ngIf="scheduledProvider !== 'web_portal'">
       <div class="perm-icon">🤖</div>
       <div>
@@ -362,9 +370,10 @@
     [sessionId]="activeSessionId"
     [questions]="examQuestions"
     [effectiveSettings]="examEffectiveSettings"
+    [initialScreenStream]="preSharedScreenStream"
     [username]="statusData?.student?.username || auth.getUsername() || ''"
     [studentName]="studentName"
     [tenantId]="statusData?.student?.tenant_id || auth.getTenantId()"
-    (exited)="loadStatus()"
+    (exited)="preSharedScreenStream = null; loadStatus()"
   ></app-exam-runner>
 </div>

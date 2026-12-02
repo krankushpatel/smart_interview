@@ -33,7 +33,7 @@ export class StudentPage implements OnInit, OnDestroy {
   private studentService = inject(StudentService);
   private faceId = inject(FaceIdService);
   private webrtc = inject(WebRtcService);
-  private proctor = inject(ProctorEngineService);
+  readonly proctor = inject(ProctorEngineService);
   private ngZone = inject(NgZone);
 
   @ViewChild('faceVideo') faceVideoRef?: ElementRef<HTMLVideoElement>;
@@ -56,6 +56,7 @@ export class StudentPage implements OnInit, OnDestroy {
   activeSessionId = '';
   examQuestions: any[] = [];
   examEffectiveSettings: any = {};
+  preSharedScreenStream: MediaStream | null = null;
   meetingInfo: any = null;
   meetingCamActive = false;
   meetingWarnings = 0;
@@ -451,17 +452,32 @@ export class StudentPage implements OnInit, OnDestroy {
         return;
       }
 
-      const qRes = await this.studentService.getExamQuestions();
-      const questions = qRes.questions || [];
-      if (questions.length === 0) {
-        this.mediaErr = 'No questions found for your organization/group yet. Contact your administrator.';
+      let sharedScreen: MediaStream | null = null;
+      const scrRes = await this.proctor.requestEntireScreenStream();
+      if (scrRes.error) {
+        this.mediaErr = scrRes.error;
         return;
       }
-      const startRes = await this.studentService.startExam(questions.length);
-      this.activeSessionId = startRes.session_id;
-      this.examEffectiveSettings = startRes.effective_settings || this.statusData?.effective_settings || {};
-      this.examQuestions = questions;
-      this.step = 'exam';
+      sharedScreen = scrRes.stream || null;
+
+      try {
+        const qRes = await this.studentService.getExamQuestions();
+        const questions = qRes.questions || [];
+        if (questions.length === 0) {
+          sharedScreen?.getTracks().forEach((t) => t.stop());
+          this.mediaErr = 'No questions found for your organization/group yet. Contact your administrator.';
+          return;
+        }
+        const startRes = await this.studentService.startExam(questions.length);
+        this.activeSessionId = startRes.session_id;
+        this.examEffectiveSettings = startRes.effective_settings || this.statusData?.effective_settings || {};
+        this.examQuestions = questions;
+        this.preSharedScreenStream = sharedScreen;
+        this.step = 'exam';
+      } catch (innerErr) {
+        sharedScreen?.getTracks().forEach((t) => t.stop());
+        throw innerErr;
+      }
     } catch (e: any) {
       this.mediaErr = e?.error?.detail || 'Could not start exam.';
     } finally {

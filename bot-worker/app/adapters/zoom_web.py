@@ -136,8 +136,6 @@ class ZoomWebAdapter(BasePlatformAdapter):
             await self._click_first(['button:has-text("Join Audio by Computer")', 'button.join-audio-by-voip__join-btn', 'button[aria-label*="Join Audio" i]'], frame=frame, timeout_ms=3000)
         await asyncio.sleep(0.6)
         await self.set_mic_muted(True)
-        for frame in self._candidate_frames():
-            await self._click_first(['button[aria-label*="Start Video" i]', 'button[aria-label*="Start my video" i]'], frame=frame, timeout_ms=1200)
         if is_host:
             await self._rename_self_in_call(self.bot_name)
         await self.open_chat()
@@ -199,11 +197,40 @@ class ZoomWebAdapter(BasePlatformAdapter):
         return False
 
     async def get_participant_count(self) -> Optional[int]:
+        sels = [
+            ".footer-button__number-counter",
+            'span[class*="number-counter"]',
+            'button[aria-label*="Participants" i]',
+            '[data-testid="participant-count"]',
+        ]
         for frame in self._candidate_frames():
-            cnt = await self._extract_count_from_selectors(['.footer-button__number-counter', 'button[aria-label*="Participants" i]', '[data-testid="participant-count"]'], frame=frame)
+            cnt = await self._extract_count_from_selectors(sels, frame=frame, allow_hidden=True)
+            if cnt is not None:
+                return cnt
+        # Wake auto-hiding Zoom toolbar and retry once
+        try:
+            await self.page.mouse.move(640, 680)
+        except Exception:
+            pass
+        for frame in self._candidate_frames():
+            cnt = await self._extract_count_from_selectors(sels, frame=frame, allow_hidden=True)
             if cnt is not None:
                 return cnt
         return None
+
+    async def has_everyone_else_left(self) -> bool:
+        for frame in self._candidate_frames():
+            if await self._any_visible(
+                [
+                    ':has-text("You are the only participant")',
+                    ':has-text("Waiting for others to join")',
+                    ':has-text("This meeting has been ended by host")',
+                ],
+                frame=frame,
+                timeout_ms=250,
+            ):
+                return True
+        return False
 
     async def admit_waiting_participants(self) -> bool:
         for frame in self._candidate_frames():
@@ -212,8 +239,12 @@ class ZoomWebAdapter(BasePlatformAdapter):
         return False
 
     async def leave(self) -> None:
+        try:
+            await self.page.mouse.move(640, 680)
+        except Exception:
+            pass
         for frame in self._candidate_frames():
             if await self._click_first(['button[aria-label*="Leave" i]', 'button[aria-label*="End" i]', 'button.footer__leave-btn'], frame=frame, timeout_ms=2000):
                 await asyncio.sleep(0.5)
-                await self._click_first(['button:has-text("End Meeting for All")', 'button:has-text("Leave Meeting")'], frame=frame, timeout_ms=2000)
+                await self._click_first(['button:has-text("End Meeting for All")', 'button:has-text("Leave Meeting")', 'button:has-text("Leave")'], frame=frame, timeout_ms=2000)
                 return

@@ -107,7 +107,7 @@ import { AttemptPreviewModalComponent } from './attempt-preview-modal.component'
                   <div class="muted">{{ h.submitted_at ? (h.submitted_at | date:'medium') : 'Completed' }}</div>
                 </div>
                 <div class="hist-right">
-                  <span class="pill info" *ngIf="h.score !== undefined">Score: {{ h.score }}%</span>
+                  <span class="pill info" *ngIf="h.score !== null && h.score !== undefined">Score: {{ h.score }}%</span>
                   <span class="pill" [class.ok]="h.decision === 'Selected'" [class.danger]="h.decision === 'Rejected'">
                     {{ h.decision || 'Submitted' }}
                   </span>

@@ -236,6 +236,10 @@
             <span class="st-badge" [class.ok]="camReady">{{ listening ? 'Dictating' : (camReady ? 'Monitoring' : 'Off') }}</span>
           </div>
           <div class="status-item">
+            <span class="st-lbl">Live Screen Share</span>
+            <span class="st-badge" [class.ok]="screenSharedLive">{{ screenSharedLive ? 'Sharing' : (proctor.isMobileDevice() ? 'Mobile N/A' : 'Required') }}</span>
+          </div>
+          <div class="status-item">
             <span class="st-lbl">Session Recording</span>
             <span class="st-badge" [class.ok]="isAnyRecordingActive">{{ recordingStatusLabel }}</span>
           </div>
@@ -268,6 +272,16 @@
     <div class="lightbox-content" (click)="$event.stopPropagation()">
       <button type="button" class="lightbox-close" aria-label="Close image preview" (click)="closeImageLightbox()">✕</button>
       <img [src]="apiUrl + currentQ.image_url" alt="Question illustration enlarged" />
+    </div>
+  </div>
+
+  <!-- Mandatory Screen Share Pause Overlay -->
+  <div class="screen-block-backdrop" *ngIf="screenShareRequiredStopped">
+    <div class="screen-block-card">
+      <div class="status-pill danger">Screen Share Required</div>
+      <h3>Entire Screen Sharing Stopped</h3>
+      <p class="sub">{{ screenShareErr || 'You must share your Entire Screen throughout the Web Portal exam.' }}</p>
+      <button type="button" class="btn-primary" (click)="resumeScreenShare()">🖥️ Share Entire Screen</button>
     </div>
   </div>
 </div>

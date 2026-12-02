@@ -23,6 +23,7 @@ export class ExamRunnerComponent implements OnInit, OnDestroy {
   @Input() sessionId = '';
   @Input() questions: any[] = [];
   @Input() effectiveSettings: any = {};
+  @Input() initialScreenStream: MediaStream | null = null;
   @Input() username = '';
   @Input() studentName = '';
   @Input() tenantId = 'default';
@@ -33,7 +34,7 @@ export class ExamRunnerComponent implements OnInit, OnDestroy {
   private auth = inject(AuthService);
   private faceId = inject(FaceIdService);
   private studentService = inject(StudentService);
-  private proctor = inject(ProctorEngineService);
+  readonly proctor = inject(ProctorEngineService);
   private webrtc = inject(WebRtcService);
   private pdfGenerator = inject(PdfGeneratorService);
   private audioProctor = inject(AudioProctorService);
@@ -65,6 +66,9 @@ export class ExamRunnerComponent implements OnInit, OnDestroy {
   listening = false;
   evalData: any = null;
   evalPollStopped = false;
+  screenSharedLive = false;
+  screenShareRequiredStopped = false;
+  screenShareErr = '';
 
   private timerRef: any = null;
   private evalPollRef: any = null;
@@ -233,7 +237,7 @@ export class ExamRunnerComponent implements OnInit, OnDestroy {
       }
     }
 
-    if (this.recordScreen) {
+    if (!this.proctor.isMobileDevice() && typeof navigator.mediaDevices?.getDisplayMedia === 'function') {
       await this.initScreenCaptureAndRecording(tid, uname);
     }
 
@@ -582,12 +586,6 @@ export class ExamRunnerComponent implements OnInit, OnDestroy {
     } catch {}
   }
 
-  private isMobileBrowser(): boolean {
-    const ua = navigator.userAgent || '';
-    if (/android|iphone|ipad|ipod|mobile/i.test(ua)) return true;
-    return window.innerWidth <= 768 && 'ontouchstart' in window;
-  }
-
   private getRecorderMimeType(): string {
     const candidates = ['video/webm;codecs=vp8,opus', 'video/webm;codecs=vp9,opus', 'video/webm', 'video/mp4'];
     if (typeof MediaRecorder === 'undefined') return '';
@@ -626,25 +624,72 @@ export class ExamRunnerComponent implements OnInit, OnDestroy {
     });
   }
 
+  private bindScreenStream(stream: MediaStream, tenantId: string, username: string): void {
+    this.screenStream = stream;
+    this.screenSharedLive = true;
+    this.screenShareRequiredStopped = false;
+    this.screenShareErr = '';
+    if (this.recordScreen && !this.screenRecorder) {
+      this.screenRecorder = this.startMediaRecorder(stream, this.screenChunks);
+    }
+    if (username) {
+      this.webrtc.attachStream(stream, 'screen');
+      this.startWsScreenRelay(tenantId, username);
+    }
+    const track = stream.getVideoTracks()[0];
+    if (track) {
+      track.onended = () => {
+        if (!this.finished && !this.terminatedReason) {
+          this.ngZone.run(() => {
+            this.screenSharedLive = false;
+            this.screenShareRequiredStopped = true;
+            this.screenShareErr = 'Entire screen sharing was stopped. Re-share your entire screen to continue.';
+            if (this.wsScreenTimer) {
+              clearInterval(this.wsScreenTimer);
+              this.wsScreenTimer = null;
+            }
+            if (this.wsScreen) {
+              try { this.wsScreen.close(); } catch {}
+              this.wsScreen = null;
+            }
+            if (this.screenChunks.length === 0) {
+              this.screenRecorder = null;
+            }
+            this.proctor.reportViolation('screen_share_stopped', 'Candidate stopped sharing screen during exam', true);
+            this.cdr.detectChanges();
+          });
+        }
+      };
+    }
+  }
+
   private async initScreenCaptureAndRecording(tenantId: string, username: string): Promise<void> {
-    if (this.isMobileBrowser() || !navigator.mediaDevices?.getDisplayMedia) return;
-    try {
-      this.screenStream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
-      this.screenRecorder = this.startMediaRecorder(this.screenStream, this.screenChunks);
-      if (username) {
-        this.webrtc.attachStream(this.screenStream, 'screen');
-        this.startWsScreenRelay(tenantId, username);
-      }
-      const track = this.screenStream.getVideoTracks()[0];
-      if (track) {
-        track.onended = () => {
-          if (!this.finished && !this.terminatedReason) {
-            this.proctorNotice = 'Screen sharing was stopped during the exam.';
-          }
-        };
-      }
-    } catch {
-      this.lastWarningMsg = 'Screen recording permission was declined.';
+    if (this.proctor.isMobileDevice() || typeof navigator.mediaDevices?.getDisplayMedia !== 'function') return;
+    if (this.initialScreenStream && this.initialScreenStream.getVideoTracks().some((t) => t.readyState === 'live')) {
+      this.bindScreenStream(this.initialScreenStream, tenantId, username);
+      return;
+    }
+    const res = await this.proctor.requestEntireScreenStream();
+    if (res.stream) {
+      this.bindScreenStream(res.stream, tenantId, username);
+    } else if (res.error) {
+      this.screenSharedLive = false;
+      this.screenShareRequiredStopped = true;
+      this.screenShareErr = res.error;
+    }
+  }
+
+  async resumeScreenShare(): Promise<void> {
+    this.screenShareErr = '';
+    const res = await this.proctor.requestEntireScreenStream();
+    if (res.error) {
+      this.screenShareErr = res.error;
+      return;
+    }
+    if (res.stream) {
+      const tid = this.tenantId || this.auth.getTenantId();
+      const uname = this.username || this.auth.getUsername() || '';
+      this.bindScreenStream(res.stream, tid, uname);
     }
   }
 

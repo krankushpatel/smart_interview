@@ -34,6 +34,10 @@
   let tappedRemoteVideo = null;
   const tappedRemoteVideos = [];
   let canvasPixelsValid = false;
+  let liveVideoStream = null;
+  let lastFrameSig = "";
+  let lastFrameChangedAt = 0;
+  let streamFrozen = false;
 
   // --- IN-BROWSER FACE DETECTOR (Pico.js) ---
   let picoClassifier = null;
@@ -55,7 +59,7 @@
   let lastIdentityCheckTime = 0;
   let lastMultiFaceEmitTime = 0;
   let lastFaceApiVerifiedAt = 0;
-  const IDENTITY_HEARTBEAT_MS = 5000;
+  const IDENTITY_HEARTBEAT_MS = 3500;
 
   function emitIdentityResult(payload) {
     try {
@@ -81,10 +85,21 @@
       bCtx.drawImage(canvas, 0, 0, sw, sh);
       const d = bCtx.getImageData(0, 0, sw, sh).data;
       let minL = 255, maxL = 0;
+      let sig = 0;
       for (let i = 0; i < d.length; i += 4) {
         const l = (d[i] + d[i + 1] + d[i + 2]) / 3;
         if (l < minL) minL = l;
         if (l > maxL) maxL = l;
+        sig = (sig * 31 + Math.round(l)) & 0x7fffffff;
+      }
+      const sigStr = `${minL.toFixed(0)}_${maxL.toFixed(0)}_${sig}`;
+      const nowMs = Date.now();
+      if (sigStr !== lastFrameSig) {
+        lastFrameSig = sigStr;
+        lastFrameChangedAt = nowMs;
+        streamFrozen = false;
+      } else if (lastFrameChangedAt > 0 && nowMs - lastFrameChangedAt >= 2500) {
+        streamFrozen = true;
       }
       return (maxL - minL) < 8;
     } catch (_) {
@@ -101,6 +116,11 @@
       await window.faceapi.nets.tinyFaceDetector.loadFromUri(uri);
       await window.faceapi.nets.faceLandmark68Net.loadFromUri(uri);
       await window.faceapi.nets.faceRecognitionNet.loadFromUri(uri);
+      try {
+        if (window.faceapi.nets.ssdMobilenetv1) {
+          await window.faceapi.nets.ssdMobilenetv1.loadFromUri(uri);
+        }
+      } catch (_) {}
       faceApiModelsLoaded = true;
       console.log("[CandidateVideoTap] face-api.js models loaded for identity verification.");
       return true;
@@ -130,13 +150,22 @@
       const ready = await ensureFaceApiModels();
       if (!ready) return;
 
-      const opts = new window.faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.36 });
+      const opts = new window.faceapi.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.30 });
       const rawDets = await window.faceapi
         .detectAllFaces(canvas, opts)
         .withFaceLandmarks()
         .withFaceDescriptors();
 
-      const dets = (rawDets || []).filter(d => d && d.detection && d.detection.score >= 0.36 && d.detection.box.width >= 24);
+      let dets = (rawDets || []).filter(d => d && d.detection && d.detection.score >= 0.30 && d.detection.box.width >= 16);
+
+      if (dets.length === 0 && window.faceapi.nets.ssdMobilenetv1 && window.faceapi.nets.ssdMobilenetv1.isLoaded) {
+        const ssdOpts = new window.faceapi.SsdMobilenetv1Options({ minConfidence: 0.32 });
+        const ssdRaw = await window.faceapi
+          .detectAllFaces(canvas, ssdOpts)
+          .withFaceLandmarks()
+          .withFaceDescriptors();
+        dets = (ssdRaw || []).filter(d => d && d.detection && d.detection.score >= 0.32 && d.detection.box.width >= 16);
+      }
 
       if (dets.length === 0) {
         return;
@@ -295,7 +324,7 @@
       } else {
         // Pico can miss non-frontal/low-light faces; run face-api heartbeat before marking missing
         runIdentityCheckIfNeeded();
-        if (now - lastFaceApiVerifiedAt <= 5500) {
+        if (now - lastFaceApiVerifiedAt <= 7500) {
           hasDetectedFace = true;
           faceMissingSince = 0;
         } else {
@@ -477,14 +506,23 @@
             if (isVirtualCam) continue;
 
             const isPresentation = Boolean(
-              v.closest('[data-is-presentation="true"], [data-requested-participant-id*="presentation"], [data-participant-id*="presentation"], [data-tid*="presentation"], [data-tid*="screenshare"], [class*="presentation"], [class*="screenshare"]')
+              v.closest('[data-is-presentation="true"], [data-requested-participant-id*="presentation"], [data-participant-id*="presentation"], [data-tid*="presentation"], [data-tid*="screenshare"], [class*="presentation"], [class*="screenshare"], [class*="sharing-canvas"], [class*="share-screen"], [class*="screen-share"], [class*="chat-container"], [data-testid*="chat"]')
             );
             if (isPresentation) continue;
 
             const ariaLower = (v.getAttribute("aria-label") || "").toLowerCase();
-            const parentSelf = v.closest("[data-self-name], [data-is-self='true'], [aria-label*='Your presentation'], .self-view, [class*='self-video'], [class*='local-video']");
+            const labeledAncestor = v.closest("[aria-label]");
+            const ancestorAria = (labeledAncestor ? (labeledAncestor.getAttribute("aria-label") || "") : "").toLowerCase();
+            const parentSelf = v.closest("[data-self-name], [data-is-self='true'], [aria-label*='Your presentation'], .self-view, [class*='self-view'], [class*='self-video'], [class*='local-video']");
             const classSelf = (v.className && typeof v.className === "string" && (v.className.includes("self") || v.className.includes("local")));
-            const ariaSelf = /\byou\b/.test(ariaLower) || ariaLower.includes("your camera") || ariaLower.includes("self view");
+            const ariaSelf = /\byou\b/.test(ariaLower)
+              || ariaLower.includes("your camera")
+              || ariaLower.includes("self view")
+              || /ai\s*interviewer/.test(ariaLower)
+              || /\byou\b/.test(ancestorAria)
+              || ancestorAria.includes("your camera")
+              || ancestorAria.includes("self view")
+              || /ai\s*interviewer/.test(ancestorAria);
             const isSelfView = !!(parentSelf || classSelf || ariaSelf);
 
             allFoundVideos.push({ video: v, isSelfView, area: v.videoWidth * v.videoHeight });
@@ -524,12 +562,17 @@
             idStr.includes("share-screen") ||
             clsStr.includes("sharing") ||
             clsStr.includes("share-screen") ||
-            c.closest('[data-is-presentation="true"], [data-tid*="presentation"], [data-tid*="screenshare"]')
+            clsStr.includes("screen-share") ||
+            c.closest('[data-is-presentation="true"], [data-tid*="presentation"], [data-tid*="screenshare"], [class*="presentation"], [class*="screenshare"], [class*="sharing-canvas"], [class*="share-screen"], [class*="screen-share"], [class*="chat-container"], [data-testid*="chat"]')
           ) {
             continue;
           }
 
-          const isSelf = Boolean(c.closest("[data-self-name], [data-is-self='true'], [aria-label*='Your presentation'], [data-ai-bot-display='true'], .self-view"));
+          const labeledAncestor = c.closest("[aria-label]");
+          const ancestorAria = (labeledAncestor ? (labeledAncestor.getAttribute("aria-label") || "") : "").toLowerCase();
+          const isSelf = Boolean(
+            c.closest("[data-self-name], [data-is-self='true'], [aria-label*='Your presentation'], [data-ai-bot-display='true'], .self-view, [class*='self-view'], [class*='self-video'], [class*='local-video']")
+          ) || /\byou\b/.test(ancestorAria) || ancestorAria.includes("your camera") || ancestorAria.includes("self view") || /ai\s*interviewer/.test(ancestorAria);
           if (isSelf) continue;
 
           const w = c.clientWidth || c.width || 0;
@@ -560,11 +603,6 @@
     if (candidateCanvases.length > 0) {
       candidateCanvases.sort((a, b) => b.area - a.area);
       return candidateCanvases[0].canvas;
-    }
-
-    if (allFoundVideos.length >= 2) {
-      allFoundVideos.sort((a, b) => b.area - a.area);
-      return allFoundVideos[1].video;
     }
 
     return null;
@@ -649,7 +687,14 @@
       try {
         ctx.fillStyle = "#000000";
         ctx.fillRect(0, 0, WIDTH, HEIGHT);
-        ctx.drawImage(targetEl, 0, 0, WIDTH, HEIGHT);
+        const srcW = targetEl.videoWidth || targetEl.clientWidth || targetEl.width || WIDTH;
+        const srcH = targetEl.videoHeight || targetEl.clientHeight || targetEl.height || HEIGHT;
+        const scale = Math.min(WIDTH / Math.max(1, srcW), HEIGHT / Math.max(1, srcH));
+        const drawW = Math.max(1, Math.round(srcW * scale));
+        const drawH = Math.max(1, Math.round(srcH * scale));
+        const dx = Math.round((WIDTH - drawW) / 2);
+        const dy = Math.round((HEIGHT - drawH) / 2);
+        ctx.drawImage(targetEl, dx, dy, drawW, drawH);
         const blank = isCanvasBlank();
         if (!blank) {
           canvasPixelsValid = true;
@@ -697,7 +742,7 @@
             fn(jpeg);
           }
         } catch (e) {}
-      }, 1200);
+      }, 400);
     }
   }
 
@@ -754,6 +799,17 @@
       ensureCanvas();
       renderFrame();
       return canvas ? canvas.toDataURL("image/jpeg", 0.4) : null;
+    },
+
+    getLiveVideoStream() {
+      ensureCanvas();
+      startRenderLoop();
+      if (!liveVideoStream && canvas && typeof canvas.captureStream === "function") {
+        try {
+          liveVideoStream = canvas.captureStream(FPS);
+        } catch (_) {}
+      }
+      return liveVideoStream;
     },
 
     startRecording(name = "Candidate") {
@@ -866,6 +922,7 @@
         identityStatus,
         identityDistance,
         identityMismatchCount,
+        streamFrozen,
       };
     },
 

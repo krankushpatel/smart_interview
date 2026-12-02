@@ -283,8 +283,11 @@ export class AdminService {
     return lastValueFrom(this.http.get<{ exams: any[] }>(`${this.base}/live-exams`));
   }
 
-  getLiveProctorLogs(username: string) {
-    return lastValueFrom(this.http.get<{ logs: any[] }>(`${this.base}/live-exams/${encodeURIComponent(username)}/logs`));
+  getLiveProctorLogs(username: string, sessionId?: string) {
+    const qs = sessionId ? `?session_id=${encodeURIComponent(sessionId)}` : '';
+    return lastValueFrom(
+      this.http.get<{ logs: any[] }>(`${this.base}/live-exams/${encodeURIComponent(username)}/logs${qs}`)
+    );
   }
 
   terminateLiveExam(username: string) {

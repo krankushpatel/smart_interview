@@ -499,6 +499,10 @@
           <label>Warning Before End (sec)</label>
           <input type="number" min="10" max="300" [(ngModel)]="platformSettings.bot_warn_before_sec" />
         </div>
+        <div class="field">
+          <label>Student Join Wait Timeout (sec)</label>
+          <input type="number" min="10" max="1800" [(ngModel)]="platformSettings.bot_candidate_wait_timeout_sec" />
+        </div>
       </div>
 
       <div class="msg-ok" *ngIf="settingsMsg">{{ settingsMsg }}</div>

@@ -1057,3 +1057,27 @@
 @keyframes spin {
   to { transform: rotate(360deg); }
 }
+
+.screen-block-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 320;
+  background: rgba(2, 6, 23, 0.86);
+  backdrop-filter: blur(6px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.screen-block-card {
+  width: 100%;
+  max-width: 440px;
+  background: var(--bg-secondary);
+  border: 1px solid rgba(239, 68, 68, 0.45);
+  border-radius: 16px;
+  padding: 24px;
+  text-align: center;
+  h3 { margin: 12px 0 8px; }
+  .sub { margin: 0 0 18px; color: var(--text-secondary); font-size: 0.9rem; }
+}

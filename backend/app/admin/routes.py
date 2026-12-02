@@ -703,11 +703,28 @@ async def list_live_exams(admin: dict = Depends(require_admin)):
 
 
 @router.get("/live-exams/{username}/logs")
-async def get_live_exam_logs(username: str, admin: dict = Depends(require_admin)):
+async def get_live_exam_logs(
+    username: str,
+    session_id: Optional[str] = Query(default=None),
+    admin: dict = Depends(require_admin),
+):
     db = get_db()
     tid = admin["tenant_id"]
+    target_sid = (session_id or "").strip()
+    if not target_sid:
+        live = db.live_exams.find_one(
+            {"tenant_id": tid, "username": username, "is_live": True},
+            {"_id": 0, "session_id": 1},
+        )
+        target_sid = str((live or {}).get("session_id") or "").strip()
+    if not target_sid:
+        return {"success": True, "logs": []}
+
     proctoring = list(
-        db.proctoring_logs.find({"tenant_id": tid, "username": username}, {"_id": 0})
+        db.proctoring_logs.find(
+            {"tenant_id": tid, "username": username, "session_id": target_sid},
+            {"_id": 0},
+        )
         .sort("timestamp", -1)
         .limit(50)
     )
