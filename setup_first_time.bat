@@ -14,20 +14,15 @@ if not exist "%~dp0.env" (
     echo [1/6] .env already exists.
 )
 
-:: 2. Setup Python virtual environment (reuse existing sanctioned Interview\.venv when present)
+:: 2. Setup isolated Python virtual environment in backend\.venv
 set "PY=%~dp0backend\.venv\Scripts\python.exe"
 if not exist "%PY%" (
-    if exist "d:\code\Interview\backend\.venv\Scripts\python.exe" (
-        echo [2/6] Using shared Python environment from Interview repo...
-        set "PY=d:\code\Interview\backend\.venv\Scripts\python.exe"
-    ) else (
-        echo [2/6] Creating Python virtual environment in backend\.venv...
-        where py >nul 2>nul && (py -3 -m venv "%~dp0backend\.venv") || (python -m venv "%~dp0backend\.venv")
-        set "PY=%~dp0backend\.venv\Scripts\python.exe"
-        "%PY%" -m pip install --upgrade pip
-        "%PY%" -m pip install -r "%~dp0backend\requirements.txt"
-        "%PY%" -m pip install -r "%~dp0bot-worker\requirements.txt"
-    )
+    echo [2/6] Creating Python virtual environment in backend\.venv...
+    where py >nul 2>nul && (py -3 -m venv "%~dp0backend\.venv") || (python -m venv "%~dp0backend\.venv")
+    set "PY=%~dp0backend\.venv\Scripts\python.exe"
+    "%PY%" -m pip install --upgrade pip
+    "%PY%" -m pip install -r "%~dp0backend\requirements.txt"
+    "%PY%" -m pip install -r "%~dp0bot-worker\requirements.txt"
 ) else (
     echo [2/6] Local backend\.venv found. Installing/updating requirements...
     "%PY%" -m pip install -r "%~dp0backend\requirements.txt"

@@ -7,7 +7,11 @@ echo   Starting InterviewNew Platform - Daily Launcher
 echo ===================================================
 
 set "PY=%~dp0backend\.venv\Scripts\python.exe"
-if not exist "%PY%" set "PY=d:\code\Interview\backend\.venv\Scripts\python.exe"
+if not exist "%PY%" (
+    echo [WARN] backend\.venv not found. Please run setup_first_time.bat first!
+    pause
+    exit /b 1
+)
 
 if not exist "%~dp0frontend\node_modules" (
     echo [WARN] frontend\node_modules not found. Please run setup_first_time.bat first!
@@ -24,7 +28,7 @@ popd
 set "NGROK_DOMAIN="
 set "NGROK_AUTHTOKEN="
 set "PUBLIC_BASE_URL="
-set "NGROK_EXE=d:\code\Interview\ngrok.exe"
+set "NGROK_EXE=%~dp0ngrok.exe"
 for /f "usebackq tokens=1,* delims==" %%A in ("%~dp0.env") do (
     if "%%A"=="NGROK_DOMAIN" set "NGROK_DOMAIN=%%B"
     if "%%A"=="NGROK_AUTHTOKEN" set "NGROK_AUTHTOKEN=%%B"

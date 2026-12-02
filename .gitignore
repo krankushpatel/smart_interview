@@ -1,5 +1,6 @@
 .env
 ngrok.yml
+ngrok.exe
 localhost
 frontend/src/assets/env.js
 node_modules/
