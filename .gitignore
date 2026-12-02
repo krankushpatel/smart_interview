@@ -13,3 +13,4 @@ __pycache__/
 *.log
 backend/uploads/
 bot-worker/profiles/
+~$*
