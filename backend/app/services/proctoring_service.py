@@ -16,6 +16,7 @@ CRITICAL_PROCTOR_EVENTS = {
     "escape_key_exit",
     "multiple_faces_detected",
     "multiple_speakers_detected",
+    "voice_mismatch",
     "split_screen_detected",
     "app_switcher_detected",
     "face_mismatch",
@@ -91,6 +92,11 @@ def record_proctor_event(
         live_update["$set"]["identity_status"] = "mismatch"
     elif event_type == "no_face_detected":
         live_update["$set"]["identity_status"] = "pending"
+    elif event_type == "voice_mismatch":
+        live_update["$set"]["voice_status"] = "mismatch"
+        live_update["$set"]["audio_alert"] = detail or "Speaker voice mismatch"
+    elif event_type == "multiple_speakers_detected":
+        live_update["$set"]["audio_alert"] = detail or "Multiple speakers detected"
 
     db.live_exams.update_one({"tenant_id": tenant_id, "username": username}, live_update)
     admin_ws_manager.schedule_broadcast(db, tenant_id)

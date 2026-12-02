@@ -1,10 +1,13 @@
 """Protected student routes (JWT + student role required)."""
+import asyncio
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import List, Optional
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, UploadFile, status
 from pydantic import BaseModel
 
 from app.auth.dependencies import require_student
+from app.config import settings
 from app.db import get_db
 from app.services.email_service import send_report_email_async
 from app.services.evaluation_service import run_session_ai_evaluation_task
@@ -13,6 +16,7 @@ from app.services.face_service import register_student_face, verify_student_face
 from app.services.proctoring_service import record_proctor_event
 from app.services.question_service import select_interview_questions_for_student
 from app.services.settings_resolver import resolve_effective_student_settings, get_org_exam_settings
+from app.services.speaker_monitor_service import enroll_student_voice
 from app.services.timetable_service import resolve_student_timetable
 from app.meetings.routes import prepare_and_dispatch_meeting
 
@@ -86,7 +90,7 @@ async def student_exam_status(student: dict = Depends(require_student)):
     tid = student["tenant_id"]
     fresh = db.users.find_one(
         {"tenant_id": tid, "username": student["username"], "role": "student"},
-        {"_id": 0, "password_hash": 0, "face_descriptor": 0, "face_descriptors": 0},
+        {"_id": 0, "password_hash": 0, "face_descriptor": 0, "face_descriptors": 0, "voice_embedding": 0},
     ) or student
 
     effective = resolve_effective_student_settings(db, tid, group_id=fresh.get("group_id"), student_doc=fresh)
@@ -133,6 +137,30 @@ async def student_register_face(body: RegisterFacePayload, student: dict = Depen
         face_descriptor=body.face_descriptor,
         face_descriptors=body.face_descriptors,
         face_photo_b64=body.face_photo_b64,
+    )
+    return {"success": True, **res}
+
+
+@router.post("/enroll-voice")
+async def student_enroll_voice(
+    audio: UploadFile = File(...),
+    session_id: str = Form(""),
+    student: dict = Depends(require_student),
+):
+    """Enroll or refresh candidate voiceprint from pre-exam Voice Check audio."""
+    raw = await audio.read()
+    if not raw:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Audio sample is empty.")
+    if len(raw) > 10 * 1024 * 1024:
+        raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="Audio sample exceeds 10 MB limit.")
+    db = get_db()
+    res = await asyncio.to_thread(
+        enroll_student_voice,
+        db,
+        student["tenant_id"],
+        student["username"],
+        raw,
+        session_id=session_id.strip() or None,
     )
     return {"success": True, **res}
 
@@ -425,3 +453,119 @@ async def student_send_report(
         raise HTTPException(status_code=500, detail="Report downloaded, but failed to send email.")
 
     return {"success": True, "message": "Report emailed successfully!"}
+
+
+MAX_RECORDING_BYTES = 250 * 1024 * 1024  # 250 MB safety cap
+
+
+async def _save_student_recording(
+    *,
+    db,
+    tenant_id: str,
+    username: str,
+    session_id: str,
+    duration_sec: int,
+    video: UploadFile,
+    kind: str,
+) -> dict:
+    clean_sid = "".join(c for c in (session_id or "") if c.isalnum() or c in ("_", "-"))
+    if not clean_sid:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid session_id.")
+
+    sess = db.exam_sessions.find_one(
+        {"tenant_id": tenant_id, "username": username, "session_id": clean_sid},
+        {"_id": 0, "session_id": 1},
+    )
+    if not sess:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Exam session not found.")
+
+    raw = await video.read()
+    if not raw:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Uploaded recording is empty.")
+    if len(raw) > MAX_RECORDING_BYTES:
+        raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="Recording exceeds 250 MB limit.")
+
+    ext = Path(video.filename or "recording.webm").suffix.lower()
+    if ext not in (".webm", ".mp4", ".mkv", ".ogg"):
+        ext = ".webm"
+
+    safe_user = "".join(c for c in username if c.isalnum() or c in ("_", "-", ".")) or "student"
+    prefix = "screen" if kind == "screen" else "cam"
+    rec_dir = settings.uploads_dir / "recordings" / tenant_id
+    rec_dir.mkdir(parents=True, exist_ok=True)
+    out_name = f"{prefix}_{safe_user}_{clean_sid}{ext}"
+    (rec_dir / out_name).write_bytes(raw)
+
+    rel_path = f"recordings/{tenant_id}/{out_name}"
+    size_mb = round(len(raw) / (1024 * 1024), 2)
+    now = datetime.now(timezone.utc).isoformat()
+    col_name = "screen_recordings" if kind == "screen" else "exam_recordings"
+
+    db[col_name].update_one(
+        {"tenant_id": tenant_id, "username": username, "session_id": clean_sid},
+        {
+            "$set": {
+                "tenant_id": tenant_id,
+                "username": username,
+                "session_id": clean_sid,
+                "video_file": rel_path,
+                "duration_sec": max(0, int(duration_sec or 0)),
+                "size_mb": size_mb,
+                "submitted_at": now,
+            }
+        },
+        upsert=True,
+    )
+
+    sub_patch = (
+        {"has_screen": True, "screen_file": rel_path}
+        if kind == "screen"
+        else {"has_video": True, "video_file": rel_path}
+    )
+    db.submissions.update_many(
+        {"tenant_id": tenant_id, "username": username, "session_id": clean_sid},
+        {"$set": sub_patch},
+    )
+    return {"video_file": rel_path, "size_mb": size_mb, "duration_sec": max(0, int(duration_sec or 0))}
+
+
+@router.post("/upload-recording")
+async def student_upload_camera_recording(
+    session_id: str = Form(...),
+    duration_sec: int = Form(0),
+    video: UploadFile = File(...),
+    student: dict = Depends(require_student),
+):
+    """Save recorded student webcam+audio WebM for this attempt."""
+    db = get_db()
+    res = await _save_student_recording(
+        db=db,
+        tenant_id=student["tenant_id"],
+        username=student["username"],
+        session_id=session_id,
+        duration_sec=duration_sec,
+        video=video,
+        kind="camera",
+    )
+    return {"success": True, **res}
+
+
+@router.post("/upload-screen-recording")
+async def student_upload_screen_recording(
+    session_id: str = Form(...),
+    duration_sec: int = Form(0),
+    video: UploadFile = File(...),
+    student: dict = Depends(require_student),
+):
+    """Save recorded student screen-share WebM for this attempt."""
+    db = get_db()
+    res = await _save_student_recording(
+        db=db,
+        tenant_id=student["tenant_id"],
+        username=student["username"],
+        session_id=session_id,
+        duration_sec=duration_sec,
+        video=video,
+        kind="screen",
+    )
+    return {"success": True, **res}

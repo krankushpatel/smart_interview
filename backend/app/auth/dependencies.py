@@ -78,7 +78,7 @@ def get_current_user(
 
     user = db.users.find_one(
         {"tenant_id": tenant_id, "username": username},
-        {"_id": 0, "password_hash": 0},
+        {"_id": 0, "password_hash": 0, "face_descriptor": 0, "face_descriptors": 0, "voice_embedding": 0},
     )
     if not user or user.get("is_active") is False:
         raise HTTPException(

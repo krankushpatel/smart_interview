@@ -4,6 +4,7 @@ import { FormsModule } from '@angular/forms';
 import { Subscription } from 'rxjs';
 import { AdminService } from '../../../services/admin.service';
 import { AuthService } from '../../../services/auth.service';
+import { formatProctorEventLabel } from '../../../services/proctor-engine.service';
 import { WebRtcService } from '../../../services/webrtc.service';
 import { environment } from '../../../../environments/environment';
 
@@ -89,7 +90,7 @@ import { environment } from '../../../../environments/environment';
           <h5>Recent Proctoring Logs ({{ logs.length }})</h5>
           <div *ngIf="logs.length === 0" class="muted">No proctoring warnings recorded.</div>
           <div class="log-row" *ngFor="let l of logs">
-            <strong>{{ l.event || 'Alert' }}</strong>
+            <strong>{{ formatEventLabel(l.event) }}</strong>
             <span>{{ l.detail }}</span>
             <small class="muted">{{ l.timestamp | date:'shortTime' }}</small>
           </div>
@@ -172,6 +173,8 @@ export class LiveViewModalComponent implements OnChanges, OnDestroy {
     this.closed.emit();
   }
 
+  readonly formatEventLabel = formatProctorEventLabel;
+
   formatMode(mode?: string): string {
     const map: Record<string, string> = {
       web_portal: 'Web Portal',
@@ -198,11 +201,16 @@ export class LiveViewModalComponent implements OnChanges, OnDestroy {
   async toggleAdminTalk(): Promise<void> {
     this.talkFeedback = '';
     const next = !this.isTalking;
+    if (next && this.listenAudio) {
+      this.listenAudio = false;
+      const el = this.remoteAudioRef?.nativeElement;
+      if (el) el.muted = true;
+    }
     const ok = await this.webrtc.setAdminMicEnabled(next);
     if (next && !ok) {
       this.talkFeedback = 'Microphone access denied by browser.';
     } else if (next) {
-      this.talkFeedback = 'Microphone live — speaking to candidate.';
+      this.talkFeedback = 'Microphone live — speaking to candidate (student audio muted to prevent echo).';
     } else {
       this.talkFeedback = 'Microphone muted.';
     }

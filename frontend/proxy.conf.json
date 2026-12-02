@@ -1,7 +1,7 @@
 {
   "/auth": { "target": "http://localhost:7500", "secure": false, "changeOrigin": true },
   "/demo": { "target": "http://localhost:7500", "secure": false, "changeOrigin": true },
-  "/student": { "target": "http://localhost:7500", "secure": false, "changeOrigin": true },
+  "/student/": { "target": "http://localhost:7500", "secure": false, "changeOrigin": true },
   "/meetings": { "target": "http://localhost:7500", "secure": false, "changeOrigin": true },
   "/face-lib": { "target": "http://localhost:7500", "secure": false, "changeOrigin": true },
   "/face-models": { "target": "http://localhost:7500", "secure": false, "changeOrigin": true },

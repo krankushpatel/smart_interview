@@ -323,18 +323,11 @@
         </div>
         <div class="field">
           <label>Primary Gemini Model</label>
-          <select [(ngModel)]="platformSettings.gemini_model">
-            <option value="gemini-2.5-flash">gemini-2.5-flash</option>
-            <option value="gemini-2.0-flash">gemini-2.0-flash</option>
-            <option value="gemini-2.5-pro">gemini-2.5-pro</option>
-          </select>
+          <input type="text" [(ngModel)]="platformSettings.gemini_model" placeholder="e.g. gemini-2.5-flash (clear to remove)" />
         </div>
         <div class="field">
           <label>Fallback Gemini Model</label>
-          <select [(ngModel)]="platformSettings.gemini_model_fallback">
-            <option value="gemini-2.0-flash">gemini-2.0-flash</option>
-            <option value="gemini-2.5-flash">gemini-2.5-flash</option>
-          </select>
+          <input type="text" [(ngModel)]="platformSettings.gemini_model_fallback" placeholder="Optional fallback (e.g. gemini-2.0-flash)" />
         </div>
 
         <!-- Row 2: Deepgram / STT -->

@@ -1,6 +1,7 @@
 import { Component, EventEmitter, Input, OnChanges, Output, inject } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { AdminService } from '../../../services/admin.service';
+import { formatProctorEventLabel } from '../../../services/proctor-engine.service';
 import { VideoModalComponent } from './video-modal.component';
 import { environment } from '../../../../environments/environment';
 
@@ -110,7 +111,7 @@ import { environment } from '../../../../environments/environment';
             <div class="acc-body" *ngIf="sections.proctor">
               <div *ngIf="!details.proctoring?.length" class="muted">No suspicious activity detected.</div>
               <div class="log-row" *ngFor="let p of details.proctoring">
-                <strong>{{ p.event || 'Alert' }}</strong>
+                <strong>{{ formatEventLabel(p.event) }}</strong>
                 <span>{{ p.detail }}</span>
                 <small class="muted">{{ p.timestamp | date:'shortTime' }}</small>
               </div>
@@ -186,6 +187,8 @@ export class AttemptPreviewModalComponent implements OnChanges {
     if (this.details?.submissions?.length) return this.details.submissions;
     return this.details?.result?.questions || [];
   }
+
+  readonly formatEventLabel = formatProctorEventLabel;
 
   playVideo(filePath: string, title: string): void {
     this.videoTitle = title;

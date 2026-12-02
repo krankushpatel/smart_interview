@@ -86,7 +86,7 @@ export class FaceIdService {
     if (!video || !video.videoWidth) {
       return { faceCount: 0, descriptor: null, landmarks: null };
     }
-    const opts = new fa.TinyFaceDetectorOptions({ inputSize: 224, scoreThreshold: 0.38 });
+    const opts = new fa.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.38 });
     if (withDescriptor) {
       const dets = await fa.detectAllFaces(video, opts).withFaceLandmarks().withFaceDescriptors();
       if (!dets || dets.length === 0) return { faceCount: 0, descriptor: null, landmarks: null };

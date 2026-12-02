@@ -72,6 +72,8 @@ export class AdminPage implements OnInit, OnDestroy {
     max_warnings: 5,
     pass_score_threshold: 55,
     excellent_score_threshold: 70,
+    record_camera: false,
+    record_screen: false,
   };
 
   setView(view: string): void {

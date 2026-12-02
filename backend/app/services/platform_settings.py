@@ -26,8 +26,8 @@ class PlatformSettingsPayload(BaseModel):
     app_logo_path: str = Field(default=settings.app_logo_path, min_length=3, max_length=200)
 
     # AI & STT
-    gemini_model: str = Field(default=settings.gemini_model, min_length=2, max_length=80)
-    gemini_model_fallback: str = Field(default=settings.gemini_model_fallback, min_length=2, max_length=80)
+    gemini_model: str = Field(default=settings.gemini_model, max_length=80)
+    gemini_model_fallback: str = Field(default=settings.gemini_model_fallback, max_length=80)
     openrouter_model: str = Field(default="meta-llama/llama-3.3-70b-instruct:free", max_length=120)
     openrouter_model_fallback: str = Field(default="google/gemma-3-27b-it:free", max_length=120)
     stt_provider: Literal["deepgram", "whisper"] = "deepgram"

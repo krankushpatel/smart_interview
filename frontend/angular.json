@@ -32,7 +32,7 @@
         },
         "serve": {
           "builder": "@angular-devkit/build-angular:dev-server",
-          "options": { "port": 1903, "host": "0.0.0.0", "disableHostCheck": true, "proxyConfig": "proxy.conf.json" },
+          "options": { "port": 1903, "host": "0.0.0.0", "disableHostCheck": true, "proxyConfig": "proxy.conf.js" },
           "configurations": {
             "production": { "buildTarget": "app:build:production" },
             "development": { "buildTarget": "app:build:development" }

@@ -1,0 +1,358 @@
+<!-- FULL-SCREEN ACTIVE EXAM DASHBOARD -->
+<div class="dashboard" *ngIf="!finished && !terminatedReason">
+  <!-- Sticky Exam Topbar -->
+  <header class="exam-topbar">
+    <div class="topbar-left">
+      <div class="brand-badge">🎯</div>
+      <div>
+        <div class="topbar-title">Live Exam Workspace</div>
+        <div class="topbar-sub">Proctored Technical Assessment</div>
+      </div>
+    </div>
+
+    <div class="topbar-right">
+      <div class="rec-pill" *ngIf="isAnyRecordingActive">
+        <span class="rec-dot"></span>
+        <span>REC {{ recordingStatusLabel.toUpperCase() }}</span>
+        <span class="mono">{{ formattedElapsed }}</span>
+      </div>
+
+      <div class="warn-pill" [class.hot]="warningCount > 0" [class.crit]="warningCount >= maxWarnings - 1">
+        ⚠️ Warnings: {{ warningCount }} / {{ maxWarnings }}
+      </div>
+
+      <div class="session-pill">
+        <span class="live-dot"></span>
+        <span class="mono">{{ formattedElapsed }}</span>
+      </div>
+
+      <div class="user-chip">
+        <span class="avatar">{{ candidateInitials }}</span>
+        <span class="uname">{{ candidateDisplayName }}</span>
+      </div>
+    </div>
+  </header>
+
+  <!-- Animated Progress Strip + Question Dots -->
+  <div class="progress-strip">
+    <div class="progress-fill" [style.width.%]="progressPct"></div>
+  </div>
+
+  <div class="q-counter-row">
+    <span class="q-counter-label">
+      Question {{ currentIndex + 1 }} of {{ questions.length }} &middot; {{ progressPct }}%
+    </span>
+    <div class="q-counter-dots">
+      <div
+        *ngFor="let q of questions; let i = index"
+        class="q-dot"
+        [class.done]="i < currentIndex"
+        [class.current]="i === currentIndex"
+        [title]="'Question ' + (i + 1)"
+      ></div>
+    </div>
+  </div>
+
+  <!-- Full-Width Proctor & Error Alerts -->
+  <div class="alerts-stack" *ngIf="lastWarningMsg || proctorNotice || submitError">
+    <div class="alert-bar danger" *ngIf="lastWarningMsg">
+      <span>⚠️ <strong>Proctoring Alert:</strong> {{ lastWarningMsg }}</span>
+    </div>
+    <div class="alert-bar info" *ngIf="proctorNotice">
+      <span>💬 <strong>Proctor Notice:</strong> {{ proctorNotice }}</span>
+      <button type="button" class="notice-close" (click)="proctorNotice = ''">✕</button>
+    </div>
+    <div class="alert-bar danger" *ngIf="submitError">
+      <span>{{ submitError }}</span>
+    </div>
+  </div>
+
+  <!-- Two-Column Full-Screen Workspace -->
+  <div class="main-content">
+    <!-- LEFT PANEL: Question + Answer + Mic Bar + Actions -->
+    <section class="left-panel">
+      <div>
+        <div class="section-label">Interview Question</div>
+        <div class="question-card">
+          <div class="q-meta">
+            <span class="q-badge">💡 {{ currentQ.category || 'General' }}</span>
+            <span class="chip">{{ currentQ.difficulty || 'Medium' }}</span>
+            <span class="chip" [class.ok]="allowTyping">
+              {{ allowTyping ? 'Voice + Keyboard Allowed' : 'Voice Only (Typing Locked)' }}
+            </span>
+          </div>
+
+          <div class="q-img-wrap" *ngIf="currentQ.image_url">
+            <img
+              [src]="apiUrl + currentQ.image_url"
+              class="q-img"
+              alt="Question illustration"
+              title="Tap to view larger"
+              (click)="openImageLightbox()"
+            />
+            <span class="img-hint">🔍 Click image to view full size</span>
+          </div>
+
+          <h2 class="q-text" *ngIf="!currentQ.hide_from_student">{{ currentQ.question }}</h2>
+          <p class="muted" *ngIf="currentQ.hide_from_student">
+            Look carefully at the diagram above and explain your answer.
+          </p>
+        </div>
+      </div>
+
+      <!-- Answer Editor -->
+      <div class="answer-area">
+        <div class="section-label">Your Answer</div>
+        <div class="textarea-wrapper">
+          <textarea
+            class="answer-textarea"
+            rows="7"
+            [(ngModel)]="answerText"
+            (input)="onAnswerInput()"
+            [readonly]="!allowTyping"
+            [class.locked]="!allowTyping"
+            [placeholder]="allowTyping ? 'Speak using the microphone button below, or type your answer here...' : 'Typing is locked by exam settings. Click the 🎤 microphone button below to speak your answer...'"
+          ></textarea>
+          <span class="char-count" [class.limit-reached]="wordCount >= MAX_WORDS">
+            {{ wordCount }}/{{ MAX_WORDS }} words
+          </span>
+        </div>
+
+        <!-- Animated Mic Bar + Waveform -->
+        <div class="mic-bar" [class.listening]="listening">
+          <div class="mic-btn-wrap">
+            <button
+              type="button"
+              class="mic-btn"
+              [class.listening]="listening"
+              (click)="toggleDictation()"
+              aria-label="Toggle voice input"
+            >
+              {{ listening ? '⏹' : '🎤' }}
+            </button>
+            <span class="mic-btn-lbl">{{ listening ? 'Stop' : 'Speak Answer' }}</span>
+          </div>
+
+          <div class="mic-status-box">
+            <span class="mic-status-text" [class.live]="listening">
+              {{ listening ? '🔴 Listening… speak your answer clearly' : 'Tap the microphone button to dictate your answer' }}
+            </span>
+          </div>
+
+          <div class="waveform" [class.active]="listening">
+            <div class="wave-bar"></div>
+            <div class="wave-bar"></div>
+            <div class="wave-bar"></div>
+            <div class="wave-bar"></div>
+            <div class="wave-bar"></div>
+          </div>
+        </div>
+
+        <div class="alert-bar danger" *ngIf="speechError" style="margin-top: 4px;">
+          {{ speechError }}
+        </div>
+
+        <p class="transcript-note">
+          Note: Technical terms may be corrected in your transcript to improve accuracy. Your intended meaning will be preserved.
+        </p>
+      </div>
+
+      <!-- Action Buttons -->
+      <div class="action-row">
+        <div class="action-left">
+          <button
+            type="button"
+            class="btn-ghost"
+            [disabled]="submitting || !answerText"
+            (click)="clearAnswer()"
+          >
+            🗑 Clear
+          </button>
+          <button
+            type="button"
+            class="btn-ghost"
+            [disabled]="submitting"
+            (click)="skipQuestion()"
+          >
+            ⏩ Skip Question
+          </button>
+        </div>
+
+        <button
+          type="button"
+          class="btn-primary submit-cta"
+          [disabled]="submitting || !answerText.trim()"
+          (click)="submitCurrent(false)"
+        >
+          {{ submitting ? 'Submitting...' : (isLastQuestion ? 'Submit & Finish Exam →' : 'Submit & Next Question →') }}
+        </button>
+      </div>
+    </section>
+
+    <!-- RIGHT PANEL: Live Camera + Recording + Status + Timer + Proctor Log -->
+    <aside class="right-panel">
+      <!-- Live Camera Preview -->
+      <div class="panel-section cam-card">
+        <div class="panel-title">
+          📹 <span>Live <span class="accent">Camera</span></span>
+          <span class="cam-live-badge" [class.ready]="camReady">{{ camReady ? 'ACTIVE' : 'INIT' }}</span>
+        </div>
+
+        <div class="proctor-pip">
+          <video #examVideo autoplay muted [muted]="true" [volume]="0" playsinline disablePictureInPicture></video>
+          <div class="rec-tag" *ngIf="isAnyRecordingActive">
+            <span class="rec-dot"></span> REC
+          </div>
+        </div>
+
+        <div class="rec-bar" *ngIf="isAnyRecordingActive">
+          <span class="rec-dot"></span>
+          <span class="rec-text">{{ recordingStatusLabel }} recording active</span>
+          <span class="mono rec-time">{{ formattedElapsed }}</span>
+        </div>
+      </div>
+
+      <!-- Question Countdown Timer -->
+      <div class="panel-section timer-card">
+        <div class="panel-title">
+          ⏱ <span>Question <span class="accent">Timer</span></span>
+        </div>
+        <div class="timer-display" [class.warn]="timeLeft <= 60 && timeLeft > 30" [class.urgent]="timeLeft <= 30">
+          {{ formattedTime }}
+        </div>
+        <span class="timer-sub">Auto-submits when countdown reaches 00:00</span>
+      </div>
+
+      <!-- Session Status Overview -->
+      <div class="panel-section">
+        <div class="panel-title">📊 <span>Session <span class="accent">Status</span></span></div>
+        <div class="status-list">
+          <div class="status-item">
+            <span class="st-lbl">Camera Feed</span>
+            <span class="st-badge" [class.ok]="camReady">{{ camReady ? 'Live' : 'Pending' }}</span>
+          </div>
+          <div class="status-item">
+            <span class="st-lbl">Voice &amp; Audio Monitor</span>
+            <span class="st-badge" [class.ok]="camReady">{{ listening ? 'Dictating' : (camReady ? 'Monitoring' : 'Off') }}</span>
+          </div>
+          <div class="status-item">
+            <span class="st-lbl">Session Recording</span>
+            <span class="st-badge" [class.ok]="isAnyRecordingActive">{{ recordingStatusLabel }}</span>
+          </div>
+          <div class="status-item">
+            <span class="st-lbl">Answer Draft</span>
+            <span class="st-badge" [class.ok]="wordCount > 0">
+              {{ wordCount > 0 ? wordCount + ' words' : 'Empty' }}
+            </span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Proctor Log Feed -->
+      <div class="panel-section">
+        <div class="panel-title">🚨 <span>Proctor <span class="accent">Activity</span></span></div>
+        <div class="proctor-log">
+          <div class="no-events" *ngIf="recentAlerts.length === 0">No violations detected</div>
+          <div class="proctor-chip" *ngFor="let item of recentAlerts">{{ item }}</div>
+        </div>
+        <div class="proctor-footer">
+          <span>Strikes: <strong>{{ warningCount }} / {{ maxWarnings }}</strong></span>
+          <span>Q: <strong>{{ currentIndex + 1 }} / {{ questions.length }}</strong></span>
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <!-- Question Image Lightbox -->
+  <div class="lightbox-backdrop" *ngIf="imageLightboxOpen && currentQ.image_url" (click)="closeImageLightbox()">
+    <div class="lightbox-content" (click)="$event.stopPropagation()">
+      <button type="button" class="lightbox-close" aria-label="Close image preview" (click)="closeImageLightbox()">✕</button>
+      <img [src]="apiUrl + currentQ.image_url" alt="Question illustration enlarged" />
+    </div>
+  </div>
+</div>
+
+<!-- TERMINATION SCREEN -->
+<div class="result-stage" *ngIf="terminatedReason">
+  <div class="result-card">
+    <div class="status-pill danger">Exam Terminated</div>
+    <h2>Session Stopped by Proctoring</h2>
+    <p class="sub">{{ terminatedReason }}</p>
+    <button type="button" class="btn-secondary" (click)="exited.emit()">Return to Portal</button>
+  </div>
+</div>
+
+<!-- EVALUATION & RESULTS SCREEN -->
+<div class="result-stage" *ngIf="finished && !terminatedReason">
+  <div class="result-card wide">
+    <div class="status-pill ok">Exam Submitted</div>
+    <h2>{{ evalData?.done ? 'Evaluation Complete' : 'Exam Submitted Successfully' }}</h2>
+
+    <div class="eval-pending" *ngIf="!evalData?.done && evalData?.status !== 'failed' && !evalPollStopped">
+      <div class="spinner"></div>
+      <p class="sub">AI Evaluation is scoring your {{ questions.length }} answer(s)... This usually takes a few seconds.</p>
+    </div>
+
+    <div class="eval-failed" *ngIf="evalData?.status === 'failed' || (evalPollStopped && !evalData?.done)">
+      <p class="sub">
+        Your {{ questions.length }} answer(s) were saved cleanly.
+        {{ evalData?.error ? ('Note: ' + evalData.error) : 'Your administrator will finalize your evaluation report.' }}
+      </p>
+    </div>
+
+    <ng-container *ngIf="evalData?.done && evalData?.final_result as fr">
+      <div class="score-hero">
+        <div class="score-num">{{ fr.adjusted_score }}<span>/100</span></div>
+        <span
+          class="status-pill"
+          [class.ok]="fr.decision === 'Selected'"
+          [class.danger]="fr.decision === 'Rejected'"
+          [class.warn]="fr.decision !== 'Selected' && fr.decision !== 'Rejected'"
+        >
+          {{ fr.decision }} &middot; {{ fr.grade }}
+        </span>
+      </div>
+
+      <div class="score-meta" *ngIf="evalData.behavior_analysis?.penalty_percentage > 0">
+        Raw Technical Score: {{ fr.raw_score }}/100 &middot; Proctoring Deduction: -{{ evalData.behavior_analysis.penalty_percentage }}
+      </div>
+
+      <div class="summary-box" *ngIf="summaryLines.length">
+        <p *ngFor="let line of summaryLines">{{ line }}</p>
+      </div>
+
+      <div class="qa-breakdown" *ngIf="evalData.questions?.length">
+        <h4>Question Breakdown ({{ evalData.questions.length }})</h4>
+        <p class="transcript-note" style="margin: 0 0 12px;">
+          Note: Technical terms may be corrected in your transcript to improve accuracy. Your intended meaning will be preserved.
+        </p>
+        <div class="qa-item" *ngFor="let q of evalData.questions; let i = index">
+          <div class="qa-head">
+            <strong>Q{{ i + 1 }}. {{ q.question_text || q.question }}</strong>
+            <span class="q-score">{{ q.score ?? 0 }}/100</span>
+          </div>
+          <div class="q-subscores" *ngIf="q.scores">
+            <span>Correctness: {{ q.scores.correctness }}/10</span>
+            <span>Completeness: {{ q.scores.completeness }}/10</span>
+            <span>Clarity: {{ q.scores.clarity }}/10</span>
+          </div>
+          <p class="qa-ans"><strong>Your Answer:</strong> {{ q.answer || '—' }}</p>
+          <p class="qa-fb" *ngIf="q.feedback"><strong>AI Feedback:</strong> {{ q.feedback }}</p>
+        </div>
+      </div>
+    </ng-container>
+
+    <div class="done-actions">
+      <button
+        *ngIf="evalData?.done && evalData?.final_result"
+        type="button"
+        class="btn-primary"
+        [disabled]="downloadingPdf"
+        (click)="downloadPdfReport()"
+      >
+        {{ downloadingPdf ? 'Generating PDF...' : '📄 Download PDF Report' }}
+      </button>
+      <button type="button" class="btn-secondary" (click)="exited.emit()">Return to Portal</button>
+    </div>
+  </div>
+</div>

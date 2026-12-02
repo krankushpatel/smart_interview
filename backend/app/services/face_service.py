@@ -29,6 +29,21 @@ def _save_face_photo(tenant_id: str, username: str, photo_b64: str) -> str:
     return f"/uploads/faces/{tenant_id}/{out_name}"
 
 
+def _normalize_descriptor(vec: List[float]) -> List[float]:
+    norm = math.sqrt(sum(v * v for v in vec))
+    if norm <= 0:
+        return list(vec)
+    return [v / norm for v in vec]
+
+
+def _is_collapsed_descriptor(vec: List[float]) -> bool:
+    if len(vec) != 128:
+        return True
+    normed = _normalize_descriptor(vec)
+    spread = max(normed) - min(normed)
+    return spread < 0.05
+
+
 def _validate_descriptor(descriptor: Optional[List[float]]) -> List[float]:
     if not descriptor or len(descriptor) != 128:
         raise HTTPException(
@@ -41,7 +56,13 @@ def _validate_descriptor(descriptor: Optional[List[float]]) -> List[float]:
         if not math.isfinite(fv):
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Non-finite float in face_descriptor.")
         cleaned.append(fv)
-    return cleaned
+    normed = _normalize_descriptor(cleaned)
+    if _is_collapsed_descriptor(normed):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid collapsed face descriptor — face recognition model may not have loaded cleanly.",
+        )
+    return normed
 
 
 def register_student_face(
@@ -114,22 +135,44 @@ def verify_student_face(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Face ID is not registered yet.")
 
     templates: List[List[float]] = []
+    saw_invalid_template = False
+
+    def _collect_template(raw_vec: Any) -> None:
+        nonlocal saw_invalid_template
+        if not isinstance(raw_vec, list) or len(raw_vec) != 128:
+            return
+        try:
+            vec = [float(v) for v in raw_vec]
+        except (TypeError, ValueError):
+            saw_invalid_template = True
+            return
+        if not all(math.isfinite(v) for v in vec) or _is_collapsed_descriptor(vec):
+            saw_invalid_template = True
+            return
+        templates.append(_normalize_descriptor(vec))
+
+    _collect_template(student.get("face_descriptor"))
     for t in (student.get("face_descriptors") or []):
-        if isinstance(t, list) and len(t) == 128:
-            templates.append([float(v) for v in t])
-    stored_single = student.get("face_descriptor") or []
-    if not templates and isinstance(stored_single, list) and len(stored_single) == 128:
-        templates.append([float(v) for v in stored_single])
+        _collect_template(t)
 
     if not templates:
+        if saw_invalid_template:
+            return {
+                "matched": False,
+                "distance": None,
+                "threshold": 0.35,
+                "identity_status": "mismatch",
+                "reason": "Registered Face ID is corrupted. Please ask your administrator to reset and re-register Face ID.",
+            }
         # Legacy enrollment without 128-D descriptor
         return {"matched": bool(face_descriptor), "distance": None, "threshold": None, "identity_status": "verified"}
 
+    threshold = 0.36 if context == "continuous" else 0.35
     if not face_descriptor or len(face_descriptor) != 128:
         return {
             "matched": False,
             "distance": None,
-            "threshold": 0.52,
+            "threshold": threshold,
             "identity_status": "mismatch",
             "reason": "No face detected in camera frame.",
         }
@@ -139,7 +182,6 @@ def verify_student_face(
         math.sqrt(sum((a - b) ** 2 for a, b in zip(tmpl, live)))
         for tmpl in templates
     )
-    threshold = 0.55 if context == "continuous" else 0.52
     matched = min_dist < threshold
     identity_status = "verified" if matched else "mismatch"
 
@@ -149,16 +191,6 @@ def verify_student_face(
             db.live_exams.update_one(
                 {"tenant_id": tenant_id, "username": username, "session_id": session_id},
                 {"$set": {"identity_status": "verified", "updated_at": datetime.now(timezone.utc).isoformat()}},
-            )
-            db.proctoring_logs.insert_one(
-                {
-                    "tenant_id": tenant_id,
-                    "username": username,
-                    "session_id": session_id,
-                    "event": "face_verified",
-                    "detail": detail,
-                    "timestamp": datetime.now(timezone.utc).isoformat(),
-                }
             )
         else:
             proctor_res = record_proctor_event(

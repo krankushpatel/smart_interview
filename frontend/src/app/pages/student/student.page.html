@@ -1,0 +1,370 @@
+<div class="portal-wrap" [class.exam-active]="step === 'exam'">
+  <!-- Pre-exam progress stepper (shown for active portal setup steps) -->
+  <div
+    class="wizard-steps"
+    *ngIf="step === 'instructions' || step === 'face-register' || step === 'mic-check' || step === 'camera-check' || step === 'ready'"
+  >
+    <div class="wiz-step" [class.active]="step === 'instructions' || step === 'face-register'" [class.done]="step === 'mic-check' || step === 'camera-check' || step === 'ready'">
+      <span class="wiz-num">1</span>
+      <span class="wiz-lbl">Instructions &amp; Face ID</span>
+    </div>
+    <div class="wiz-line" [class.done]="step === 'mic-check' || step === 'camera-check' || step === 'ready'"></div>
+    <div class="wiz-step" [class.active]="step === 'mic-check'" [class.done]="step === 'camera-check' || step === 'ready'">
+      <span class="wiz-num">2</span>
+      <span class="wiz-lbl">Voice Check</span>
+    </div>
+    <div class="wiz-line" [class.done]="step === 'camera-check' || step === 'ready'"></div>
+    <div class="wiz-step" [class.active]="step === 'camera-check'" [class.done]="step === 'ready'">
+      <span class="wiz-num">3</span>
+      <span class="wiz-lbl">Camera Unlock</span>
+    </div>
+    <div class="wiz-line" [class.done]="step === 'ready'"></div>
+    <div class="wiz-step" [class.active]="step === 'ready'">
+      <span class="wiz-num">4</span>
+      <span class="wiz-lbl">Ready</span>
+    </div>
+  </div>
+
+  <!-- LOADING -->
+  <div class="portal-card centered-state" *ngIf="step === 'loading'">
+    <div class="pulse-ring"></div>
+    <h2>Checking Exam Eligibility...</h2>
+    <p class="sub">Verifying your attempts, schedule window, and Face ID status.</p>
+  </div>
+
+  <!-- BLOCKED SCREEN -->
+  <div class="portal-card blocked-card" *ngIf="step === 'blocked'">
+    <div class="block-hero">
+      <div class="block-icon">🚫</div>
+      <span class="status-badge danger">Access Restricted</span>
+      <h2>Cannot Start Exam Right Now</h2>
+      <p class="reason">{{ statusData?.block_reason }}</p>
+    </div>
+
+    <div class="schedule-card">
+      <div class="schedule-title">📅 Exam Details &amp; Schedule</div>
+      <div class="sched-row">
+        <span class="row-label">Attempts Used</span>
+        <span class="row-value">{{ statusData?.attempts_taken }} / {{ statusData?.max_attempts }}</span>
+      </div>
+      <ng-container *ngIf="statusData?.effective_schedule?.schedule as sc">
+        <div class="sched-row">
+          <span class="row-label">Start Time</span>
+          <span class="row-value">{{ sc.start_time | date:'medium' }}</span>
+        </div>
+        <div class="sched-row">
+          <span class="row-label">End Time</span>
+          <span class="row-value">{{ sc.end_time | date:'medium' }}</span>
+        </div>
+        <div class="sched-row" *ngIf="sc.topics?.length">
+          <span class="row-label">Topics</span>
+          <span class="row-value">{{ sc.topics.join(', ') }}</span>
+        </div>
+      </ng-container>
+    </div>
+
+    <div class="actions spread">
+      <button type="button" class="btn-secondary" (click)="loadStatus()">↻ Refresh Status</button>
+      <button type="button" class="btn-danger" (click)="auth.logout()">Logout</button>
+    </div>
+  </div>
+
+  <!-- STEP 1: INSTRUCTIONS + FACE REGISTRATION GATE -->
+  <div class="portal-card wide-card" *ngIf="step === 'instructions'">
+    <div class="head-row">
+      <div>
+        <h2>📋 Exam Instructions</h2>
+        <p class="sub">
+          Welcome, <strong>{{ studentName }}</strong> &middot;
+          Attempts: <strong>{{ statusData?.attempts_taken }}/{{ statusData?.max_attempts }}</strong> &middot;
+          Mode: <strong>{{ providerLabel }}</strong>
+        </p>
+      </div>
+      <span class="status-badge" [class.ok]="faceRegistered" [class.warn]="!faceRegistered">
+        {{ faceRegistered ? '✅ Face ID Registered' : '🔒 Face ID Required' }}
+      </span>
+    </div>
+
+    <div class="alert-banner" *ngIf="!faceRegistered">
+      <div>
+        <strong>One-Time Face Registration Required</strong>
+        <p>Register your face once before proceeding to Voice &amp; Camera verification.</p>
+      </div>
+      <button type="button" class="btn-primary" (click)="openFaceRegister()">📸 Register My Face</button>
+    </div>
+
+    <div class="unified-instructions-box">
+      <div class="instruction-row-item">
+        <span class="inst-num">1</span>
+        <p>Ensure you are alone in a quiet, well-lit room throughout the entire exam.</p>
+      </div>
+      <div class="instruction-row-item">
+        <span class="inst-num">2</span>
+        <p>Do not switch tabs, exit fullscreen, or open external applications or devices.</p>
+      </div>
+      <div class="instruction-row-item">
+        <span class="inst-num">3</span>
+        <p>Your camera, microphone, and screen may be monitored &amp; recorded for proctoring.</p>
+      </div>
+      <div class="instruction-row-item">
+        <span class="inst-num">4</span>
+        <p>Violations (face mismatch, multiple faces, multiple/other speakers) are logged and may auto-terminate your exam.</p>
+      </div>
+    </div>
+
+    <div class="permission-notice">
+      <div class="perm-icon">🎤📷</div>
+      <div>
+        <strong>Camera &amp; Microphone Required</strong>
+        <p>Allow browser camera and microphone permissions when prompted so verification and voice capture succeed.</p>
+      </div>
+    </div>
+
+    <label class="accept-box">
+      <input type="checkbox" [(ngModel)]="instructionsAccepted" />
+      <span>I have read and understood all exam rules and permit camera, microphone &amp; proctoring checks.</span>
+    </label>
+
+    <div class="actions">
+      <button
+        type="button"
+        class="btn-primary"
+        [disabled]="!instructionsAccepted || !faceRegistered"
+        (click)="goToMicCheck()"
+      >
+        {{ faceRegistered ? 'Proceed to Voice Check →' : 'Register Face First to Proceed' }}
+      </button>
+    </div>
+  </div>
+
+  <!-- STEP 1.5: ONE-TIME FACE REGISTRATION -->
+  <div class="portal-card" *ngIf="step === 'face-register'">
+    <div class="head-row">
+      <div>
+        <h2>📸 One-Time Face Registration</h2>
+        <p class="sub">Look straight into the camera in bright front lighting and capture your Face ID.</p>
+      </div>
+    </div>
+
+    <div class="video-box">
+      <video #faceVideo autoplay muted playsinline></video>
+      <div class="face-overlay-pill">Only the registered candidate may appear in frame</div>
+    </div>
+    <div class="msg-err" *ngIf="mediaErr">{{ mediaErr }}</div>
+
+    <div class="actions spread">
+      <button type="button" class="btn-secondary" (click)="stopMedia(); step = 'instructions'">← Back</button>
+      <button type="button" class="btn-primary" [disabled]="busy" (click)="captureAndRegisterFace()">
+        {{ busy ? 'Saving Face ID...' : '📸 Capture & Register Face' }}
+      </button>
+    </div>
+  </div>
+
+  <!-- STEP 2: VOICE / MICROPHONE CHECK -->
+  <div class="portal-card" *ngIf="step === 'mic-check'">
+    <div class="head-row">
+      <div>
+        <h2>🎤 Voice &amp; Microphone Check</h2>
+        <p class="sub">Read the sentence below clearly to test your mic and enroll your live voiceprint:</p>
+      </div>
+    </div>
+
+    <div class="quote-box">
+      "My name is <strong>{{ studentName }}</strong> and I am ready for the test"
+    </div>
+
+    <div class="mic-bar-wrap">
+      <div class="mic-bar-fill" [style.width.%]="micLevel"></div>
+    </div>
+
+    <div class="mic-tips" *ngIf="!micPassed">
+      <ul>
+        <li>Speak at a normal steady pace — say your name clearly</li>
+        <li>Avoid background chatter or TV audio while verifying</li>
+      </ul>
+    </div>
+
+    <div class="heard-box" *ngIf="micTranscript">Heard: <em>"{{ micTranscript }}"</em></div>
+    <div class="status-note pending" *ngIf="micTesting && !micPassed && !micTranscript">
+      🔴 Listening… please speak the full sentence clearly.
+    </div>
+    <div class="msg-err" *ngIf="mediaErr">{{ mediaErr }}</div>
+    <div class="msg-ok" *ngIf="micPassed">
+      ✅ Microphone &amp; voice verified! {{ voiceEnrollNote }}
+    </div>
+
+    <div class="actions spread">
+      <button type="button" class="btn-secondary" (click)="stopMedia(); step = 'instructions'">← Back</button>
+      <div class="actions-right">
+        <button type="button" class="btn-secondary" *ngIf="!micTesting && !micPassed" (click)="startMicCheck()">
+          🎙️ Start Voice Check
+        </button>
+        <button type="button" class="btn-secondary" *ngIf="micTesting && micFallbackReady" (click)="completeMicManually()">
+          Confirm Voice Works
+        </button>
+        <button type="button" class="btn-primary" [disabled]="!micPassed" (click)="goToCameraCheck()">
+          Proceed to Camera Check →
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- STEP 3: CAMERA & FACE UNLOCK CHECK -->
+  <div class="portal-card" *ngIf="step === 'camera-check'">
+    <div class="head-row">
+      <div>
+        <h2>📷 Camera &amp; Face Verification</h2>
+        <p class="sub">Verify your live identity matches your registered Face ID before launching the exam.</p>
+      </div>
+    </div>
+
+    <div class="video-box">
+      <video #camCheckVideo autoplay muted playsinline></video>
+      <div class="face-overlay-pill" [class.ok]="cameraVerified">
+        {{ cameraVerified ? '✅ Face Identity Verified' : '🔍 Center your face and click Verify Camera & Face' }}
+      </div>
+    </div>
+
+    <div class="msg-err" *ngIf="mediaErr">{{ mediaErr }}</div>
+    <div class="msg-ok" *ngIf="cameraVerified">✅ Face &amp; Camera verified!</div>
+
+    <div class="actions spread">
+      <button type="button" class="btn-secondary" (click)="stopMedia(); step = 'mic-check'">← Back</button>
+      <div class="actions-right">
+        <button type="button" class="btn-secondary" *ngIf="!cameraVerified" [disabled]="busy" (click)="verifyCameraFace()">
+          {{ busy ? 'Verifying...' : 'Verify Camera & Face' }}
+        </button>
+        <button type="button" class="btn-primary" [disabled]="!cameraVerified" (click)="enterReadyGate()">
+          Continue →
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- STEP 4: READY GATE -->
+  <div class="portal-card" *ngIf="step === 'ready'">
+    <div class="status-badge ok">✅ All Pre-Exam Checks Passed</div>
+    <h2>Ready for {{ providerLabel }} Exam</h2>
+    <p class="sub">Review your session configuration and begin whenever you are ready.</p>
+
+    <div class="ready-grid">
+      <div class="ready-item">
+        <span>Candidate</span>
+        <strong>{{ studentName }} (&#64;{{ statusData?.student?.username }})</strong>
+      </div>
+      <div class="ready-item">
+        <span>Exam Mode</span>
+        <strong>{{ providerLabel }}</strong>
+      </div>
+      <div class="ready-item">
+        <span>Attempt</span>
+        <strong>{{ (statusData?.attempts_taken || 0) + 1 }} of {{ statusData?.max_attempts }}</strong>
+      </div>
+      <div class="ready-item">
+        <span>Time per Question</span>
+        <strong>{{ statusData?.effective_settings?.question_timer_sec || 300 }} sec</strong>
+      </div>
+      <div class="ready-item" *ngIf="scheduledProvider === 'web_portal'">
+        <span>Answer Input</span>
+        <strong>{{ statusData?.effective_settings?.allow_typing ? 'Voice + Keyboard' : 'Voice Dictation Only' }}</strong>
+      </div>
+      <div class="ready-item" *ngIf="scheduledProvider === 'web_portal'">
+        <span>Session Recording</span>
+        <strong>
+          {{
+            statusData?.effective_settings?.record_camera && statusData?.effective_settings?.record_screen
+              ? 'Camera + Screen'
+              : statusData?.effective_settings?.record_camera
+                ? 'Camera Only'
+                : statusData?.effective_settings?.record_screen
+                  ? 'Screen Only'
+                  : 'Standard Proctoring'
+          }}
+        </strong>
+      </div>
+    </div>
+
+    <div class="permission-notice" *ngIf="scheduledProvider !== 'web_portal'">
+      <div class="perm-icon">🤖</div>
+      <div>
+        <strong>AI Interview Bot Companion</strong>
+        <p>The bot joins {{ providerLabel }} automatically and conducts + records the interview. Keep this companion tab open for live proctoring.</p>
+      </div>
+    </div>
+
+    <div class="msg-err" *ngIf="mediaErr">{{ mediaErr }}</div>
+
+    <div class="actions">
+      <button type="button" class="btn-primary btn-lg" [disabled]="busy" (click)="launchPortalExam()">
+        {{ busy ? 'Launching...' : (scheduledProvider === 'web_portal' ? 'Start Web Portal Exam →' : 'Launch ' + providerLabel + ' & Start Bot →') }}
+      </button>
+    </div>
+  </div>
+
+  <!-- STEP 5A: MEETING COMPANION VIEW -->
+  <div class="portal-card wide-card" *ngIf="step === 'meeting-live' && meetingInfo">
+    <div class="head-row">
+      <div>
+        <div class="status-badge ok">{{ providerLabel }} Session Active</div>
+        <h2>Interview Running in {{ providerLabel }}</h2>
+      </div>
+      <span class="status-badge" [class.ok]="meetingInfo.bot_dispatched" [class.warn]="!meetingInfo.bot_dispatched">
+        {{ meetingInfo.bot_dispatched ? 'AI Interview Bot Dispatched' : 'Bot Dispatch Pending' }}
+      </span>
+    </div>
+
+    <p class="sub">
+      Your {{ providerLabel }} interview window is active and monitored live. Keep this companion tab open until the interview concludes.
+    </p>
+
+    <div class="msg-ok" *ngIf="meetingProctorNotice" style="margin-bottom: 12px;">
+      <strong>Proctor Message:</strong> {{ meetingProctorNotice }}
+    </div>
+    <div class="msg-err" *ngIf="meetingWarningMsg">{{ meetingWarningMsg }}</div>
+    <div class="msg-err" *ngIf="meetingInfo.bot_error">Bot notice: {{ meetingInfo.bot_error }}</div>
+
+    <div class="schedule-card">
+      <div class="sched-row">
+        <span class="row-label">Session ID</span>
+        <span class="row-value mono">{{ meetingInfo.session_id }}</span>
+      </div>
+      <div class="sched-row">
+        <span class="row-label">Companion Warnings</span>
+        <span class="row-value">{{ meetingWarnings }} / {{ statusData?.effective_settings?.max_warnings || 5 }}</span>
+      </div>
+      <div class="sched-row">
+        <span class="row-label">Proctor Audio Link</span>
+        <span class="row-value ok-text">Connected (two-way admin voice &amp; chat)</span>
+      </div>
+    </div>
+
+    <div class="video-box" *ngIf="meetingCamActive">
+      <video #meetingVideo autoplay muted playsinline></video>
+    </div>
+
+    <div class="actions spread">
+      <button type="button" class="btn-secondary" (click)="exitMeetingCompanion()">Back &amp; Refresh Status</button>
+      <a
+        *ngIf="meetingInfo.redirect_url"
+        [href]="meetingInfo.redirect_url"
+        target="_blank"
+        rel="noopener"
+        class="btn-primary link-btn"
+      >
+        Open {{ providerLabel }} Window ↗
+      </a>
+    </div>
+  </div>
+
+  <!-- STEP 5B: FULL-SCREEN ACTIVE WEB PORTAL EXAM RUNNER -->
+  <app-exam-runner
+    *ngIf="step === 'exam'"
+    [sessionId]="activeSessionId"
+    [questions]="examQuestions"
+    [effectiveSettings]="examEffectiveSettings"
+    [username]="statusData?.student?.username || auth.getUsername() || ''"
+    [studentName]="studentName"
+    [tenantId]="statusData?.student?.tenant_id || auth.getTenantId()"
+    (exited)="loadStatus()"
+  ></app-exam-runner>
+</div>

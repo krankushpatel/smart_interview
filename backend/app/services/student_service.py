@@ -168,7 +168,9 @@ def update_student_record(
             _remove_student_upload_file(existing["face_photo_path"])
         set_fields["face_registered"] = False
         set_fields["face_descriptor"] = []
+        set_fields["face_descriptors"] = []
         set_fields["face_photo_path"] = ""
+        set_fields["face_registered_at"] = ""
     if preferred_categories is not None:
         set_fields["preferred_categories"] = [c.strip() for c in preferred_categories if c.strip()]
 
@@ -196,7 +198,7 @@ def update_student_record(
     db.users.update_one({"tenant_id": tenant_id, "username": username, "role": "student"}, {"$set": set_fields})
     updated = db.users.find_one(
         {"tenant_id": tenant_id, "username": username, "role": "student"},
-        {"_id": 0, "password_hash": 0, "face_descriptor": 0, "face_descriptors": 0},
+        {"_id": 0, "password_hash": 0, "face_descriptor": 0, "face_descriptors": 0, "voice_embedding": 0},
     )
     return updated or {}
 
@@ -261,7 +263,7 @@ def get_student_full_profile(db: Any, tenant_id: str, username: str) -> Dict[str
     """Fetch a student's complete profile, schedule, attempt history, and org categories."""
     student = db.users.find_one(
         {"tenant_id": tenant_id, "username": username, "role": "student"},
-        {"_id": 0, "password_hash": 0, "face_descriptor": 0, "face_descriptors": 0},
+        {"_id": 0, "password_hash": 0, "face_descriptor": 0, "face_descriptors": 0, "voice_embedding": 0},
     )
     if not student:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Student not found in your organization")

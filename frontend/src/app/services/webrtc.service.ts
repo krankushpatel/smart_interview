@@ -216,6 +216,7 @@ export class WebRtcService {
         this.studentAudioEl = document.createElement('audio');
         this.studentAudioEl.autoplay = true;
         (this.studentAudioEl as any).playsInline = true;
+        this.studentAudioEl.muted = !this.isAdminTalking$.value;
         this.studentAudioEl.style.display = 'none';
         document.body.appendChild(this.studentAudioEl);
       }
@@ -265,6 +266,16 @@ export class WebRtcService {
       case 'proctor-message':
         if (this.currentRole === 'student' && msg.message) {
           this.proctorMessage$.next(String(msg.message));
+        }
+        break;
+
+      case 'talk-state':
+        if (this.currentRole === 'student') {
+          const talking = Boolean(msg.talking);
+          this.isAdminTalking$.next(talking);
+          if (this.studentAudioEl) {
+            this.studentAudioEl.muted = !talking;
+          }
         }
         break;
 

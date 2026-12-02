@@ -147,6 +147,8 @@ class TenantExamSettingsPayload(BaseModel):
     max_warnings: int = Field(default=5, ge=1, le=20)
     pass_score_threshold: int = Field(default=55, ge=1, le=100)
     excellent_score_threshold: int = Field(default=70, ge=1, le=100)
+    record_camera: bool = False
+    record_screen: bool = False
 
 
 @router.get("/me")
@@ -183,7 +185,7 @@ async def list_students(admin: dict = Depends(require_admin)):
     students = list(
         db.users.find(
             {"tenant_id": tid, "role": "student"},
-            {"_id": 0, "password_hash": 0, "face_descriptor": 0, "face_descriptors": 0},
+            {"_id": 0, "password_hash": 0, "face_descriptor": 0, "face_descriptors": 0, "voice_embedding": 0},
         ).sort("created_at", -1)
     )
     return {"success": True, "tenant_id": tid, "students": students}
@@ -631,6 +633,8 @@ def _default_tenant_exam_settings() -> dict:
         "max_warnings": settings.default_max_warnings,
         "pass_score_threshold": settings.exam_pass_score_threshold,
         "excellent_score_threshold": settings.exam_excellent_score_threshold,
+        "record_camera": False,
+        "record_screen": False,
     }
 
 

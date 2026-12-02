@@ -20,6 +20,13 @@ export class StudentService {
     return lastValueFrom(this.http.post<any>(`${this.base}/verify-face`, payload));
   }
 
+  enrollVoice(audioBlob: Blob, sessionId = '') {
+    const fd = new FormData();
+    fd.append('audio', audioBlob, 'voice_check.wav');
+    if (sessionId) fd.append('session_id', sessionId);
+    return lastValueFrom(this.http.post<any>(`${this.base}/enroll-voice`, fd));
+  }
+
   getExamQuestions() {
     return lastValueFrom(this.http.get<any>(`${this.base}/exam-questions`));
   }
@@ -60,5 +67,21 @@ export class StudentService {
 
   getEvaluation(sessionId: string) {
     return lastValueFrom(this.http.get<any>(`${this.base}/evaluation/${encodeURIComponent(sessionId)}`));
+  }
+
+  uploadCameraRecording(sessionId: string, durationSec: number, blob: Blob) {
+    const fd = new FormData();
+    fd.append('session_id', sessionId);
+    fd.append('duration_sec', String(Math.max(0, Math.round(durationSec))));
+    fd.append('video', blob, `cam_${sessionId}.webm`);
+    return lastValueFrom(this.http.post<any>(`${this.base}/upload-recording`, fd));
+  }
+
+  uploadScreenRecording(sessionId: string, durationSec: number, blob: Blob) {
+    const fd = new FormData();
+    fd.append('session_id', sessionId);
+    fd.append('duration_sec', String(Math.max(0, Math.round(durationSec))));
+    fd.append('video', blob, `screen_${sessionId}.webm`);
+    return lastValueFrom(this.http.post<any>(`${this.base}/upload-screen-recording`, fd));
   }
 }

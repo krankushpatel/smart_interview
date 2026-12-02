@@ -16,6 +16,8 @@ DEFAULT_ORG_EXAM_SETTINGS: Dict[str, Any] = {
     "max_warnings": 5,
     "pass_score_threshold": 55,
     "excellent_score_threshold": 70,
+    "record_camera": False,
+    "record_screen": False,
 }
 
 
@@ -43,6 +45,8 @@ def resolve_effective_student_settings(
         "total_questions": int(org.get("total_questions", 10)),
         "max_attempts": int(org.get("max_attempts_default", 3)),
         "max_warnings": int(org.get("max_warnings", 5)),
+        "record_camera": bool(org.get("record_camera", False)),
+        "record_screen": bool(org.get("record_screen", False)),
         "selected_categories": [],
         "source": "organization",
     }

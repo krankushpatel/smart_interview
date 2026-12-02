@@ -108,6 +108,38 @@ import { AdminService } from '../../../services/admin.service';
         </div>
       </div>
 
+      <!-- Card 4: Session Recording Controls -->
+      <div class="panel">
+        <div class="card-head">
+          <div>
+            <h2>Session Recording (Student Attempts)</h2>
+            <p class="sub">Choose whether to record live camera video, screen sharing, or both during student exams and save them in Attempt Preview.</p>
+          </div>
+          <span class="active-chip">
+            {{ settings.record_camera && settings.record_screen ? 'Camera + Screen' :
+               settings.record_camera ? 'Camera Only' :
+               settings.record_screen ? 'Screen Only' : 'Recording Off' }}
+          </span>
+        </div>
+
+        <div class="form-grid">
+          <label class="toggle-card">
+            <input type="checkbox" [(ngModel)]="settings.record_camera" />
+            <div>
+              <strong>Record Live Camera &amp; Voice</strong>
+              <small>Records student webcam video &amp; audio during the exam and saves to Attempt Preview.</small>
+            </div>
+          </label>
+          <label class="toggle-card">
+            <input type="checkbox" [(ngModel)]="settings.record_screen" />
+            <div>
+              <strong>Record Student Screen</strong>
+              <small>Prompts desktop candidates to share &amp; record their screen (skipped automatically on mobile).</small>
+            </div>
+          </label>
+        </div>
+      </div>
+
       <div class="msg-ok" *ngIf="msg">{{ msg }}</div>
       <div class="msg-err" *ngIf="err">{{ err }}</div>
 
@@ -148,6 +180,13 @@ import { AdminService } from '../../../services/admin.service';
     .btn-secondary { padding: 10px 18px; border: 1px solid var(--border-color); border-radius: 8px; background: var(--bg-secondary); color: var(--text-primary); font-weight: 600; cursor: pointer; &:disabled { opacity: 0.6; cursor: not-allowed; } }
     .msg-ok { padding: 10px 12px; border-radius: 8px; background: rgba(16,185,129,0.14); color: #10b981; font-size: 0.88rem; }
     .msg-err { padding: 10px 12px; border-radius: 8px; background: rgba(239,68,68,0.14); color: var(--danger); font-size: 0.88rem; }
+    .toggle-card {
+      display: flex; align-items: flex-start; gap: 12px; padding: 14px; border-radius: 10px;
+      background: var(--bg-primary); border: 1px solid var(--border-color); cursor: pointer;
+      input[type="checkbox"] { width: 18px; height: 18px; margin-top: 2px; accent-color: var(--accent); cursor: pointer; flex-shrink: 0; }
+      strong { display: block; font-size: 0.92rem; margin-bottom: 3px; }
+      small { display: block; font-size: 0.8rem; color: var(--text-secondary); line-height: 1.4; }
+    }
   `],
 })
 export class AdminSettingsComponent {
@@ -162,6 +201,8 @@ export class AdminSettingsComponent {
     max_warnings: 5,
     pass_score_threshold: 55,
     excellent_score_threshold: 70,
+    record_camera: false,
+    record_screen: false,
   };
   @Output() changed = new EventEmitter<void>();
 

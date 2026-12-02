@@ -4,6 +4,17 @@ import { FaceIdService } from './face-id.service';
 
 export type ProctorMode = 'portal' | 'meeting';
 
+export function formatProctorEventLabel(ev?: string): string {
+  const map: Record<string, string> = {
+    multiple_speakers_detected: 'Multiple Speakers Detected',
+    voice_mismatch: 'Different Speaker (Voice Mismatch)',
+    face_mismatch: 'Face Identity Mismatch',
+    multiple_faces_detected: 'Multiple Faces Detected',
+    no_face_detected: 'No Face Visible',
+  };
+  return map[ev || ''] || ev || 'Alert';
+}
+
 @Injectable({ providedIn: 'root' })
 export class ProctorEngineService {
   private ngZone = inject(NgZone);
@@ -43,10 +54,16 @@ export class ProctorEngineService {
     this.onTerminateCb = opts.onTerminate;
 
     this.attachListeners();
-    if (this.mode === 'portal') {
+    if (this.mode === 'portal' && !this.isMobileDevice()) {
       this.requestFullscreen();
     }
     this.startPeriodicChecks();
+  }
+
+  private isMobileDevice(): boolean {
+    const ua = navigator.userAgent || '';
+    if (/android|iphone|ipad|ipod|mobile/i.test(ua)) return true;
+    return window.innerWidth <= 768 && 'ontouchstart' in window;
   }
 
   stop(): void {
@@ -148,6 +165,7 @@ export class ProctorEngineService {
   private startPeriodicChecks(): void {
     let consecutiveNoFace = 0;
     let tickCount = 0;
+    let verifyDue = true;
     let checkBusy = false;
 
     void this.faceId.ensureLoaded().catch(() => {});
@@ -156,9 +174,11 @@ export class ProctorEngineService {
       if (!this.active || !this.videoEl || !this.videoEl.videoWidth || checkBusy) return;
       checkBusy = true;
       tickCount++;
+      if (tickCount % 2 === 0) {
+        verifyDue = true;
+      }
       try {
-        const needDescriptor = tickCount === 1 || tickCount % 3 === 0;
-        const info = await this.faceId.inspectFrame(this.videoEl, needDescriptor);
+        const info = await this.faceId.inspectFrame(this.videoEl, verifyDue);
         if (info.faceCount === 0) {
           consecutiveNoFace++;
           if (consecutiveNoFace >= 2) {
@@ -170,7 +190,8 @@ export class ProctorEngineService {
           this.reportViolation('multiple_faces_detected', `${info.faceCount} faces detected in camera`, true);
         } else {
           consecutiveNoFace = 0;
-          if (needDescriptor && info.descriptor) {
+          if (verifyDue && info.descriptor) {
+            verifyDue = false;
             const snap = this.captureSnapshot();
             const res = await this.studentService.verifyFace({
               face_descriptor: info.descriptor,

@@ -53,6 +53,10 @@ import { LiveViewModalComponent } from './live-view-modal.component';
             <span class="pill" [class.ok]="ex.identity_status === 'verified'" [class.danger]="ex.identity_status === 'mismatch'">
               {{ ex.identity_status === 'verified' ? 'Face Verified' : ex.identity_status === 'mismatch' ? 'Identity Mismatch' : 'Face Pending' }}
             </span>
+            <span class="pill" [class.ok]="ex.voice_status === 'verified'" [class.danger]="ex.voice_status === 'mismatch'">
+              {{ ex.voice_status === 'verified' ? 'Voice Verified' : ex.voice_status === 'mismatch' ? 'Voice Mismatch' : 'Voice Pending' }}
+            </span>
+            <span class="pill danger" *ngIf="ex.audio_alert">Audio Alert</span>
             <span class="pill">Warnings: {{ ex.warnings || 0 }}</span>
           </div>
 
@@ -113,12 +117,12 @@ export class AdminLiveTrackingComponent {
   }
 
   get mismatchCount(): number {
-    return this.liveExams.filter((e) => e.identity_status === 'mismatch').length;
+    return this.liveExams.filter((e) => e.identity_status === 'mismatch' || e.voice_status === 'mismatch').length;
   }
 
   get displayedExams(): any[] {
     if (!this.showAlertsOnly) return this.liveExams;
-    return this.liveExams.filter((e) => e.identity_status === 'mismatch');
+    return this.liveExams.filter((e) => e.identity_status === 'mismatch' || e.voice_status === 'mismatch');
   }
 
   formatMode(mode?: string): string {

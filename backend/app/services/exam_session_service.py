@@ -63,6 +63,7 @@ def start_exam_session(
         "meeting_url": meeting_url,
         "meeting_id": meeting_id,
         "room_key": room_key,
+        "voice_embedding": user.get("voice_embedding") or [],
         "started_at": now,
     }
     db.exam_sessions.insert_one(session_doc)
@@ -83,6 +84,8 @@ def start_exam_session(
         "total_questions": max(1, total_questions),
         "warnings": 0,
         "identity_status": "verified",
+        "voice_status": "verified" if user.get("voice_registered") else "pending",
+        "audio_alert": "",
         "started_at": now,
         "updated_at": now,
     }

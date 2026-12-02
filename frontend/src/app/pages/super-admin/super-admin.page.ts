@@ -362,6 +362,8 @@ export class SuperAdminPage implements OnInit, OnDestroy {
     try {
       const payload = {
         ...this.platformSettings,
+        gemini_model: String(this.platformSettings.gemini_model ?? '').trim(),
+        gemini_model_fallback: String(this.platformSettings.gemini_model_fallback ?? '').trim(),
         bot_headless: this.platformSettings.bot_headless === true || this.platformSettings.bot_headless === 'true',
         single_session_per_user:
           this.platformSettings.single_session_per_user === true ||
