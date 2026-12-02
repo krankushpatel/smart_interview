@@ -54,9 +54,9 @@ if not "!NGROK_DOMAIN!"=="" (
         if not "!NGROK_AUTHTOKEN!"=="" (
             > "%~dp0ngrok.yml" echo version: "2"
             >> "%~dp0ngrok.yml" echo authtoken: !NGROK_AUTHTOKEN!
-            start "InterviewNew - Ngrok Tunnel" cmd /k "!NGROK_EXE!" http 1903 --config "%~dp0ngrok.yml" --url !NGROK_DOMAIN!
+            start "InterviewNew - Ngrok Tunnel" cmd /k ""!NGROK_EXE!" http 1903 --config "%~dp0ngrok.yml" --url !NGROK_DOMAIN!"
         ) else (
-            start "InterviewNew - Ngrok Tunnel" cmd /k "!NGROK_EXE!" http 1903 --url !NGROK_DOMAIN!
+            start "InterviewNew - Ngrok Tunnel" cmd /k ""!NGROK_EXE!" http 1903 --url !NGROK_DOMAIN!"
         )
     ) else (
         echo [WARN] NGROK_EXE not found at !NGROK_EXE!
