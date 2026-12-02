@@ -44,35 +44,6 @@ get_env_val() {
 NGROK_DOMAIN="$(get_env_val NGROK_DOMAIN)"
 NGROK_AUTHTOKEN="$(get_env_val NGROK_AUTHTOKEN)"
 
-PIDS=()
-cleanup() {
-  echo ""
-  echo "Stopping Smart Interview services..."
-  for pid in "${PIDS[@]:-}"; do
-    if kill -0 "$pid" 2>/dev/null; then
-      kill "$pid" 2>/dev/null || true
-    fi
-  done
-  wait 2>/dev/null || true
-  echo "All services stopped."
-}
-trap cleanup INT TERM EXIT
-
-# 4. Start Backend (7500), Bot Worker (7501), and Frontend (1903)
-echo "[3/4] Starting Backend (7500), Bot Worker (7501), and Frontend (1903)..."
-"$PY" -m uvicorn app.main:app --app-dir "$ROOT_DIR/backend" --reload-dir "$ROOT_DIR/backend" --host 0.0.0.0 --port 7500 --reload &
-PIDS+=($!)
-
-"$PY" -m uvicorn app.main:app --app-dir "$ROOT_DIR/bot-worker" --reload-dir "$ROOT_DIR/bot-worker" --host 0.0.0.0 --port 7501 --reload &
-PIDS+=($!)
-
-(
-  cd "$ROOT_DIR/frontend"
-  npm run dev
-) &
-PIDS+=($!)
-
-# 5. Optional Ngrok tunnel if ngrok is installed and NGROK_DOMAIN is set
 NGROK_BIN=""
 if command -v ngrok >/dev/null 2>&1; then
   NGROK_BIN="$(command -v ngrok)"
@@ -80,41 +51,141 @@ elif [ -x "$ROOT_DIR/ngrok" ]; then
   NGROK_BIN="$ROOT_DIR/ngrok"
 fi
 
+NGROK_CMD=""
+NGROK_HOST=""
 if [ -n "$NGROK_DOMAIN" ] && [ -n "$NGROK_BIN" ]; then
   NGROK_HOST="${NGROK_DOMAIN#https://}"
   NGROK_HOST="${NGROK_HOST#http://}"
   NGROK_HOST="${NGROK_HOST%%/*}"
-  echo "[4/4] Starting Ngrok tunnel for $NGROK_HOST -> localhost:1903..."
   if [ -n "$NGROK_AUTHTOKEN" ]; then
     cat > "$ROOT_DIR/ngrok.yml" <<EOF
 version: "2"
 authtoken: $NGROK_AUTHTOKEN
 EOF
-    "$NGROK_BIN" http 1903 --config="$ROOT_DIR/ngrok.yml" --url="$NGROK_HOST" >/dev/null 2>&1 &
+    NGROK_CMD="\"$NGROK_BIN\" http 1903 --config=\"$ROOT_DIR/ngrok.yml\" --url=\"$NGROK_HOST\""
   else
-    "$NGROK_BIN" http 1903 --url="$NGROK_HOST" >/dev/null 2>&1 &
+    NGROK_CMD="\"$NGROK_BIN\" http 1903 --url=\"$NGROK_HOST\""
   fi
-  PIDS+=($!)
+fi
+
+BACKEND_CMD="cd \"$ROOT_DIR/backend\" && \"$PY\" -m uvicorn app.main:app --host 0.0.0.0 --port 7500 --reload"
+BOT_CMD="cd \"$ROOT_DIR/bot-worker\" && \"$PY\" -m uvicorn app.main:app --host 0.0.0.0 --port 7501 --reload"
+FRONTEND_CMD="cd \"$ROOT_DIR/frontend\" && npm run dev"
+
+# 4. Detect desktop terminal emulator so each service opens in its own visible window
+TERM_APP=""
+if [ -n "${DISPLAY:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ]; then
+  for candidate in gnome-terminal xfce4-terminal konsole mate-terminal x-terminal-emulator xterm; do
+    if command -v "$candidate" >/dev/null 2>&1; then
+      TERM_APP="$candidate"
+      break
+    fi
+  done
+fi
+
+launch_window() {
+  local title="$1"
+  local cmd="$2"
+  local full_cmd="$cmd; echo ''; echo '[Process exited. Close this window or press Ctrl+C]'; exec bash"
+  case "$TERM_APP" in
+    gnome-terminal)
+      gnome-terminal --title="$title" -- bash -c "$full_cmd" &
+      ;;
+    xfce4-terminal)
+      xfce4-terminal --title="$title" -e "bash -c $(printf '%q' "$full_cmd")" &
+      ;;
+    konsole)
+      konsole -e bash -c "$full_cmd" &
+      ;;
+    mate-terminal)
+      mate-terminal --title="$title" -- bash -c "$full_cmd" &
+      ;;
+    x-terminal-emulator)
+      x-terminal-emulator -T "$title" -e bash -c "$full_cmd" &
+      ;;
+    xterm)
+      xterm -T "$title" -e bash -c "$full_cmd" &
+      ;;
+  esac
+}
+
+if [ -n "$TERM_APP" ]; then
+  echo "[3/4] Opening separate terminal windows using $TERM_APP..."
+  launch_window "Smart Interview - Backend 7500" "$BACKEND_CMD"
+  launch_window "Smart Interview - Bot Worker 7501" "$BOT_CMD"
+  launch_window "Smart Interview - Frontend 1903" "$FRONTEND_CMD"
+
+  if [ -n "$NGROK_CMD" ]; then
+    echo "[4/4] Opening Ngrok terminal for $NGROK_HOST -> localhost:1903..."
+    launch_window "Smart Interview - Ngrok Tunnel" "$NGROK_CMD"
+  else
+    echo "[4/4] Ngrok skipped (optional)."
+  fi
+
+  sleep 3
+  echo ""
+  echo "==================================================="
+  echo "  Smart Interview is Running in Separate Terminals!"
+  echo "  Frontend:   http://localhost:1903"
+  echo "  Backend:    http://localhost:7500"
+  echo "  Bot Worker: http://localhost:7501"
+  if [ -n "$NGROK_CMD" ]; then
+    echo "  Public URL: https://${NGROK_HOST}"
+  fi
+  echo ""
+  echo "  Close the opened terminal windows to stop services."
+  echo "==================================================="
+
+  if command -v xdg-open >/dev/null 2>&1; then
+    xdg-open "http://localhost:1903" >/dev/null 2>&1 || true
+  fi
 else
-  echo "[4/4] Ngrok skipped (optional)."
-fi
+  # Headless / SSH fallback: run in current terminal with clean Ctrl+C shutdown
+  PIDS=()
+  cleanup() {
+    echo ""
+    echo "Stopping Smart Interview services..."
+    for pid in "${PIDS[@]:-}"; do
+      if kill -0 "$pid" 2>/dev/null; then
+        kill "$pid" 2>/dev/null || true
+      fi
+    done
+    wait 2>/dev/null || true
+    echo "All services stopped."
+  }
+  trap cleanup INT TERM EXIT
 
-sleep 3
-echo ""
-echo "==================================================="
-echo "  Smart Interview is Running!"
-echo "  Frontend:   http://localhost:1903"
-echo "  Backend:    http://localhost:7500"
-echo "  Bot Worker: http://localhost:7501"
-if [ -n "$NGROK_DOMAIN" ] && [ -n "$NGROK_BIN" ]; then
-  echo "  Public URL: https://${NGROK_DOMAIN#https://}"
-fi
-echo ""
-echo "  Press Ctrl+C in this terminal to stop all services."
-echo "==================================================="
+  echo "[3/4] No desktop terminal detected; running services in this terminal..."
+  eval "$BACKEND_CMD" &
+  PIDS+=($!)
 
-if command -v xdg-open >/dev/null 2>&1 && [ -n "${DISPLAY:-}" ]; then
-  xdg-open "http://localhost:1903" >/dev/null 2>&1 || true
-fi
+  eval "$BOT_CMD" &
+  PIDS+=($!)
 
-wait
+  eval "$FRONTEND_CMD" &
+  PIDS+=($!)
+
+  if [ -n "$NGROK_CMD" ]; then
+    echo "[4/4] Starting Ngrok tunnel for $NGROK_HOST -> localhost:1903..."
+    eval "$NGROK_CMD" >/dev/null 2>&1 &
+    PIDS+=($!)
+  else
+    echo "[4/4] Ngrok skipped (optional)."
+  fi
+
+  sleep 3
+  echo ""
+  echo "==================================================="
+  echo "  Smart Interview is Running!"
+  echo "  Frontend:   http://localhost:1903"
+  echo "  Backend:    http://localhost:7500"
+  echo "  Bot Worker: http://localhost:7501"
+  if [ -n "$NGROK_CMD" ]; then
+    echo "  Public URL: https://${NGROK_HOST}"
+  fi
+  echo ""
+  echo "  Press Ctrl+C in this terminal to stop all services."
+  echo "==================================================="
+
+  wait
+fi
