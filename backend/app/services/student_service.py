@@ -224,6 +224,13 @@ def update_student_record(
                 {"tenant_id": tenant_id, "group_id": target_group["group_id"]},
                 {"$addToSet": {"students": username}, "$set": {"updated_at": now}},
             )
+            if (
+                old_gid != target_group["group_id"]
+                and not (total_questions_provided and total_questions is not None)
+                and difficulty_counts is None
+            ):
+                unset_fields["total_questions"] = ""
+                unset_fields["difficulty_counts"] = ""
         else:
             set_fields["group_id"] = None
             set_fields["group_name"] = None

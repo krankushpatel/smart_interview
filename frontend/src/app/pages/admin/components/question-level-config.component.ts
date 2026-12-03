@@ -1,4 +1,4 @@
-import { Component, EventEmitter, Input, Output } from '@angular/core';
+import { Component, EventEmitter, Input, OnChanges, Output, SimpleChanges } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { DifficultyCounts, QuestionAvailability } from '../../../services/admin.service';
@@ -41,100 +41,200 @@ export function getQuestionDistributionError(
   standalone: true,
   imports: [CommonModule, FormsModule],
   template: `
-    <div class="level-card">
-      <div class="level-head">
-        <div>
-          <strong>Difficulty Level Distribution (L1 / L2 / L3)</strong>
-          <small>
-            Classify how many questions to pick from L1 (Easy), L2 (Medium), and L3 (Hard) within selected categories. Leave all 0 to pick any mix up to Total Questions.
-          </small>
-        </div>
-        <span class="db-pill" *ngIf="availability">
-          {{ loadingAvailability ? 'Checking DB...' : ('DB Total: ' + availability.total) }}
-        </span>
-      </div>
-
-      <div class="total-row" *ngIf="showTotalInput">
-        <div class="field-mini">
-          <label>Total Questions in Exam</label>
-          <input
-            type="number"
-            min="1"
-            max="100"
-            [ngModel]="totalQuestions"
-            (ngModelChange)="onTotalInput($event)"
-          />
-          <small class="db-hint" *ngIf="availability">
-            Available in DB (all levels): <strong>{{ availability.total }}</strong>
-          </small>
-        </div>
-      </div>
-
-      <div class="level-grid">
-        <div class="level-box" [class.invalid]="availability && difficultyCounts.Easy > availability.easy">
-          <label>L1 &middot; Easy</label>
-          <input
-            type="number"
-            min="0"
-            max="100"
-            [ngModel]="difficultyCounts.Easy"
-            (ngModelChange)="onCountInput('Easy', $event)"
-          />
-          <small class="db-hint" [class.over]="availability && difficultyCounts.Easy > availability.easy">
-            Available in DB: <strong>{{ availability ? availability.easy : '—' }}</strong>
-          </small>
+    <div class="level-wrap">
+      <!-- Compact Toggle Bar (default collapsed to keep modal UI clean) -->
+      <div class="compact-bar">
+        <div class="compact-status">
+          <ng-container *ngIf="levelSum > 0; else mixTpl">
+            <span class="level-chip">
+              L1: {{ difficultyCounts.Easy }} &middot; L2: {{ difficultyCounts.Medium }} &middot; L3: {{ difficultyCounts.Hard }}
+              (Total: {{ totalQuestions }})
+            </span>
+          </ng-container>
+          <ng-template #mixTpl>
+            <span class="muted-summary">
+              {{ showTotalInput ? ('Total: ' + totalQuestions + ' Qs · ') : '' }}All difficulties from selected categories
+              <ng-container *ngIf="availability">
+                &middot; DB: <strong>{{ loadingAvailability ? '...' : availability.total }}</strong>
+              </ng-container>
+            </span>
+          </ng-template>
         </div>
 
-        <div class="level-box" [class.invalid]="availability && difficultyCounts.Medium > availability.medium">
-          <label>L2 &middot; Medium</label>
-          <input
-            type="number"
-            min="0"
-            max="100"
-            [ngModel]="difficultyCounts.Medium"
-            (ngModelChange)="onCountInput('Medium', $event)"
-          />
-          <small class="db-hint" [class.over]="availability && difficultyCounts.Medium > availability.medium">
-            Available in DB: <strong>{{ availability ? availability.medium : '—' }}</strong>
-          </small>
-        </div>
-
-        <div class="level-box" [class.invalid]="availability && difficultyCounts.Hard > availability.hard">
-          <label>L3 &middot; Hard</label>
-          <input
-            type="number"
-            min="0"
-            max="100"
-            [ngModel]="difficultyCounts.Hard"
-            (ngModelChange)="onCountInput('Hard', $event)"
-          />
-          <small class="db-hint" [class.over]="availability && difficultyCounts.Hard > availability.hard">
-            Available in DB: <strong>{{ availability ? availability.hard : '—' }}</strong>
-          </small>
-        </div>
-      </div>
-
-      <div class="summary-strip" *ngIf="levelSum > 0">
-        <span>Selected sum: <strong>L1 + L2 + L3 = {{ levelSum }}</strong> (Total Questions: <strong>{{ totalQuestions }}</strong>)</span>
         <button
           type="button"
-          class="sync-btn"
-          *ngIf="levelSum !== totalQuestions"
-          (click)="syncTotalToSum()"
+          class="classify-btn"
+          [class.active]="expanded"
+          (click)="expanded = !expanded"
         >
-          Match Total to {{ levelSum }}
+          {{ expanded ? 'Hide Classification' : 'Classification' }}
         </button>
       </div>
 
-      <div class="conflict-err" *ngIf="validationError">{{ validationError }}</div>
-      <div class="soft-warn" *ngIf="!validationError && levelSum === 0 && availability && totalQuestions > availability.total">
-        Note: Total Questions ({{ totalQuestions }}) exceeds {{ availability.total }} available question(s) for these categories; exam will use all {{ availability.total }} available.
+      <div class="conflict-err" *ngIf="!expanded && validationError">
+        <span>{{ validationError }}</span>
+        <button
+          type="button"
+          class="sync-btn"
+          style="margin-left: 8px;"
+          *ngIf="levelSum > 0"
+          (click)="resetClassification()"
+        >
+          Clear Classification (0/0/0)
+        </button>
+      </div>
+
+      <!-- Expandable Classification Drawer -->
+      <div class="level-card" *ngIf="expanded">
+        <div class="level-head">
+          <div>
+            <strong>Difficulty Level Distribution (L1 / L2 / L3)</strong>
+            <small>
+              Classify how many questions to pick from L1 (Easy), L2 (Medium), and L3 (Hard) within selected categories. Leave all 0 to pick from selected categories across all levels.
+            </small>
+          </div>
+          <span class="db-pill" *ngIf="availability">
+            {{ loadingAvailability ? 'Checking DB...' : ('DB Total: ' + availability.total) }}
+          </span>
+        </div>
+
+        <div class="total-row" *ngIf="showTotalInput">
+          <div class="field-mini">
+            <label>Total Questions in Exam</label>
+            <input
+              type="number"
+              min="1"
+              max="100"
+              [ngModel]="totalQuestions"
+              (ngModelChange)="onTotalInput($event)"
+            />
+            <small class="db-hint" *ngIf="availability">
+              Available in DB (all levels): <strong>{{ availability.total }}</strong>
+            </small>
+          </div>
+        </div>
+
+        <div class="level-grid">
+          <div class="level-box" [class.invalid]="availability && difficultyCounts.Easy > availability.easy">
+            <label>L1 &middot; Easy</label>
+            <input
+              type="number"
+              min="0"
+              max="100"
+              [ngModel]="difficultyCounts.Easy"
+              (ngModelChange)="onCountInput('Easy', $event)"
+            />
+            <small class="db-hint" [class.over]="availability && difficultyCounts.Easy > availability.easy">
+              Available in DB: <strong>{{ availability ? availability.easy : '—' }}</strong>
+            </small>
+          </div>
+
+          <div class="level-box" [class.invalid]="availability && difficultyCounts.Medium > availability.medium">
+            <label>L2 &middot; Medium</label>
+            <input
+              type="number"
+              min="0"
+              max="100"
+              [ngModel]="difficultyCounts.Medium"
+              (ngModelChange)="onCountInput('Medium', $event)"
+            />
+            <small class="db-hint" [class.over]="availability && difficultyCounts.Medium > availability.medium">
+              Available in DB: <strong>{{ availability ? availability.medium : '—' }}</strong>
+            </small>
+          </div>
+
+          <div class="level-box" [class.invalid]="availability && difficultyCounts.Hard > availability.hard">
+            <label>L3 &middot; Hard</label>
+            <input
+              type="number"
+              min="0"
+              max="100"
+              [ngModel]="difficultyCounts.Hard"
+              (ngModelChange)="onCountInput('Hard', $event)"
+            />
+            <small class="db-hint" [class.over]="availability && difficultyCounts.Hard > availability.hard">
+              Available in DB: <strong>{{ availability ? availability.hard : '—' }}</strong>
+            </small>
+          </div>
+        </div>
+
+        <div class="summary-strip" *ngIf="levelSum > 0">
+          <span>Selected sum: <strong>L1 + L2 + L3 = {{ levelSum }}</strong> (Total Questions: <strong>{{ totalQuestions }}</strong>)</span>
+          <span style="display: inline-flex; gap: 6px; flex-wrap: wrap;">
+            <button
+              type="button"
+              class="sync-btn"
+              *ngIf="levelSum !== totalQuestions"
+              (click)="syncTotalToSum()"
+            >
+              Match Total to {{ levelSum }}
+            </button>
+            <button
+              type="button"
+              class="sync-btn"
+              (click)="resetClassification()"
+            >
+              Clear Classification (0/0/0)
+            </button>
+          </span>
+        </div>
+
+        <div class="conflict-err" *ngIf="validationError">{{ validationError }}</div>
+        <div class="soft-warn" *ngIf="!validationError && levelSum === 0 && availability && totalQuestions > availability.total">
+          Note: Total Questions ({{ totalQuestions }}) exceeds {{ availability.total }} available question(s) for these categories; exam will use all {{ availability.total }} available.
+        </div>
       </div>
     </div>
   `,
   styles: [`
+    .level-wrap { margin-top: 10px; }
+    .compact-bar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      padding-top: 10px;
+      border-top: 1px dashed var(--border-color);
+    }
+    .compact-status {
+      flex: 1;
+      min-width: 180px;
+    }
+    .muted-summary {
+      font-size: 0.79rem;
+      color: var(--text-muted);
+      strong { color: var(--text-secondary); }
+    }
+    .level-chip {
+      display: inline-flex;
+      align-items: center;
+      padding: 3px 10px;
+      border-radius: 999px;
+      background: rgba(59,130,246,0.14);
+      border: 1px solid rgba(59,130,246,0.35);
+      color: var(--accent);
+      font-size: 0.77rem;
+      font-weight: 700;
+    }
+    .classify-btn {
+      padding: 5px 12px;
+      border: 1px solid var(--border-color);
+      border-radius: 7px;
+      background: var(--bg-secondary);
+      color: var(--text-primary);
+      font-weight: 600;
+      font-size: 0.8rem;
+      cursor: pointer;
+      flex-shrink: 0;
+      &.active {
+        border-color: var(--accent);
+        color: var(--accent);
+        background: rgba(59,130,246,0.1);
+      }
+    }
     .level-card {
-      margin-top: 12px;
+      margin-top: 10px;
       padding: 12px 14px;
       border-radius: 10px;
       border: 1px solid var(--border-color);
@@ -225,7 +325,7 @@ export function getQuestionDistributionError(
     }
   `],
 })
-export class QuestionLevelConfigComponent {
+export class QuestionLevelConfigComponent implements OnChanges {
   @Input() totalQuestions = 10;
   @Input() difficultyCounts: DifficultyCounts = { Easy: 0, Medium: 0, Hard: 0 };
   @Input() availability: QuestionAvailability | null = null;
@@ -234,6 +334,17 @@ export class QuestionLevelConfigComponent {
 
   @Output() totalQuestionsChange = new EventEmitter<number>();
   @Output() difficultyCountsChange = new EventEmitter<DifficultyCounts>();
+
+  expanded = false;
+
+  ngOnChanges(changes: SimpleChanges): void {
+    if (
+      (changes['availability'] || changes['difficultyCounts'] || changes['totalQuestions']) &&
+      this.validationError
+    ) {
+      this.expanded = true;
+    }
+  }
 
   get levelSum(): number {
     return (
@@ -267,5 +378,9 @@ export class QuestionLevelConfigComponent {
     if (this.levelSum >= 1) {
       this.totalQuestionsChange.emit(Math.min(100, this.levelSum));
     }
+  }
+
+  resetClassification(): void {
+    this.difficultyCountsChange.emit({ Easy: 0, Medium: 0, Hard: 0 });
   }
 }

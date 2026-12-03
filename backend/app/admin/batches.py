@@ -237,6 +237,18 @@ async def add_members_to_group(group_id: str, body: GroupMembersPayload, admin: 
         {"$pullAll": {"students": usernames}, "$set": {"updated_at": now}},
     )
     db.users.update_many(
+        {
+            "tenant_id": tid,
+            "username": {"$in": usernames},
+            "role": "student",
+            "group_id": {"$ne": group_id},
+        },
+        {
+            "$set": {"group_id": group_id, "group_name": group["name"], "updated_at": now},
+            "$unset": {"total_questions": "", "difficulty_counts": ""},
+        },
+    )
+    db.users.update_many(
         {"tenant_id": tid, "username": {"$in": usernames}, "role": "student"},
         {"$set": {"group_id": group_id, "group_name": group["name"], "updated_at": now}},
     )

@@ -77,7 +77,7 @@ import { AttemptPreviewModalComponent } from './attempt-preview-modal.component'
           <!-- Preferred Categories & Difficulty Distribution -->
           <div class="section-card">
             <div class="sec-head">
-              <h5>Question Topics &amp; Difficulty Levels (L1 / L2 / L3)</h5>
+              <h5>Question Topics &amp; Classification</h5>
               <span class="pill info" *ngIf="hasQuestionOverride">Custom Student Override</span>
             </div>
             <app-category-picker
