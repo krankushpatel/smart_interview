@@ -91,7 +91,10 @@ def start_exam_session(
     }
     db.live_exams.update_one(
         {"tenant_id": tenant_id, "username": username},
-        {"$set": live_doc},
+        {
+            "$set": live_doc,
+            "$unset": {"terminated_at": "", "termination_reason": "", "bot_status": ""},
+        },
         upsert=True,
     )
 
@@ -179,7 +182,7 @@ def end_exam_session(
         {"$set": {"status": final_status, "ended_at": now, "termination_reason": termination_reason}},
     )
     db.live_exams.update_many(
-        {"tenant_id": tenant_id, "username": username},
+        {"tenant_id": tenant_id, "username": username, "session_id": session_id},
         {"$set": {"is_live": False, "status": final_status, "updated_at": now}},
     )
     if termination_reason:

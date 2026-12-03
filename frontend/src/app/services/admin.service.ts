@@ -3,6 +3,21 @@ import { HttpClient } from '@angular/common/http';
 import { lastValueFrom } from 'rxjs';
 import { environment } from '../../environments/environment';
 
+export interface DifficultyCounts {
+  Easy: number;
+  Medium: number;
+  Hard: number;
+}
+
+export interface QuestionAvailability {
+  total: number;
+  easy: number;
+  medium: number;
+  hard: number;
+  selection_mode?: string;
+  active_categories?: string[];
+}
+
 export interface StudentRow {
   username: string;
   name: string;
@@ -16,6 +31,8 @@ export interface StudentRow {
   face_registered?: boolean;
   face_photo_path?: string;
   preferred_categories?: string[];
+  total_questions?: number | null;
+  difficulty_counts?: DifficultyCounts;
   created_at?: string;
   tenant_id: string;
 }
@@ -34,6 +51,14 @@ export interface StudentProfileResponse {
   history: any[];
   available_categories: string[];
   category_options?: CategoryOption[];
+  effective_settings?: {
+    total_questions: number;
+    selected_categories: string[];
+    difficulty_counts?: DifficultyCounts;
+    has_student_question_override?: boolean;
+    source?: string;
+  };
+  question_availability?: QuestionAvailability;
 }
 
 export interface GroupSettings {
@@ -42,6 +67,7 @@ export interface GroupSettings {
   total_questions: number;
   max_attempts: number;
   selected_categories: string[];
+  difficulty_counts?: DifficultyCounts;
 }
 
 export interface GroupRow {
@@ -129,6 +155,9 @@ export class AdminService {
       reset_attempts?: boolean;
       group_id?: string | null;
       preferred_categories?: string[];
+      total_questions?: number;
+      difficulty_counts?: DifficultyCounts;
+      clear_question_override?: boolean;
     }
   ) {
     return lastValueFrom(
@@ -206,6 +235,16 @@ export class AdminService {
 
   deleteQuestion(questionId: number) {
     return lastValueFrom(this.http.delete(`${this.base}/questions/${questionId}`));
+  }
+
+  getQuestionAvailability(payload: {
+    group_id?: string | null;
+    selected_categories: string[];
+    student_username?: string | null;
+  }) {
+    return lastValueFrom(
+      this.http.post<{ success: boolean } & QuestionAvailability>(`${this.base}/questions/availability`, payload)
+    );
   }
 
   getCategories() {

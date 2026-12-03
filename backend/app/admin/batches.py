@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 
 from app.auth.dependencies import require_admin
 from app.db import get_db
+from app.services.question_service import DifficultyCountsPayload, validate_question_distribution
 from app.services.settings_resolver import resolve_effective_student_settings
 from app.services.student_service import delete_student_record, ensure_unique_email_in_scope
 
@@ -28,6 +29,7 @@ class GroupSettingsPayload(BaseModel):
     total_questions: int = Field(default=10, ge=1, le=100)
     max_attempts: int = Field(default=3, ge=1, le=20)
     selected_categories: List[str] = Field(default_factory=list)
+    difficulty_counts: DifficultyCountsPayload = Field(default_factory=DifficultyCountsPayload)
 
 
 class GroupMembersPayload(BaseModel):
@@ -111,13 +113,24 @@ async def update_group_settings(group_id: str, body: GroupSettingsPayload, admin
     old_effective = resolve_effective_student_settings(db, tid, group_id=group_id)
     old_max = old_effective["max_attempts"]
 
+    clean_cats = [c.strip() for c in body.selected_categories if c.strip()]
+    dc = validate_question_distribution(
+        db,
+        tid,
+        group_id=group_id,
+        selected_categories=clean_cats,
+        total_questions=body.total_questions,
+        difficulty_counts=body.difficulty_counts.model_dump(),
+    )
+
     now = datetime.now(timezone.utc).isoformat()
     settings_doc = {
         "allow_typing": body.allow_typing,
         "question_timer_sec": body.question_timer_sec,
         "total_questions": body.total_questions,
         "max_attempts": body.max_attempts,
-        "selected_categories": [c.strip() for c in body.selected_categories if c.strip()],
+        "selected_categories": clean_cats,
+        "difficulty_counts": dc,
     }
     db.batches.update_one(
         {"tenant_id": tid, "group_id": group_id},

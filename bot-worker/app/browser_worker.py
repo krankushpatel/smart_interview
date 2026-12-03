@@ -7,6 +7,7 @@ import io
 import json
 import logging
 import time
+import uuid
 from collections import deque
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, List, Optional
@@ -68,6 +69,9 @@ class BrowserWorker:
         self._verifying_identity = False
         self._verify_task: Optional[asyncio.Task] = None
         self._active_video_target: Optional[Path] = None
+        self._active_video_token: str = ""
+        self._active_video_frame = None
+        self._active_audio_frame = None
         self._screen_rec_page: Optional[Page] = None
         self._screen_rec_active = False
         self._active_screen_target: Optional[Path] = None
@@ -198,8 +202,10 @@ class BrowserWorker:
             if isinstance(payload, dict):
                 self._push_identity_event(payload)
 
-        async def _on_video_chunk(chunk_b64: str) -> None:
+        async def _on_video_chunk(chunk_b64: str, rec_token: str = "") -> None:
             if chunk_b64 and self._active_video_target:
+                if self._active_video_token and rec_token != self._active_video_token:
+                    return
                 try:
                     data = base64.b64decode(chunk_b64)
                     if data:
@@ -406,28 +412,49 @@ class BrowserWorker:
         if not self.page:
             return
         self._active_video_target = save_path
+        self._active_video_token = uuid.uuid4().hex
         save_path.parent.mkdir(parents=True, exist_ok=True)
         save_path.write_bytes(b"")
-        for frame in self.page.frames:
+
+        # Record from ONE single active meeting frame so concurrent frames never interleave corrupted WebM chunks.
+        picked = await self._pick_intercom_frame()
+        frames_to_try = [picked] if picked else []
+        for fr in ([self.page.main_frame] + list(self.page.frames)):
+            if fr not in frames_to_try:
+                frames_to_try.append(fr)
+
+        for frame in frames_to_try:
             try:
-                await frame.evaluate(
-                    "(name) => window.__AI_CANDIDATE_VIDEO__ ? window.__AI_CANDIDATE_VIDEO__.startRecording(name) : {ok: false}",
-                    candidate_name,
+                res = await frame.evaluate(
+                    "([name, token]) => window.__AI_CANDIDATE_VIDEO__ ? window.__AI_CANDIDATE_VIDEO__.startRecording(name, token) : {ok: false}",
+                    [candidate_name, self._active_video_token],
                 )
+                if isinstance(res, dict) and res.get("ok"):
+                    self._active_video_frame = frame
+                    log.info(
+                        "[BrowserWorker] Candidate recording started in frame=%s (audio=%s)",
+                        frame.url[:80] if frame.url else "main",
+                        res.get("hasAudioTrack"),
+                    )
+                    return
             except Exception:
                 continue
 
     async def stop_candidate_video_recording(self, save_path: Optional[Path] = None) -> Dict[str, Any]:
         target = save_path or self._active_video_target
         if self.page:
+            frames = [self._active_video_frame] if self._active_video_frame else list(self.page.frames)
             cands: List[Dict[str, Any]] = []
-            for frame in self.page.frames:
+            for frame in frames:
+                if not frame:
+                    continue
                 try:
                     res = await frame.evaluate("async () => window.__AI_CANDIDATE_VIDEO__ ? await window.__AI_CANDIDATE_VIDEO__.stopRecording() : {ok: false}")
                     if isinstance(res, dict) and res.get("ok"):
                         cands.append(res)
                 except Exception:
                     continue
+            self._active_video_frame = None
             if target and target.exists() and target.stat().st_size > 0:
                 return {"ok": True, "saved_path": str(target), "sizeBytes": target.stat().st_size}
             if cands:
@@ -437,9 +464,49 @@ class BrowserWorker:
                     target.parent.mkdir(parents=True, exist_ok=True)
                     target.write_bytes(base64.b64decode(b64))
                     return {"ok": True, "saved_path": str(target), "sizeBytes": target.stat().st_size}
+        self._active_video_frame = None
         if target and target.exists() and target.stat().st_size > 0:
             return {"ok": True, "saved_path": str(target), "sizeBytes": target.stat().st_size}
         return {"ok": False, "saved_path": None, "sizeBytes": 0}
+
+    async def start_session_audio_recording(self) -> None:
+        if not self.page:
+            return
+        picked = await self._pick_intercom_frame()
+        frames = [picked] if picked else []
+        for fr in ([self.page.main_frame] + list(self.page.frames)):
+            if fr not in frames:
+                frames.append(fr)
+        for frame in frames:
+            try:
+                res = await frame.evaluate(
+                    "() => window.__AI_INTERVIEWER_AUDIO__ && window.__AI_INTERVIEWER_AUDIO__.startSessionAudio ? window.__AI_INTERVIEWER_AUDIO__.startSessionAudio() : {ok: false}"
+                )
+                if isinstance(res, dict) and res.get("ok"):
+                    self._active_audio_frame = frame
+                    return
+            except Exception:
+                continue
+
+    async def stop_session_audio_recording(self, save_path: Path) -> Optional[str]:
+        if not self.page:
+            return None
+        frames = [self._active_audio_frame] if self._active_audio_frame else list(self.page.frames)
+        self._active_audio_frame = None
+        for frame in frames:
+            if not frame:
+                continue
+            try:
+                res = await frame.evaluate(
+                    "async () => window.__AI_INTERVIEWER_AUDIO__ && window.__AI_INTERVIEWER_AUDIO__.stopSessionAudio ? await window.__AI_INTERVIEWER_AUDIO__.stopSessionAudio() : {ok: false}"
+                )
+                if isinstance(res, dict) and res.get("ok") and res.get("base64"):
+                    save_path.parent.mkdir(parents=True, exist_ok=True)
+                    save_path.write_bytes(base64.b64decode(res["base64"]))
+                    return str(save_path)
+            except Exception:
+                continue
+        return None
 
     async def start_screen_recording(self, save_path: Path) -> None:
         if not self._context or self._screen_rec_active:
@@ -974,7 +1041,7 @@ class BrowserWorker:
             self._verifying_identity = False
 
     async def _pick_intercom_frame(self):
-        """Return the meeting frame owning the active virtual mic & audio mix."""
+        """Return the active meeting frame owning virtual mic, incoming candidate audio, or candidate video."""
         if not self.page:
             return None
         best_frame = self.page.main_frame
@@ -984,10 +1051,12 @@ class BrowserWorker:
                 info = await frame.evaluate("""() => {
                     const disp = window.__AI_INTERVIEWER_DISPLAY__?.getState?.() || {};
                     const aud = window.__AI_INTERVIEWER_AUDIO__?.getStatus?.() || {};
+                    const vid = window.__AI_CANDIDATE_VIDEO__?.getDiagnostics?.() || {};
                     return {
                         hasIntercom: Boolean(window.__AI_BOT_INTERCOM__),
                         hasMic: Boolean(disp.hasMic),
                         hasAudio: Boolean((aud.tappedTracks || 0) > 0 || (aud.wasmTapCount || 0) > 0),
+                        hasCandidateVideo: Boolean(vid.hasActiveCandidateStream || vid.target),
                         isWebclient: location.href.includes('/wc/') || (window.name || '').toLowerCase().includes('webclient'),
                     };
                 }""")
@@ -995,7 +1064,8 @@ class BrowserWorker:
                     continue
                 score = (
                     (4 if info.get("hasMic") else 0)
-                    + (2 if info.get("hasAudio") else 0)
+                    + (3 if info.get("hasAudio") else 0)
+                    + (2 if info.get("hasCandidateVideo") else 0)
                     + (1 if info.get("isWebclient") else 0)
                 )
                 if score > best_score:
@@ -1053,19 +1123,35 @@ class BrowserWorker:
             return {"ok": False}
 
     async def stop(self) -> None:
-        await self.handle_webrtc_signal({"type": "admin-left"})
-        self._intercom_frame = None
-        await self.stop_screencast_stream()
+        screen_rec_page = self._screen_rec_page
+        verify_page = self._verify_page
+        page = self.page
+        ctx = self._context
+        browser = self._browser
+        pw = self._pw
+
         self._screen_rec_active = False
-        for obj, method in ((self._screen_rec_page, "close"), (self._verify_page, "close"), (self.page, "close"), (self._context, "close"), (self._browser, "close"), (self._pw, "stop")):
-            if obj is not None:
-                try:
-                    await getattr(obj, method)()
-                except Exception:
-                    pass
+        self._intercom_frame = None
         self._screen_rec_page = None
         self._verify_page = None
         self.page = None
         self._context = None
         self._browser = None
         self._pw = None
+
+        if page is not None:
+            try:
+                for frame in page.frames:
+                    try:
+                        await frame.evaluate("() => window.__AI_BOT_INTERCOM__?.close?.()")
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+        await self.stop_screencast_stream()
+        for obj, method in ((screen_rec_page, "close"), (verify_page, "close"), (page, "close"), (ctx, "close"), (browser, "close"), (pw, "stop")):
+            if obj is not None:
+                try:
+                    await getattr(obj, method)()
+                except Exception:
+                    pass

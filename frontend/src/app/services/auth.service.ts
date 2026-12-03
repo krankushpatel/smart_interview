@@ -1,6 +1,7 @@
-import { Injectable } from '@angular/core';
+import { Injectable, Injector, inject } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
-import { lastValueFrom } from 'rxjs';
+import { Router } from '@angular/router';
+import { lastValueFrom, timeout } from 'rxjs';
 import { environment } from '../../environments/environment';
 
 export type UserRole = 'super_admin' | 'admin' | 'student';
@@ -33,6 +34,8 @@ export class AuthService {
   private readonly EMAIL_KEY = 'email';
   private readonly TENANT_KEY = 'tenant_id';
 
+  private injector = inject(Injector);
+
   constructor(private http: HttpClient) {}
 
   async login(username: string, password: string, tenantId = 'default'): Promise<LoginResponse> {
@@ -64,16 +67,27 @@ export class AuthService {
     }
   }
 
-  async logout(): Promise<void> {
+  async logout(redirectToLogin = true): Promise<void> {
     const token = this.getToken();
     if (token) {
       try {
-        await lastValueFrom(this.http.post(`${environment.apiUrl}/auth/logout`, {}));
+        await lastValueFrom(this.http.post(`${environment.apiUrl}/auth/logout`, {}).pipe(timeout(4000)));
       } catch {
-        // Ignore network errors during logout; clear local session regardless
+        // Ignore network/timeout errors during logout; clear local session regardless
       }
     }
     this.clearLocalSession();
+    if (typeof document !== 'undefined' && document.fullscreenElement) {
+      try {
+        await document.exitFullscreen?.();
+      } catch {}
+    }
+    if (redirectToLogin) {
+      const router = this.injector.get(Router);
+      if (!router.url.startsWith('/login')) {
+        await router.navigateByUrl('/login', { replaceUrl: true });
+      }
+    }
   }
 
   clearLocalSession(): void {

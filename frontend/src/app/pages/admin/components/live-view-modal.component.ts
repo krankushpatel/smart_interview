@@ -187,15 +187,28 @@ export class LiveViewModalComponent implements OnChanges, OnDestroy {
 
   toggleListenAudio(): void {
     this.listenAudio = !this.listenAudio;
-    if (this.listenAudio) {
-      setTimeout(() => {
-        const el = this.remoteAudioRef?.nativeElement;
-        if (el) {
-          el.muted = false;
-          void el.play().catch(() => {});
+    this.syncRemoteAudioElement();
+  }
+
+  private syncRemoteAudioElement(): void {
+    setTimeout(() => {
+      const el = this.remoteAudioRef?.nativeElement;
+      if (!el) return;
+      if (this.remoteAudioStream && el.srcObject !== this.remoteAudioStream) {
+        el.srcObject = this.remoteAudioStream;
+      }
+      el.volume = 1.0;
+      el.muted = !this.listenAudio;
+      if (this.listenAudio && el.srcObject) {
+        const p = el.play();
+        if (p && typeof p.catch === 'function') {
+          p.catch(() => {
+            this.listenAudio = false;
+            el.muted = true;
+          });
         }
-      }, 0);
-    }
+      }
+    }, 0);
   }
 
   async toggleAdminTalk(): Promise<void> {
@@ -248,11 +261,15 @@ export class LiveViewModalComponent implements OnChanges, OnDestroy {
   private connectCandidateStreams(tenantId: string, username: string, key: string): void {
     this.teardownStreams();
     this.connectedKey = key;
+    this.listenAudio = true;
 
     this.subs.push(
       this.webrtc.cameraStream$.subscribe((s) => (this.cameraStream = s)),
       this.webrtc.screenStream$.subscribe((s) => (this.screenStream = s)),
-      this.webrtc.remoteAudioStream$.subscribe((s) => (this.remoteAudioStream = s)),
+      this.webrtc.remoteAudioStream$.subscribe((s) => {
+        this.remoteAudioStream = s;
+        this.syncRemoteAudioElement();
+      }),
       this.webrtc.isAdminTalking$.subscribe((v) => (this.isTalking = v))
     );
     this.webrtc.startAdmin(tenantId, username);

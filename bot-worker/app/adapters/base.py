@@ -8,7 +8,7 @@ import re
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, List, Optional, Sequence, Union
+from typing import TYPE_CHECKING, Any, Callable, List, Optional, Sequence, Union
 
 from playwright.async_api import Frame, Page
 
@@ -35,6 +35,20 @@ class BasePlatformAdapter(ABC):
         self.bot_name: str = worker.config.bot_name
         self._seen_msg_ids: set[str] = set()
         self._sent_texts: list[tuple[str, float]] = []
+        self._abort_check: Optional[Callable[[], bool]] = None
+        self.last_join_error: str = ""
+
+    def set_abort_check(self, fn: Callable[[], bool]) -> None:
+        self._abort_check = fn
+
+    def _is_aborted(self) -> bool:
+        try:
+            return bool(self._abort_check and self._abort_check())
+        except Exception:
+            return False
+
+    async def _check_join_blocked(self) -> bool:
+        return False
 
     @property
     def page(self) -> Page:
@@ -314,8 +328,13 @@ class BasePlatformAdapter(ABC):
     async def _wait_for_call_entry(self, timeout_sec: int = 180, poll_interval: float = 2.0) -> bool:
         deadline = time.time() + timeout_sec
         while time.time() < deadline:
+            if self._is_aborted():
+                self.last_join_error = "Aborted while waiting to enter meeting."
+                return False
             if await self.is_in_call():
                 return True
+            if await self._check_join_blocked():
+                return False
             await asyncio.sleep(poll_interval)
         return False
 

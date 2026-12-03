@@ -9,7 +9,12 @@ from fastapi import HTTPException, status
 
 from app.auth.password import hash_password
 from app.config import settings
-from app.services.question_service import get_scoped_category_metadata
+from app.services.question_service import (
+    get_question_availability_counts,
+    get_scoped_category_metadata,
+    normalize_difficulty_counts,
+    validate_question_distribution,
+)
 from app.services.settings_resolver import resolve_effective_student_settings
 from app.services.spreadsheet_utils import parse_spreadsheet_rows
 from app.services.timetable_service import resolve_student_timetable
@@ -139,6 +144,10 @@ def update_student_record(
     group_id_provided: bool = False,
     group_id: Optional[str] = None,
     preferred_categories: Optional[List[str]] = None,
+    total_questions_provided: bool = False,
+    total_questions: Optional[int] = None,
+    difficulty_counts: Optional[Dict[str, Any]] = None,
+    clear_question_override: bool = False,
 ) -> Dict[str, Any]:
     """Update a student's profile, group assignment, attempts, or Face ID state in MongoDB."""
     existing = db.users.find_one({"tenant_id": tenant_id, "username": username, "role": "student"}, {"_id": 0})
@@ -171,8 +180,32 @@ def update_student_record(
         set_fields["face_descriptors"] = []
         set_fields["face_photo_path"] = ""
         set_fields["face_registered_at"] = ""
+    unset_fields: Dict[str, Any] = {}
     if preferred_categories is not None:
         set_fields["preferred_categories"] = [c.strip() for c in preferred_categories if c.strip()]
+
+    if clear_question_override:
+        unset_fields["total_questions"] = ""
+        unset_fields["difficulty_counts"] = ""
+    elif (total_questions_provided and total_questions is not None) or difficulty_counts is not None:
+        eff_now = resolve_effective_student_settings(db, tenant_id, group_id=target_gid, student_doc=existing)
+        next_total = int(total_questions) if (total_questions_provided and total_questions is not None) else int(eff_now.get("total_questions", 10))
+        next_dc = normalize_difficulty_counts(difficulty_counts if difficulty_counts is not None else eff_now.get("difficulty_counts"))
+        next_stu_cats = set_fields["preferred_categories"] if preferred_categories is not None else (existing.get("preferred_categories") or [])
+        grp_cats = eff_now.get("selected_categories") or []
+        validate_question_distribution(
+            db,
+            tenant_id,
+            group_id=target_gid,
+            group_categories=grp_cats if target_gid else None,
+            student_categories=next_stu_cats,
+            total_questions=next_total,
+            difficulty_counts=next_dc,
+        )
+        if total_questions_provided and total_questions is not None:
+            set_fields["total_questions"] = next_total
+        if difficulty_counts is not None:
+            set_fields["difficulty_counts"] = next_dc
 
     if group_id_provided:
         old_gid = existing.get("group_id")
@@ -195,7 +228,10 @@ def update_student_record(
             set_fields["group_id"] = None
             set_fields["group_name"] = None
 
-    db.users.update_one({"tenant_id": tenant_id, "username": username, "role": "student"}, {"$set": set_fields})
+    update_ops: Dict[str, Any] = {"$set": set_fields}
+    if unset_fields:
+        update_ops["$unset"] = unset_fields
+    db.users.update_one({"tenant_id": tenant_id, "username": username, "role": "student"}, update_ops)
     updated = db.users.find_one(
         {"tenant_id": tenant_id, "username": username, "role": "student"},
         {"_id": 0, "password_hash": 0, "face_descriptor": 0, "face_descriptors": 0, "voice_embedding": 0},
@@ -335,12 +371,28 @@ def get_student_full_profile(db: Any, tenant_id: str, username: str) -> Dict[str
             c for c in student["preferred_categories"] if c in existing_cat_names or c in categories
         ]
 
+    effective = resolve_effective_student_settings(
+        db,
+        tenant_id,
+        group_id=student.get("group_id"),
+        student_doc=student,
+    )
+    availability = get_question_availability_counts(
+        db,
+        tenant_id,
+        group_id=student.get("group_id"),
+        group_categories=effective.get("selected_categories") if student.get("group_id") else None,
+        student_categories=student.get("preferred_categories") or [],
+    )
+
     return {
         "profile": student,
         "schedule": schedule,
         "history": history,
         "available_categories": categories,
         "category_options": category_options,
+        "effective_settings": effective,
+        "question_availability": availability,
     }
 
 

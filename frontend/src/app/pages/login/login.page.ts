@@ -52,17 +52,17 @@ export class LoginPage {
     try {
       const res = await this.auth.login(this.username, this.password, effectiveTenant);
       if (this.activePortal === 'super_admin' && res.role !== 'super_admin') {
-        await this.auth.logout();
+        await this.auth.logout(false);
         this.errorMessage = 'This portal is for Super Admin only.';
         return;
       }
       if (this.activePortal === 'admin' && res.role !== 'admin' && res.role !== 'super_admin') {
-        await this.auth.logout();
+        await this.auth.logout(false);
         this.errorMessage = 'This portal is for Company / College Admins only.';
         return;
       }
       if (this.activePortal === 'student' && res.role !== 'student') {
-        await this.auth.logout();
+        await this.auth.logout(false);
         this.errorMessage = 'Please use the Admin or Super Admin tab for this account.';
         return;
       }

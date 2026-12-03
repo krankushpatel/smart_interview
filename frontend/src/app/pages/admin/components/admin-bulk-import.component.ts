@@ -1,11 +1,12 @@
-import { Component, EventEmitter, Output, inject } from '@angular/core';
+import { Component, EventEmitter, OnInit, Output, inject } from '@angular/core';
 import { CommonModule } from '@angular/common';
+import { FormsModule } from '@angular/forms';
 import { AdminService } from '../../../services/admin.service';
 
 @Component({
   selector: 'app-admin-bulk-import',
   standalone: true,
-  imports: [CommonModule],
+  imports: [CommonModule, FormsModule],
   template: `
     <div class="import-grid">
       <div class="panel">
@@ -20,8 +21,20 @@ import { AdminService } from '../../../services/admin.service';
         <button type="button" class="btn-primary" (click)="uploadStudents()" [disabled]="!studentFile || importingStudents">
           {{ importingStudents ? 'Importing...' : 'Import Students' }}
         </button>
-        <div class="result-box" *ngIf="studentResult">
-          Created: <strong>{{ studentResult.created }}</strong> &middot; Skipped: {{ studentResult.skipped }}
+        <div class="result-box err" *ngIf="studentError">{{ studentError }}</div>
+        <div
+          class="result-box"
+          *ngIf="studentResult"
+          [class.warn]="(studentResult.skipped || 0) > 0 && (studentResult.created || 0) > 0"
+          [class.err]="(studentResult.created || 0) === 0"
+        >
+          <div class="result-summary">
+            Created: <strong>{{ studentResult.created }}</strong>
+            &middot; Skipped / Failed: <strong>{{ studentResult.skipped || 0 }}</strong>
+          </div>
+          <ul class="error-list" *ngIf="studentResult.errors?.length">
+            <li *ngFor="let err of studentResult.errors">{{ err }}</li>
+          </ul>
         </div>
       </div>
 
@@ -32,13 +45,48 @@ import { AdminService } from '../../../services/admin.service';
             Download Template (.xlsx)
           </button>
         </div>
-        <p class="sub">Columns: <code>question, category, difficulty, class_name, keywords</code></p>
+        <p class="sub">
+          Columns: <code>question, category, difficulty, class_name, keywords</code>. Duplicate questions across the organization are skipped automatically.
+        </p>
+        <div class="field-row">
+          <label for="bulk-q-group">Target Scope:</label>
+          <select id="bulk-q-group" [(ngModel)]="selectedQuestionGroupId">
+            <option value="">Org-Wide (All Students)</option>
+            <option *ngFor="let g of groups" [value]="g.group_id">Group: {{ g.name }}</option>
+          </select>
+        </div>
         <input type="file" accept=".csv,.xlsx" (change)="onQuestionFile($event)" />
         <button type="button" class="btn-primary" (click)="uploadQuestions()" [disabled]="!questionFile || importingQuestions">
           {{ importingQuestions ? 'Importing...' : 'Import Questions' }}
         </button>
-        <div class="result-box" *ngIf="questionResult">
-          Created: <strong>{{ questionResult.created }}</strong>
+        <div class="result-box err" *ngIf="questionError">{{ questionError }}</div>
+        <div
+          class="result-box"
+          *ngIf="questionResult"
+          [class.warn]="!(((questionResult.created || 0) === 0 && questionFailedCount > 0) || questionTotalCount === 0) && (questionSkippedCount > 0 || questionFailedCount > 0)"
+          [class.err]="((questionResult.created || 0) === 0 && questionFailedCount > 0) || questionTotalCount === 0"
+        >
+          <div class="result-summary">
+            Total: <strong>{{ questionTotalCount }}</strong>
+            &middot; Created: <strong>{{ questionResult.created || 0 }}</strong>
+            &middot; Skipped (Duplicates): <strong>{{ questionSkippedCount }}</strong>
+            &middot; Failed: <strong>{{ questionFailedCount }}</strong>
+          </div>
+          <div class="result-note" *ngIf="questionTotalCount === 0">
+            No data rows were found in the uploaded file. Check the column headers and try again.
+          </div>
+          <div class="error-block" *ngIf="questionResult.skipped_reasons?.length">
+            <div class="error-title">Skipped Duplicates ({{ questionResult.skipped_reasons.length }}):</div>
+            <ul class="error-list">
+              <li *ngFor="let skipMsg of questionResult.skipped_reasons">{{ skipMsg }}</li>
+            </ul>
+          </div>
+          <div class="error-block" *ngIf="questionResult.errors?.length">
+            <div class="error-title">Failure Reasons ({{ questionResult.errors.length }}):</div>
+            <ul class="error-list">
+              <li *ngFor="let err of questionResult.errors">{{ err }}</li>
+            </ul>
+          </div>
         </div>
       </div>
     </div>
@@ -49,26 +97,65 @@ import { AdminService } from '../../../services/admin.service';
     .panel-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; h3 { margin: 0; } }
     .btn-sm { padding: 6px 12px; border: 1px solid var(--border-color); border-radius: 7px; background: var(--bg-primary); color: var(--accent); font-weight: 600; font-size: 0.8rem; cursor: pointer; &:hover { border-color: var(--accent); } }
     .btn-primary { padding: 10px 18px; border: none; border-radius: 8px; background: var(--accent); color: #fff; font-weight: 600; cursor: pointer; &:disabled { opacity: 0.6; cursor: not-allowed; } }
-    .result-box { padding: 10px 12px; border-radius: 8px; background: rgba(16,185,129,0.14); color: #10b981; font-size: 0.88rem; }
+    .field-row { display: flex; flex-direction: column; gap: 5px; label { font-size: 0.82rem; font-weight: 600; color: var(--text-secondary); } select { padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border-color); background: var(--bg-primary); color: var(--text-primary); font-family: inherit; } }
+    .result-box { padding: 10px 12px; border-radius: 8px; background: rgba(16,185,129,0.14); color: #10b981; font-size: 0.88rem; display: flex; flex-direction: column; gap: 8px; }
+    .result-box.warn { background: rgba(245,158,11,0.14); color: #f59e0b; }
+    .result-box.err { background: rgba(239,68,68,0.14); color: #ef4444; }
+    .result-note { font-size: 0.83rem; line-height: 1.4; }
+    .error-block { border-top: 1px solid rgba(148,163,184,0.25); padding-top: 8px; }
+    .error-title { font-weight: 700; font-size: 0.82rem; margin-bottom: 4px; }
+    .error-list { margin: 0; padding-left: 18px; max-height: 180px; overflow-y: auto; font-size: 0.82rem; line-height: 1.45; color: var(--text-primary); }
   `],
 })
-export class AdminBulkImportComponent {
+export class AdminBulkImportComponent implements OnInit {
   @Output() changed = new EventEmitter<void>();
   private adminService = inject(AdminService);
 
+  groups: { group_id: string; name: string }[] = [];
+  selectedQuestionGroupId = '';
   studentFile: File | null = null;
   questionFile: File | null = null;
   importingStudents = false;
   importingQuestions = false;
   studentResult: any = null;
   questionResult: any = null;
+  studentError = '';
+  questionError = '';
+
+  async ngOnInit(): Promise<void> {
+    try {
+      const res = await this.adminService.getGroups();
+      this.groups = res.groups || [];
+    } catch {
+      this.groups = [];
+    }
+  }
+
+  get questionSkippedCount(): number {
+    if (!this.questionResult) return 0;
+    return this.questionResult.skipped ?? (this.questionResult.skipped_reasons?.length || 0);
+  }
+
+  get questionFailedCount(): number {
+    if (!this.questionResult) return 0;
+    return this.questionResult.failed ?? (this.questionResult.errors?.length || 0);
+  }
+
+  get questionTotalCount(): number {
+    if (!this.questionResult) return 0;
+    return this.questionResult.total ?? ((this.questionResult.created || 0) + this.questionSkippedCount + this.questionFailedCount);
+  }
 
   onStudentFile(e: Event): void {
     this.studentFile = (e.target as HTMLInputElement).files?.[0] || null;
+    this.studentResult = null;
+    this.studentError = '';
   }
 
   onQuestionFile(e: Event): void {
     this.questionFile = (e.target as HTMLInputElement).files?.[0] || null;
+    this.questionResult = null;
+    this.questionError = '';
   }
 
   async downloadTemplate(kind: 'students' | 'questions'): Promise<void> {
@@ -84,9 +171,12 @@ export class AdminBulkImportComponent {
   async uploadStudents(): Promise<void> {
     if (!this.studentFile) return;
     this.importingStudents = true;
+    this.studentError = '';
     try {
       this.studentResult = await this.adminService.bulkImportStudents(this.studentFile);
       this.changed.emit();
+    } catch (e: any) {
+      this.studentError = e?.error?.detail || e?.message || 'Student import failed.';
     } finally {
       this.importingStudents = false;
     }
@@ -95,9 +185,15 @@ export class AdminBulkImportComponent {
   async uploadQuestions(): Promise<void> {
     if (!this.questionFile) return;
     this.importingQuestions = true;
+    this.questionError = '';
     try {
-      this.questionResult = await this.adminService.bulkImportQuestions(this.questionFile);
+      this.questionResult = await this.adminService.bulkImportQuestions(
+        this.questionFile,
+        this.selectedQuestionGroupId || null
+      );
       this.changed.emit();
+    } catch (e: any) {
+      this.questionError = e?.error?.detail || e?.message || 'Question import failed.';
     } finally {
       this.importingQuestions = false;
     }

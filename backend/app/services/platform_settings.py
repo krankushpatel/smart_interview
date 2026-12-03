@@ -122,31 +122,39 @@ def _read_env_keys() -> Dict[str, str]:
     return out
 
 
-def _write_env_keys(updates: Dict[str, str]) -> None:
+def _write_raw_env(env_updates: Dict[str, str]) -> None:
+    """Upsert arbitrary KEY=VALUE pairs into root .env and os.environ."""
     env_path: Path = ROOT_DIR / ".env"
     if not env_path.exists():
+        for key, val in env_updates.items():
+            os.environ[key] = str(val).strip()
         return
     lines = env_path.read_text(encoding="utf-8").splitlines()
-    env_updates = {API_KEY_ENV_MAP[k]: str(v).strip() for k, v in updates.items() if k in API_KEY_ENV_MAP}
+    cleaned = {str(k).strip(): str(v).strip() for k, v in env_updates.items() if str(k).strip()}
 
     out = []
     seen = set()
     for line in lines:
         if "=" in line and not line.strip().startswith("#"):
             key = line.split("=", 1)[0].strip()
-            if key in env_updates:
-                out.append(f"{key}={env_updates[key]}")
-                os.environ[key] = env_updates[key]
+            if key in cleaned:
+                out.append(f"{key}={cleaned[key]}")
+                os.environ[key] = cleaned[key]
                 seen.add(key)
                 continue
         out.append(line)
 
-    for key, val in env_updates.items():
+    for key, val in cleaned.items():
         if key not in seen:
             out.append(f"{key}={val}")
             os.environ[key] = val
 
     env_path.write_text("\n".join(out) + "\n", encoding="utf-8")
+
+
+def _write_env_keys(updates: Dict[str, str]) -> None:
+    env_updates = {API_KEY_ENV_MAP[k]: str(v).strip() for k, v in updates.items() if k in API_KEY_ENV_MAP}
+    _write_raw_env(env_updates)
 
     token = env_updates.get("NGROK_AUTHTOKEN", "").strip()
     if token:
@@ -154,10 +162,18 @@ def _write_env_keys(updates: Dict[str, str]) -> None:
         ngrok_cfg.write_text(f'version: "2"\nauthtoken: {token}\n', encoding="utf-8")
 
 
+def _env_int(key: str, default: int, lo: int, hi: int) -> int:
+    raw = os.getenv(key, "").strip()
+    if raw.isdigit():
+        return max(lo, min(hi, int(raw)))
+    return default
+
+
 def get_env_defaults() -> Dict[str, Any]:
     return PlatformSettingsPayload(
         stt_provider="whisper" if settings.stt_provider == "whisper" else "deepgram",
         deepgram_model="nova-2" if settings.deepgram_model == "nova-2" else "nova-3",
+        bot_max_concurrent=_env_int("BOT_MAX_CONCURRENT", 5, 1, 50),
         **_read_env_keys(),
     ).model_dump()
 
@@ -201,6 +217,7 @@ def save_platform_settings(payload: PlatformSettingsPayload, updated_by: str) ->
 
     api_updates = {k: str(data.pop(k, "") or "") for k in list(API_KEY_ENV_MAP.keys())}
     _write_env_keys(api_updates)
+    _write_raw_env({"BOT_MAX_CONCURRENT": str(int(data.get("bot_max_concurrent") or 5))})
 
     db = get_db()
     db.platform_settings.update_one(

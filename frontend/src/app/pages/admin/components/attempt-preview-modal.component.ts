@@ -2,7 +2,7 @@ import { Component, EventEmitter, Input, OnChanges, Output, inject } from '@angu
 import { CommonModule } from '@angular/common';
 import { AdminService } from '../../../services/admin.service';
 import { formatProctorEventLabel } from '../../../services/proctor-engine.service';
-import { VideoModalComponent } from './video-modal.component';
+import { VideoModalComponent, formatMediaDuration } from './video-modal.component';
 import { environment } from '../../../../environments/environment';
 
 @Component({
@@ -76,16 +76,36 @@ import { environment } from '../../../../environments/environment';
                 <div class="media-card">
                   <strong>Webcam Recording</strong>
                   <span class="muted" *ngIf="!details.recordings?.length">No video</span>
-                  <button type="button" class="btn-sm primary" *ngFor="let v of details.recordings" (click)="playVideo(v.video_file, 'Webcam Recording')">
-                    ▶ Play
-                  </button>
+                  <div class="rec-row" *ngFor="let v of details.recordings">
+                    <div class="rec-meta">
+                      <span>Duration: <strong>{{ formatDuration(v.duration_sec) }}</strong></span>
+                      <span *ngIf="v.size_mb"> &middot; {{ v.size_mb }} MB</span>
+                      <span class="aud-tag" [class.off]="v.has_audio === false" *ngIf="v.has_audio !== undefined">
+                        &middot; {{ v.has_audio ? 'Audio OK' : 'No Audio' }}
+                      </span>
+                      <span class="aud-tag off" *ngIf="v.corrupted"> &middot; File Corrupted</span>
+                    </div>
+                    <button type="button" class="btn-sm primary" (click)="playVideo(v.video_file, 'Webcam Recording', v.duration_sec)">
+                      ▶ Play ({{ formatDuration(v.duration_sec) }})
+                    </button>
+                  </div>
                 </div>
                 <div class="media-card">
                   <strong>Screen Recording</strong>
                   <span class="muted" *ngIf="!details.screen_recordings?.length">No recording</span>
-                  <button type="button" class="btn-sm primary" *ngFor="let v of details.screen_recordings" (click)="playVideo(v.video_file, 'Screen Recording')">
-                    ▶ Play
-                  </button>
+                  <div class="rec-row" *ngFor="let v of details.screen_recordings">
+                    <div class="rec-meta">
+                      <span>Duration: <strong>{{ formatDuration(v.duration_sec) }}</strong></span>
+                      <span *ngIf="v.size_mb"> &middot; {{ v.size_mb }} MB</span>
+                      <span class="aud-tag" [class.off]="v.has_audio === false" *ngIf="v.has_audio !== undefined">
+                        &middot; {{ v.has_audio ? 'Audio OK' : 'No Audio' }}
+                      </span>
+                      <span class="aud-tag off" *ngIf="v.corrupted"> &middot; File Corrupted</span>
+                    </div>
+                    <button type="button" class="btn-sm primary" (click)="playVideo(v.video_file, 'Screen Recording', v.duration_sec)">
+                      ▶ Play ({{ formatDuration(v.duration_sec) }})
+                    </button>
+                  </div>
                 </div>
               </div>
 
@@ -121,7 +141,13 @@ import { environment } from '../../../../environments/environment';
       </div>
     </div>
 
-    <app-video-modal [open]="!!videoUrl" [videoUrl]="videoUrl" [title]="videoTitle" (closed)="videoUrl = ''"></app-video-modal>
+    <app-video-modal
+      [open]="!!videoUrl"
+      [videoUrl]="videoUrl"
+      [title]="videoTitle"
+      [durationSec]="videoDurationSec"
+      (closed)="videoUrl = ''; videoDurationSec = 0"
+    ></app-video-modal>
 
     <div class="lb-backdrop" *ngIf="lightboxUrl" (click)="lightboxUrl = ''">
       <img [src]="lightboxUrl" alt="Snapshot" />
@@ -142,8 +168,11 @@ import { environment } from '../../../../environments/environment';
     .q-row { margin-bottom: 4px; }
     .a-row { color: var(--text-secondary); }
     .fb-row { margin-top: 4px; color: var(--accent); font-style: italic; }
-    .media-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; }
+    .media-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
     .media-card { padding: 12px; border-radius: 8px; background: var(--bg-secondary); border: 1px solid var(--border-color); display: flex; flex-direction: column; gap: 8px; }
+    .rec-row { display: flex; flex-direction: column; gap: 6px; }
+    .rec-meta { font-size: 0.78rem; color: var(--text-secondary); }
+    .aud-tag { color: #10b981; font-weight: 600; &.off { color: #f59e0b; } }
     .sub-sec { margin-top: 14px; }
     .ev-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; margin-top: 8px; }
     .ev-card { padding: 8px; border-radius: 8px; background: var(--bg-secondary); border: 1px solid var(--border-color); text-align: center; img { width: 100%; margin-top: 6px; border-radius: 6px; cursor: pointer; } }
@@ -169,6 +198,7 @@ export class AttemptPreviewModalComponent implements OnChanges {
   details: any = null;
   videoUrl = '';
   videoTitle = '';
+  videoDurationSec = 0;
   lightboxUrl = '';
   sections = { eval: true, answers: true, media: true, proctor: true };
 
@@ -189,9 +219,11 @@ export class AttemptPreviewModalComponent implements OnChanges {
   }
 
   readonly formatEventLabel = formatProctorEventLabel;
+  readonly formatDuration = formatMediaDuration;
 
-  playVideo(filePath: string, title: string): void {
+  playVideo(filePath: string, title: string, durationSec = 0): void {
     this.videoTitle = title;
+    this.videoDurationSec = Number(durationSec || 0);
     this.videoUrl = filePath.startsWith('http') ? filePath : `${this.apiUrl}/uploads/${filePath}`;
   }
 }

@@ -69,6 +69,11 @@ export class ExamRunnerComponent implements OnInit, OnDestroy {
   screenSharedLive = false;
   screenShareRequiredStopped = false;
   screenShareErr = '';
+  fullscreenRequired = false;
+  isFullscreenLocked = false;
+  fullscreenLockEverEntered = false;
+  focusLostBlocked = false;
+  private timerStartedOnce = false;
 
   private timerRef: any = null;
   private evalPollRef: any = null;
@@ -78,6 +83,7 @@ export class ExamRunnerComponent implements OnInit, OnDestroy {
   private screenRecorder: MediaRecorder | null = null;
   private camChunks: Blob[] = [];
   private screenChunks: Blob[] = [];
+  private screenClonedAudioTracks: MediaStreamTrack[] = [];
   private examStartedAt = 0;
   private recordingsUploaded = false;
   private speechRec: any = null;
@@ -194,6 +200,10 @@ export class ExamRunnerComponent implements OnInit, OnDestroy {
   async ngOnInit(): Promise<void> {
     this.examStartedAt = Date.now();
     this.timeLeft = this.questionSeconds;
+    this.proctor.setExamUiLocked(true);
+    this.fullscreenRequired = !this.proctor.isMobileDevice();
+    this.isFullscreenLocked = !!document.fullscreenElement;
+    this.fullscreenLockEverEntered = this.isFullscreenLocked;
     try {
       this.camStream = await navigator.mediaDevices.getUserMedia({
         video: { facingMode: 'user' },
@@ -201,9 +211,27 @@ export class ExamRunnerComponent implements OnInit, OnDestroy {
       });
     } catch {
       try {
-        this.camStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' }, audio: false });
-      } catch {}
+        this.camStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+      } catch {
+        let vidStream: MediaStream | null = null;
+        let audStream: MediaStream | null = null;
+        try {
+          vidStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' }, audio: false });
+        } catch {}
+        try {
+          audStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+        } catch {}
+        if (vidStream || audStream) {
+          this.camStream = new MediaStream([
+            ...(vidStream?.getVideoTracks() || []),
+            ...(audStream?.getAudioTracks() || []),
+          ]);
+        }
+      }
     }
+    this.camStream?.getAudioTracks().forEach((t) => {
+      t.enabled = true;
+    });
 
     if (this.camStream && this.examVideoRef?.nativeElement) {
       const videoEl = this.examVideoRef.nativeElement;
@@ -254,12 +282,50 @@ export class ExamRunnerComponent implements OnInit, OnDestroy {
       onTerminate: (reason) => {
         this.terminateExamWithReason(reason);
       },
+      onFullscreenChange: (locked) => {
+        this.isFullscreenLocked = locked;
+        if (locked) {
+          this.fullscreenLockEverEntered = true;
+          this.focusLostBlocked = false;
+          if (!this.timerStartedOnce) {
+            this.timerStartedOnce = true;
+            this.startTimer();
+          }
+        }
+        this.cdr.detectChanges();
+      },
+      onFocusChange: (hasFocus) => {
+        this.focusLostBlocked = !hasFocus;
+        this.cdr.detectChanges();
+      },
     });
-    this.startTimer();
+    if (!this.fullscreenRequired || this.isFullscreenLocked) {
+      this.timerStartedOnce = true;
+      this.startTimer();
+    }
+  }
+
+  async lockFullscreenNow(): Promise<void> {
+    this.focusLostBlocked = false;
+    const locked = await this.proctor.enterStrictFullscreen();
+    this.isFullscreenLocked = locked;
+    if (locked) {
+      this.fullscreenLockEverEntered = true;
+      if (!this.timerStartedOnce) {
+        this.timerStartedOnce = true;
+        this.startTimer();
+      }
+    }
+    this.cdr.detectChanges();
   }
 
   ngOnDestroy(): void {
     this.cleanup();
+  }
+
+  async logout(): Promise<void> {
+    this.cleanup();
+    await this.auth.logout(true);
   }
 
   private startTimer(reset = true): void {
@@ -630,7 +696,17 @@ export class ExamRunnerComponent implements OnInit, OnDestroy {
     this.screenShareRequiredStopped = false;
     this.screenShareErr = '';
     if (this.recordScreen && !this.screenRecorder) {
-      this.screenRecorder = this.startMediaRecorder(stream, this.screenChunks);
+      const recTracks: MediaStreamTrack[] = [...stream.getVideoTracks()];
+      const liveMic = this.camStream?.getAudioTracks().find((t) => t.readyState === 'live');
+      if (liveMic) {
+        try {
+          const clonedMic = liveMic.clone();
+          clonedMic.enabled = true;
+          this.screenClonedAudioTracks.push(clonedMic);
+          recTracks.push(clonedMic);
+        } catch {}
+      }
+      this.screenRecorder = this.startMediaRecorder(new MediaStream(recTracks), this.screenChunks);
     }
     if (username) {
       this.webrtc.attachStream(stream, 'screen');
@@ -669,27 +745,40 @@ export class ExamRunnerComponent implements OnInit, OnDestroy {
       this.bindScreenStream(this.initialScreenStream, tenantId, username);
       return;
     }
-    const res = await this.proctor.requestEntireScreenStream();
-    if (res.stream) {
-      this.bindScreenStream(res.stream, tenantId, username);
-    } else if (res.error) {
-      this.screenSharedLive = false;
-      this.screenShareRequiredStopped = true;
-      this.screenShareErr = res.error;
+    this.proctor.setFocusCheckSuppressed(true);
+    try {
+      const res = await this.proctor.requestEntireScreenStream();
+      if (res.stream) {
+        this.bindScreenStream(res.stream, tenantId, username);
+      } else if (res.error) {
+        this.screenSharedLive = false;
+        this.screenShareRequiredStopped = true;
+        this.screenShareErr = res.error;
+      }
+    } finally {
+      this.proctor.setFocusCheckSuppressed(false);
     }
   }
 
   async resumeScreenShare(): Promise<void> {
     this.screenShareErr = '';
-    const res = await this.proctor.requestEntireScreenStream();
-    if (res.error) {
-      this.screenShareErr = res.error;
-      return;
-    }
-    if (res.stream) {
-      const tid = this.tenantId || this.auth.getTenantId();
-      const uname = this.username || this.auth.getUsername() || '';
-      this.bindScreenStream(res.stream, tid, uname);
+    this.proctor.setFocusCheckSuppressed(true);
+    try {
+      const res = await this.proctor.requestEntireScreenStream();
+      if (res.error) {
+        this.screenShareErr = res.error;
+        return;
+      }
+      if (res.stream) {
+        const tid = this.tenantId || this.auth.getTenantId();
+        const uname = this.username || this.auth.getUsername() || '';
+        this.bindScreenStream(res.stream, tid, uname);
+        if (this.fullscreenRequired && !document.fullscreenElement) {
+          await this.lockFullscreenNow();
+        }
+      }
+    } finally {
+      this.proctor.setFocusCheckSuppressed(false);
     }
   }
 
@@ -808,6 +897,12 @@ export class ExamRunnerComponent implements OnInit, OnDestroy {
     if (this.screenStream) {
       this.screenStream.getTracks().forEach((t) => t.stop());
       this.screenStream = null;
+    }
+    if (this.screenClonedAudioTracks.length) {
+      this.screenClonedAudioTracks.forEach((t) => {
+        try { t.stop(); } catch {}
+      });
+      this.screenClonedAudioTracks = [];
     }
   }
 }

@@ -33,6 +33,9 @@
   let currentSegmentIndex = -1;
   let segmentStartedAt = 0;
 
+  let sessionRecorder = null;
+  let sessionChunks = [];
+
   let lastSpeechAt = 0;
   let peakLevel = 0;
   let segmentMaxRms = 0;
@@ -112,6 +115,7 @@
       let sinkEl = null;
       try {
         sinkEl = document.createElement("audio");
+        sinkEl.__isAudioTapSink = true;
         sinkEl.muted = true;
         sinkEl.autoplay = true;
         sinkEl.srcObject = stream;
@@ -145,10 +149,21 @@
     }
   }
 
+  const hookedAddTrackStreams = new WeakSet();
   function tapStream(stream) {
     if (!stream || stream.__isAiInterviewerBot || typeof stream.getAudioTracks !== "function") return;
     for (const track of stream.getAudioTracks()) {
       tapAudioTrack(track);
+    }
+    if (!hookedAddTrackStreams.has(stream) && typeof stream.addEventListener === "function") {
+      hookedAddTrackStreams.add(stream);
+      try {
+        stream.addEventListener("addtrack", (ev) => {
+          if (ev && ev.track && ev.track.kind === "audio") {
+            tapAudioTrack(ev.track);
+          }
+        });
+      } catch (_) {}
     }
   }
 
@@ -181,8 +196,22 @@
   }
 
   // -------------------------------------------------------------------------
-  // Hook 2: HTMLMediaElement.srcObject setter (catches remote <audio>/<video>)
+  // Hook 2: HTMLMediaElement.srcObject + play() + periodic DOM audio scan
+  // Catches remote <audio>/<video> even if muted initially (e.g., Teams/Meet)
   // -------------------------------------------------------------------------
+  function tryTapMediaElement(el) {
+    if (!el || el.__isAiInterviewerBot || el.__isAudioTapSink) return;
+    try {
+      if (el.hasAttribute && el.hasAttribute("data-ai-bot-virtual-preview")) return;
+      const val = el.srcObject;
+      if (val && typeof val.getAudioTracks === "function") {
+        if (el.tagName === "AUDIO" || !el.muted || val.getAudioTracks().some((t) => !t.__isAiInterviewerBot)) {
+          tapStream(val);
+        }
+      }
+    } catch (_) {}
+  }
+
   try {
     const desc = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "srcObject");
     if (desc && desc.set && desc.get) {
@@ -193,16 +222,30 @@
           return desc.get.call(this);
         },
         set(val) {
-          if (val && typeof val.getAudioTracks === "function") {
-            if (!this.muted && !this.__isAiInterviewerBot) {
-              tapStream(val);
-            }
-          }
-          return desc.set.call(this, val);
+          const res = desc.set.call(this, val);
+          tryTapMediaElement(this);
+          return res;
         },
       });
     }
+    const origPlay = HTMLMediaElement.prototype.play;
+    if (typeof origPlay === "function") {
+      HTMLMediaElement.prototype.play = function (...args) {
+        tryTapMediaElement(this);
+        return origPlay.apply(this, args);
+      };
+    }
   } catch (e) {}
+
+  setInterval(() => {
+    try {
+      if (typeof document === "undefined") return;
+      document.querySelectorAll("audio, video").forEach((el) => tryTapMediaElement(el));
+      if (audioCtx && audioCtx.state === "suspended") {
+        audioCtx.resume().catch(() => {});
+      }
+    } catch (_) {}
+  }, 1500);
 
   // -------------------------------------------------------------------------
   // Hook 3: AudioNode.prototype.connect(ctx.destination) — ZOOM WEB WASM AUDIO!
@@ -387,6 +430,52 @@
         }
       } catch (e) {}
       return null;
+    },
+
+    startSessionAudio() {
+      if (!ensureAudioGraph()) return { ok: false };
+      if (sessionRecorder && sessionRecorder.state === "recording") {
+        return { ok: true, alreadyRecording: true };
+      }
+      sessionChunks = [];
+      const mimeType = pickMimeType();
+      try {
+        sessionRecorder = mimeType
+          ? new MediaRecorder(mixerDest.stream, { mimeType, audioBitsPerSecond: 64000 })
+          : new MediaRecorder(mixerDest.stream);
+        sessionRecorder.ondataavailable = (ev) => {
+          if (ev.data && ev.data.size > 0) sessionChunks.push(ev.data);
+        };
+        sessionRecorder.start(1000);
+        return { ok: true };
+      } catch (e) {
+        return { ok: false, error: String(e) };
+      }
+    },
+
+    stopSessionAudio() {
+      return new Promise((resolve) => {
+        if (!sessionRecorder || sessionRecorder.state === "inactive") {
+          resolve({ ok: false, sizeBytes: 0, base64: "" });
+          return;
+        }
+        const mimeType = sessionRecorder.mimeType || "audio/webm";
+        sessionRecorder.onstop = async () => {
+          try {
+            const blob = new Blob(sessionChunks, { type: mimeType });
+            const b64 = blob.size > 0 ? await blobToBase64(blob) : "";
+            sessionChunks = [];
+            resolve({ ok: blob.size > 0, sizeBytes: blob.size, base64: b64 });
+          } catch (e) {
+            resolve({ ok: false, sizeBytes: 0, base64: "" });
+          }
+        };
+        try {
+          sessionRecorder.stop();
+        } catch (e) {
+          resolve({ ok: false, sizeBytes: 0, base64: "" });
+        }
+      });
     },
   };
 })();

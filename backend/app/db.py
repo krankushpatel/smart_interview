@@ -60,6 +60,19 @@ def ensure_indexes() -> None:
 
         # Tenant-scoped collections (strict company/college isolation)
         db.questions.create_index([("tenant_id", ASCENDING), ("question_id", ASCENDING)], unique=True)
+        # Backfill normalized question text on legacy records and enforce org-wide uniqueness
+        for q in db.questions.find({"question_norm": {"$exists": False}}, {"_id": 1, "question": 1}):
+            norm = " ".join((q.get("question") or "").strip().lower().split())
+            if norm:
+                db.questions.update_one({"_id": q["_id"]}, {"$set": {"question_norm": norm}})
+        try:
+            db.questions.create_index(
+                [("tenant_id", ASCENDING), ("question_norm", ASCENDING)],
+                unique=True,
+                partialFilterExpression={"question_norm": {"$type": "string"}},
+            )
+        except PyMongoError as idx_exc:
+            log.warning("Unique question_norm index creation skipped (legacy duplicates present): %s", idx_exc)
         db.categories.create_index([("tenant_id", ASCENDING), ("name", ASCENDING)], unique=True)
         db.classes.create_index([("tenant_id", ASCENDING), ("name", ASCENDING)], unique=True)
         db.timetables.create_index([("tenant_id", ASCENDING), ("target_id", ASCENDING)], unique=True)

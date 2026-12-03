@@ -1,10 +1,11 @@
 import { Component, EventEmitter, HostListener, Input, OnChanges, Output, inject } from '@angular/core';
 import { CommonModule } from '@angular/common';
-import { AdminService, CategoryOption, StudentProfileResponse, StudentRow } from '../../../services/admin.service';
+import { AdminService, CategoryOption, DifficultyCounts, QuestionAvailability, StudentProfileResponse, StudentRow } from '../../../services/admin.service';
 import { PdfGeneratorService } from '../../../services/pdf-generator.service';
 import { environment } from '../../../../environments/environment';
 import { ConfirmDeleteModalComponent } from './confirm-delete-modal.component';
 import { CategoryPickerComponent } from './category-picker.component';
+import { QuestionLevelConfigComponent, getQuestionDistributionError } from './question-level-config.component';
 import { AttemptPreviewModalComponent } from './attempt-preview-modal.component';
 
 @Component({
@@ -14,6 +15,7 @@ import { AttemptPreviewModalComponent } from './attempt-preview-modal.component'
     CommonModule,
     ConfirmDeleteModalComponent,
     CategoryPickerComponent,
+    QuestionLevelConfigComponent,
     AttemptPreviewModalComponent,
   ],
   template: `
@@ -72,16 +74,50 @@ import { AttemptPreviewModalComponent } from './attempt-preview-modal.component'
             </div>
           </div>
 
-          <!-- Preferred Categories -->
+          <!-- Preferred Categories & Difficulty Distribution -->
           <div class="section-card">
-            <h5 style="margin-bottom: 10px;">Preferred Categories / Topics</h5>
+            <div class="sec-head">
+              <h5>Question Topics &amp; Difficulty Levels (L1 / L2 / L3)</h5>
+              <span class="pill info" *ngIf="hasQuestionOverride">Custom Student Override</span>
+            </div>
             <app-category-picker
               [options]="categoryOptions"
               [(selected)]="selectedCatsList"
-              [showSaveButton]="true"
-              [saving]="savingCats"
-              (saveClicked)="saveCategories($event)"
+              (selectedChange)="onCategoriesChanged($event)"
+              [showSaveButton]="false"
             ></app-category-picker>
+
+            <app-question-level-config
+              [(totalQuestions)]="studentTotalQuestions"
+              [difficultyCounts]="studentDifficultyCounts"
+              (difficultyCountsChange)="studentDifficultyCounts = $event"
+              [availability]="availability"
+              [loadingAvailability]="loadingAvailability"
+              [showTotalInput]="true"
+            ></app-question-level-config>
+
+            <div class="msg-ok" *ngIf="catSaveMsg" style="margin-top: 8px;">{{ catSaveMsg }}</div>
+            <div class="msg-err" *ngIf="catSaveErr" style="margin-top: 8px; margin-bottom: 0;">{{ catSaveErr }}</div>
+
+            <div class="cat-save-bar">
+              <button
+                type="button"
+                class="btn-sm"
+                *ngIf="hasQuestionOverride"
+                [disabled]="savingCats"
+                (click)="resetQuestionOverride()"
+              >
+                Reset Question Defaults
+              </button>
+              <button
+                type="button"
+                class="btn-sm primary"
+                [disabled]="savingCats || !!studentDistError"
+                (click)="saveCategoriesAndLevels()"
+              >
+                {{ savingCats ? 'Saving...' : 'Save Topics & Levels' }}
+              </button>
+            </div>
           </div>
 
           <!-- Exam Schedule -->
@@ -171,6 +207,8 @@ import { AttemptPreviewModalComponent } from './attempt-preview-modal.component'
     .head-actions { display: flex; gap: 8px; flex-wrap: wrap; }
     .loading-box { padding: 36px; text-align: center; color: var(--text-secondary); }
     .msg-err { padding: 10px 12px; border-radius: 8px; background: rgba(239,68,68,0.14); color: var(--danger); margin-bottom: 12px; }
+    .msg-ok { padding: 8px 12px; border-radius: 8px; background: rgba(16,185,129,0.14); color: #10b981; font-size: 0.84rem; }
+    .cat-save-bar { display: flex; justify-content: flex-end; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
     .ph-card { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; padding: 16px; border-radius: 12px; background: var(--bg-primary); border: 1px solid var(--border-color); margin-bottom: 14px; }
     .ph-avatar { width: 58px; height: 58px; border-radius: 50%; background: var(--accent); color: #fff; display: flex; align-items: center; justify-content: center; font-size: 1.5rem; font-weight: 800; flex-shrink: 0; overflow: hidden; transition: opacity 0.22s ease, transform 0.22s ease, box-shadow 0.2s ease; img { width: 100%; height: 100%; object-fit: cover; } &.clickable { cursor: zoom-in; &:hover { transform: scale(1.06); box-shadow: 0 0 0 3px rgba(59,130,246,0.45); } } &.faded { opacity: 0.2; transform: scale(0.92); } }
     .wa-photo-backdrop { position: fixed; inset: 0; background: rgba(2,6,23,0.9); backdrop-filter: blur(6px); display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 20px; z-index: 280; animation: waFadeIn 0.18s ease-out; }
@@ -224,6 +262,18 @@ export class StudentProfileModalComponent implements OnChanges {
   data: StudentProfileResponse | null = null;
   categoryOptions: CategoryOption[] = [];
   selectedCatsList: string[] = [];
+  studentTotalQuestions = 10;
+  studentDifficultyCounts: DifficultyCounts = { Easy: 0, Medium: 0, Hard: 0 };
+  hasQuestionOverride = false;
+  availability: QuestionAvailability | null = null;
+  loadingAvailability = false;
+  catSaveMsg = '';
+  catSaveErr = '';
+  private availSeq = 0;
+
+  get studentDistError(): string {
+    return getQuestionDistributionError(this.studentTotalQuestions, this.studentDifficultyCounts, this.availability);
+  }
 
   @HostListener('document:keydown.escape')
   onEscapeKey(): void {
@@ -249,10 +299,22 @@ export class StudentProfileModalComponent implements OnChanges {
     if (!this.username) return;
     this.loading = true;
     this.err = '';
+    this.catSaveMsg = '';
+    this.catSaveErr = '';
     try {
       this.data = await this.adminService.getStudentProfile(this.username);
       this.categoryOptions = this.data.category_options || (this.data.available_categories || []).map((c) => ({ name: c, class_names: ['General'] }));
       this.selectedCatsList = [...(this.data.profile.preferred_categories || [])];
+      const eff = this.data.effective_settings;
+      const dc = eff?.difficulty_counts || this.data.profile.difficulty_counts || { Easy: 0, Medium: 0, Hard: 0 };
+      this.studentTotalQuestions = Number(eff?.total_questions || this.data.profile.total_questions || 10);
+      this.studentDifficultyCounts = {
+        Easy: Number(dc.Easy || 0),
+        Medium: Number(dc.Medium || 0),
+        Hard: Number(dc.Hard || 0),
+      };
+      this.hasQuestionOverride = Boolean(eff?.has_student_question_override);
+      this.availability = this.data.question_availability || null;
     } catch (e: any) {
       this.err = e?.error?.detail || 'Could not load student profile.';
     } finally {
@@ -260,15 +322,77 @@ export class StudentProfileModalComponent implements OnChanges {
     }
   }
 
-  async saveCategories(nextCats: string[]): Promise<void> {
+  onCategoriesChanged(cats: string[]): void {
+    this.selectedCatsList = cats;
+    this.catSaveMsg = '';
+    this.catSaveErr = '';
+    void this.refreshAvailability(cats);
+  }
+
+  private async refreshAvailability(cats: string[]): Promise<void> {
     if (!this.data) return;
+    const seq = ++this.availSeq;
+    this.loadingAvailability = true;
+    try {
+      const res = await this.adminService.getQuestionAvailability({
+        group_id: this.data.profile.group_id || null,
+        selected_categories: cats || [],
+        student_username: this.data.profile.username,
+      });
+      if (seq === this.availSeq) {
+        this.availability = res;
+      }
+    } catch {
+      if (seq === this.availSeq) {
+        this.availability = null;
+      }
+    } finally {
+      if (seq === this.availSeq) {
+        this.loadingAvailability = false;
+      }
+    }
+  }
+
+  async saveCategoriesAndLevels(): Promise<void> {
+    if (!this.data) return;
+    const dErr = this.studentDistError;
+    if (dErr) {
+      this.catSaveErr = dErr;
+      return;
+    }
     this.savingCats = true;
+    this.catSaveMsg = '';
+    this.catSaveErr = '';
     try {
       await this.adminService.updateStudent(this.data.profile.username, {
-        preferred_categories: nextCats,
+        preferred_categories: this.selectedCatsList,
+        total_questions: this.studentTotalQuestions,
+        difficulty_counts: this.studentDifficultyCounts,
       });
       await this.loadProfile();
+      this.catSaveMsg = 'Question topics and difficulty distribution saved.';
       this.updated.emit();
+    } catch (e: any) {
+      this.catSaveErr = e?.error?.detail?.[0]?.msg || e?.error?.detail || 'Could not save topics & difficulty settings.';
+    } finally {
+      this.savingCats = false;
+    }
+  }
+
+  async resetQuestionOverride(): Promise<void> {
+    if (!this.data) return;
+    this.savingCats = true;
+    this.catSaveMsg = '';
+    this.catSaveErr = '';
+    try {
+      await this.adminService.updateStudent(this.data.profile.username, {
+        clear_question_override: true,
+      });
+      await this.loadProfile();
+      this.catSaveMsg = 'Question count & difficulty override reset to defaults.';
+      this.updated.emit();
+    } catch (e: any) {
+      this.catSaveErr = e?.error?.detail || 'Could not reset question settings.';
     } finally {
       this.savingCats = false;
     }

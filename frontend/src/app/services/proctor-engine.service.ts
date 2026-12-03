@@ -30,10 +30,27 @@ export class ProctorEngineService {
   private lastAlertTime = new Map<string, number>();
   private videoEl: HTMLVideoElement | null = null;
   private monitorInterval: any = null;
+  private blurTimer: any = null;
   private isFullscreenActive = false;
+  private suppressFocusCheck = false;
+  public examUiLocked = false;
 
   private onWarningCb?: (msg: string, count: number, max: number) => void;
   private onTerminateCb?: (reason: string) => void;
+  private onFullscreenChangeCb?: (inFullscreen: boolean) => void;
+  private onFocusChangeCb?: (hasFocus: boolean) => void;
+
+  setExamUiLocked(locked: boolean): void {
+    this.examUiLocked = locked;
+  }
+
+  setFocusCheckSuppressed(suppressed: boolean): void {
+    this.suppressFocusCheck = suppressed;
+    if (suppressed && this.blurTimer) {
+      clearTimeout(this.blurTimer);
+      this.blurTimer = null;
+    }
+  }
 
   start(opts: {
     sessionId: string;
@@ -42,6 +59,8 @@ export class ProctorEngineService {
     videoElement?: HTMLVideoElement | null;
     onWarning: (msg: string, count: number, max: number) => void;
     onTerminate: (reason: string) => void;
+    onFullscreenChange?: (inFullscreen: boolean) => void;
+    onFocusChange?: (hasFocus: boolean) => void;
   }): void {
     if (this.active) this.stop();
     this.active = true;
@@ -53,10 +72,13 @@ export class ProctorEngineService {
     this.videoEl = opts.videoElement || null;
     this.onWarningCb = opts.onWarning;
     this.onTerminateCb = opts.onTerminate;
+    this.onFullscreenChangeCb = opts.onFullscreenChange;
+    this.onFocusChangeCb = opts.onFocusChange;
+    this.isFullscreenActive = !!document.fullscreenElement;
 
     this.attachListeners();
     if (this.mode === 'portal' && !this.isMobileDevice()) {
-      this.requestFullscreen();
+      void this.enterStrictFullscreen();
     }
     this.startPeriodicChecks();
   }
@@ -100,22 +122,47 @@ export class ProctorEngineService {
 
   stop(): void {
     this.active = false;
+    this.examUiLocked = false;
+    this.suppressFocusCheck = false;
     this.detachListeners();
+    if (this.blurTimer) {
+      clearTimeout(this.blurTimer);
+      this.blurTimer = null;
+    }
     if (this.monitorInterval) {
       clearInterval(this.monitorInterval);
       this.monitorInterval = null;
     }
+    try {
+      (navigator as any).keyboard?.unlock?.();
+    } catch {}
     if (document.fullscreenElement) {
       document.exitFullscreen?.().catch(() => {});
     }
+    this.isFullscreenActive = false;
     document.body.style.userSelect = '';
   }
 
-  private requestFullscreen(): void {
+  async enterStrictFullscreen(): Promise<boolean> {
     const el = document.documentElement;
-    el.requestFullscreen?.()
-      .then(() => (this.isFullscreenActive = true))
-      .catch(() => {});
+    if (!document.fullscreenElement) {
+      try {
+        await el.requestFullscreen?.({ navigationUI: 'hide' } as FullscreenOptions);
+      } catch {
+        try {
+          await el.requestFullscreen?.();
+        } catch {}
+      }
+    }
+    const locked = !!document.fullscreenElement;
+    this.isFullscreenActive = locked;
+    if (locked) {
+      try {
+        await (navigator as any).keyboard?.lock?.(['Escape', 'Tab', 'ContextMenu']);
+      } catch {}
+    }
+    this.ngZone.run(() => this.onFullscreenChangeCb?.(locked));
+    return locked;
   }
 
   private attachListeners(): void {
@@ -127,6 +174,9 @@ export class ProctorEngineService {
     document.addEventListener('keydown', this.onKeyDown, true);
     document.addEventListener('visibilitychange', this.onVisibilityChange);
     document.addEventListener('fullscreenchange', this.onFullscreenChange);
+    window.addEventListener('blur', this.onWindowBlur);
+    window.addEventListener('focus', this.onWindowFocus);
+    window.addEventListener('beforeunload', this.onBeforeUnload);
   }
 
   private detachListeners(): void {
@@ -137,6 +187,9 @@ export class ProctorEngineService {
     document.removeEventListener('keydown', this.onKeyDown, true);
     document.removeEventListener('visibilitychange', this.onVisibilityChange);
     document.removeEventListener('fullscreenchange', this.onFullscreenChange);
+    window.removeEventListener('blur', this.onWindowBlur);
+    window.removeEventListener('focus', this.onWindowFocus);
+    window.removeEventListener('beforeunload', this.onBeforeUnload);
   }
 
   private onContextMenu = (e: Event) => {
@@ -169,8 +222,9 @@ export class ProctorEngineService {
     if (
       e.key === 'F5' ||
       e.key === 'F11' ||
-      (ctrl && ['t', 'n', 'w', 'r', 'p', 'f', 's', 'u'].includes(k)) ||
-      (e.altKey && e.key === 'Tab')
+      (e.key === 'Tab' && (ctrl || e.altKey)) ||
+      (e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) ||
+      (ctrl && ['t', 'n', 'w', 'r', 'p', 'f', 's', 'u', 'l', 'k', '1', '2', '3', '4', '5', '6', '7', '8', '9'].includes(k))
     ) {
       e.preventDefault();
       this.reportViolation('tab_switch', `Blocked shortcut (${e.key})`, true);
@@ -178,20 +232,53 @@ export class ProctorEngineService {
   };
 
   private onVisibilityChange = () => {
-    if (!this.active || this.mode !== 'portal') return;
+    if (!this.active || this.mode !== 'portal' || this.suppressFocusCheck) return;
     if (document.hidden) {
+      this.ngZone.run(() => this.onFocusChangeCb?.(false));
       this.reportViolation('tab_switch', 'Switched tab or browser window', true);
+    } else if (document.hasFocus()) {
+      this.ngZone.run(() => this.onFocusChangeCb?.(true));
+    }
+  };
+
+  private onWindowBlur = () => {
+    if (!this.active || this.mode !== 'portal' || this.suppressFocusCheck) return;
+    if (this.blurTimer) clearTimeout(this.blurTimer);
+    this.blurTimer = setTimeout(() => {
+      if (this.active && this.mode === 'portal' && !this.suppressFocusCheck && !document.hasFocus()) {
+        this.ngZone.run(() => {
+          this.onFocusChangeCb?.(false);
+          this.reportViolation('tab_switch', 'Left exam window focus (switched tab/app or another screen)', true);
+        });
+      }
+    }, 250);
+  };
+
+  private onWindowFocus = () => {
+    if (this.blurTimer) {
+      clearTimeout(this.blurTimer);
+      this.blurTimer = null;
+    }
+    if (this.active) {
+      this.ngZone.run(() => this.onFocusChangeCb?.(true));
+    }
+  };
+
+  private onBeforeUnload = (e: BeforeUnloadEvent) => {
+    if (this.active && this.mode === 'portal') {
+      e.preventDefault();
+      e.returnValue = '';
     }
   };
 
   private onFullscreenChange = () => {
     if (!this.active || this.mode !== 'portal') return;
     const nowFull = !!document.fullscreenElement;
-    if (!nowFull && this.isFullscreenActive) {
+    if (!nowFull && this.isFullscreenActive && !this.suppressFocusCheck) {
       this.reportViolation('fullscreen_exit', 'Exited fullscreen mode', true);
-      setTimeout(() => this.active && this.requestFullscreen(), 800);
     }
     this.isFullscreenActive = nowFull;
+    this.ngZone.run(() => this.onFullscreenChangeCb?.(nowFull));
   };
 
   private startPeriodicChecks(): void {

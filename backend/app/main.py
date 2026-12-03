@@ -47,6 +47,8 @@ async def security_headers_middleware(request: Request, call_next):
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    if request.url.path.startswith(("/face-models", "/face-lib", "/meetings/face-register-page")):
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
     return response
 
 
@@ -57,6 +59,7 @@ face_models_dir = settings.uploads_dir.parents[1] / "frontend" / "src" / "assets
 if face_lib_dir.exists():
     app.mount("/face-lib", StaticFiles(directory=str(face_lib_dir)), name="face-lib")
 if face_models_dir.exists():
+    app.mount("/face-models/v2", StaticFiles(directory=str(face_models_dir)), name="face-models-v2")
     app.mount("/face-models", StaticFiles(directory=str(face_models_dir)), name="face-models")
 
 # Public & Auth routes

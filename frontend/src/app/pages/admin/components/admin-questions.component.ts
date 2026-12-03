@@ -17,22 +17,23 @@ import { environment } from '../../../../environments/environment';
           type="text"
           class="filter-select search-box"
           [(ngModel)]="searchText"
+          (ngModelChange)="onFilterChange()"
           placeholder="Search questions or keywords..."
         />
-        <select class="filter-select" *ngIf="!lockedGroupId" [(ngModel)]="filterGroup">
+        <select class="filter-select" *ngIf="!lockedGroupId" [(ngModel)]="filterGroup" (ngModelChange)="onFilterChange()">
           <option value="">All Groups &amp; Org-Wide</option>
           <option value="__org__">Org-Wide Only</option>
           <option *ngFor="let g of groups" [value]="g.group_id">{{ g.name }}</option>
         </select>
-        <select class="filter-select" [(ngModel)]="filterClass">
+        <select class="filter-select" [(ngModel)]="filterClass" (ngModelChange)="onFilterChange()">
           <option value="">All Classes / Subjects</option>
           <option *ngFor="let cl of classes" [value]="cl">{{ cl }}</option>
         </select>
-        <select class="filter-select" [(ngModel)]="filterCategory">
+        <select class="filter-select" [(ngModel)]="filterCategory" (ngModelChange)="onFilterChange()">
           <option value="">All Categories</option>
           <option *ngFor="let c of categories" [value]="c">{{ c }}</option>
         </select>
-        <select class="filter-select" [(ngModel)]="filterDifficulty">
+        <select class="filter-select" [(ngModel)]="filterDifficulty" (ngModelChange)="onFilterChange()">
           <option value="">All Difficulties</option>
           <option value="Easy">Easy</option>
           <option value="Medium">Medium</option>
@@ -43,7 +44,7 @@ import { environment } from '../../../../environments/environment';
       <div class="scope-bar" *ngIf="lockedGroupId">
         <span>Showing <strong>{{ filtered.length }}</strong> question{{ filtered.length === 1 ? '' : 's' }} for <strong>{{ lockedGroupName || lockedGroupId }}</strong></span>
         <label class="scope-check">
-          <input type="checkbox" [(ngModel)]="includeOrgWideInGroup" />
+          <input type="checkbox" [(ngModel)]="includeOrgWideInGroup" (ngModelChange)="onFilterChange()" />
           <span>Also include Org-Wide questions</span>
         </label>
       </div>
@@ -63,26 +64,68 @@ import { environment } from '../../../../environments/environment';
       <div *ngIf="filtered.length === 0" class="empty-state">
         {{ lockedGroupId ? 'No questions assigned to this group yet. Click "+ Add Question" to add or bulk import questions.' : 'No questions match your filters.' }}
       </div>
-      <div class="list-grid" *ngIf="filtered.length > 0">
-        <div class="item-card" *ngFor="let q of filtered; let i = index">
-          <div class="item-main">
-            <div class="title-row">
-              <strong>{{ i + 1 }}. {{ q.question }}</strong>
+      <ng-container *ngIf="filtered.length > 0">
+        <div class="pagination-bar">
+          <span class="page-summary">
+            Showing <strong>{{ rangeStart }}&ndash;{{ rangeEnd }}</strong> of <strong>{{ filtered.length }}</strong> questions
+          </span>
+          <div class="page-controls">
+            <label class="page-size-wrap">
+              <span>Per page:</span>
+              <select class="page-size-select" [ngModel]="pageSize" (ngModelChange)="onPageSizeChange($event)">
+                <option [ngValue]="50">50</option>
+                <option [ngValue]="100">100</option>
+                <option [ngValue]="200">200</option>
+              </select>
+            </label>
+            <div class="page-btns" *ngIf="totalPages > 1">
+              <button type="button" class="btn-sm" [disabled]="safePage <= 1" (click)="goToPage(safePage - 1)">Prev</button>
+              <ng-container *ngFor="let p of pageButtons">
+                <span class="page-ellipsis" *ngIf="p === -1">...</span>
+                <button
+                  *ngIf="p !== -1"
+                  type="button"
+                  class="btn-sm"
+                  [class.primary]="p === safePage"
+                  (click)="goToPage(p)"
+                >
+                  {{ p }}
+                </button>
+              </ng-container>
+              <button type="button" class="btn-sm" [disabled]="safePage >= totalPages" (click)="goToPage(safePage + 1)">Next</button>
             </div>
-            <div class="meta-pills">
-              <span class="pill" [class.group]="q.group_id">{{ q.group_name ? 'Group: ' + q.group_name : 'Org-Wide' }}</span>
-              <span class="pill">{{ q.class_name || 'General' }}</span>
-              <span class="pill">{{ q.category || 'General' }}</span>
-              <span class="pill">{{ q.difficulty }}</span>
-            </div>
-          </div>
-          <div class="item-actions">
-            <button type="button" class="btn-sm primary" *ngIf="q.image_url" (click)="openImagePreview(q.image_url!)">Image</button>
-            <button type="button" class="btn-sm" (click)="openEdit(q)">Edit</button>
-            <button type="button" class="btn-sm danger" (click)="askDelete(q)">Delete</button>
           </div>
         </div>
-      </div>
+
+        <div class="list-grid">
+          <div class="item-card" *ngFor="let q of pagedQuestions; let i = index">
+            <div class="item-main">
+              <div class="title-row">
+                <strong>{{ (safePage - 1) * pageSize + i + 1 }}. {{ q.question }}</strong>
+              </div>
+              <div class="meta-pills">
+                <span class="pill" [class.group]="q.group_id">{{ q.group_name ? 'Group: ' + q.group_name : 'Org-Wide' }}</span>
+                <span class="pill">{{ q.class_name || 'General' }}</span>
+                <span class="pill">{{ q.category || 'General' }}</span>
+                <span class="pill">{{ q.difficulty }}</span>
+              </div>
+            </div>
+            <div class="item-actions">
+              <button type="button" class="btn-sm primary" *ngIf="q.image_url" (click)="openImagePreview(q.image_url!)">Image</button>
+              <button type="button" class="btn-sm" (click)="openEdit(q)">Edit</button>
+              <button type="button" class="btn-sm danger" (click)="askDelete(q)">Delete</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="pagination-bar bottom" *ngIf="totalPages > 1">
+          <span class="page-summary">Page <strong>{{ safePage }}</strong> of <strong>{{ totalPages }}</strong></span>
+          <div class="page-btns">
+            <button type="button" class="btn-sm" [disabled]="safePage <= 1" (click)="goToPage(safePage - 1)">Prev</button>
+            <button type="button" class="btn-sm" [disabled]="safePage >= totalPages" (click)="goToPage(safePage + 1)">Next</button>
+          </div>
+        </div>
+      </ng-container>
     </div>
 
     <app-question-modal
@@ -131,7 +174,13 @@ import { environment } from '../../../../environments/environment';
     .pill { font-size: 0.74rem; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: var(--bg-secondary); border: 1px solid var(--border-color); color: var(--text-secondary); &.group { background: rgba(59,130,246,0.14); border-color: rgba(59,130,246,0.35); color: var(--accent); } }
     .item-actions { display: flex; gap: 8px; }
     .btn-primary { padding: 10px 18px; border: none; border-radius: 8px; background: var(--accent); color: #fff; font-weight: 600; cursor: pointer; }
-    .btn-sm { padding: 6px 12px; border: 1px solid var(--border-color); border-radius: 7px; background: var(--bg-secondary); color: var(--text-primary); font-weight: 600; cursor: pointer; &.primary { background: var(--accent); color: #fff; border-color: var(--accent); } &.danger { border-color: rgba(239,68,68,0.35); color: var(--danger); } }
+    .btn-sm { padding: 6px 12px; border: 1px solid var(--border-color); border-radius: 7px; background: var(--bg-secondary); color: var(--text-primary); font-weight: 600; cursor: pointer; &.primary { background: var(--accent); color: #fff; border-color: var(--accent); } &.danger { border-color: rgba(239,68,68,0.35); color: var(--danger); } &:disabled { opacity: 0.45; cursor: not-allowed; } }
+    .pagination-bar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 14px; padding-bottom: 12px; border-bottom: 1px solid var(--border-color); font-size: 0.85rem; color: var(--text-secondary); &.bottom { margin-bottom: 0; margin-top: 14px; padding-bottom: 0; padding-top: 12px; border-bottom: none; border-top: 1px solid var(--border-color); } }
+    .page-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
+    .page-size-wrap { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; }
+    .page-size-select { padding: 5px 8px; border-radius: 7px; border: 1px solid var(--border-color); background: var(--bg-primary); color: var(--text-primary); font-weight: 600; }
+    .page-btns { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+    .page-ellipsis { padding: 0 4px; color: var(--text-muted); }
     .empty-state { padding: 26px; text-align: center; color: var(--text-muted); border: 1px dashed var(--border-color); border-radius: 10px; }
     .img-modal-backdrop { position: fixed; inset: 0; background: rgba(2,6,23,0.82); display: flex; align-items: center; justify-content: center; padding: 16px; z-index: 260; }
     .img-modal-box { position: relative; max-width: 780px; width: 100%; background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: 12px; padding: 12px; img { width: 100%; max-height: 80vh; object-fit: contain; border-radius: 8px; display: block; } }
@@ -158,6 +207,8 @@ export class AdminQuestionsComponent implements OnInit {
   filterDifficulty = '';
   newCategory = '';
   newClass = '';
+  pageSize = 50;
+  currentPage = 1;
 
   showModal = false;
   editingQuestion: QuestionRow | null = null;
@@ -197,6 +248,57 @@ export class AdminQuestionsComponent implements OnInit {
       }
       return true;
     });
+  }
+
+  get totalPages(): number {
+    return Math.max(1, Math.ceil(this.filtered.length / this.pageSize));
+  }
+
+  get safePage(): number {
+    return Math.min(Math.max(1, this.currentPage), this.totalPages);
+  }
+
+  get rangeStart(): number {
+    if (this.filtered.length === 0) return 0;
+    return (this.safePage - 1) * this.pageSize + 1;
+  }
+
+  get rangeEnd(): number {
+    return Math.min(this.safePage * this.pageSize, this.filtered.length);
+  }
+
+  get pagedQuestions(): QuestionRow[] {
+    const start = (this.safePage - 1) * this.pageSize;
+    return this.filtered.slice(start, start + this.pageSize);
+  }
+
+  get pageButtons(): number[] {
+    const total = this.totalPages;
+    const current = this.safePage;
+    if (total <= 7) {
+      return Array.from({ length: total }, (_, idx) => idx + 1);
+    }
+    const pages: number[] = [1];
+    const start = Math.max(2, current - 1);
+    const end = Math.min(total - 1, current + 1);
+    if (start > 2) pages.push(-1);
+    for (let p = start; p <= end; p++) pages.push(p);
+    if (end < total - 1) pages.push(-1);
+    pages.push(total);
+    return pages;
+  }
+
+  onFilterChange(): void {
+    this.currentPage = 1;
+  }
+
+  onPageSizeChange(size: number): void {
+    this.pageSize = Number(size) || 50;
+    this.currentPage = 1;
+  }
+
+  goToPage(page: number): void {
+    this.currentPage = Math.min(Math.max(1, page), this.totalPages);
   }
 
   openAdd(): void {

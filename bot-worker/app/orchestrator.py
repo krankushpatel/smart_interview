@@ -140,6 +140,14 @@ class InterviewOrchestrator:
     def request_abort(self) -> None:
         self._abort_requested = True
 
+    async def force_abort_now(self) -> None:
+        """Immediately unblock any pending browser/lobby wait and tear down the browser."""
+        self._abort_requested = True
+        try:
+            await self.worker.stop()
+        except Exception:
+            pass
+
     async def send_proctor_chat(self, text: str) -> bool:
         """Allow Admin Live View ('Talk to Student') to post an immediate chat alert into the call."""
         if not self.adapter:
@@ -180,6 +188,8 @@ class InterviewOrchestrator:
         rec_path = self.config.uploads_dir / rec_rel
         screen_rel = f"recordings/{self.tenant_id}/screen_{self.session_id}.webm"
         screen_path = self.config.uploads_dir / screen_rel
+        aud_rel = f"recordings/{self.tenant_id}/aud_{self.session_id}.webm"
+        aud_path = self.config.uploads_dir / aud_rel
 
         records: List[QuestionAnswerRecord] = []
         pending_stt: List[tuple[QuestionAnswerRecord, asyncio.Task[TranscriptionResult]]] = []
@@ -192,6 +202,7 @@ class InterviewOrchestrator:
             await self.worker.start()
 
             self.adapter = create_adapter_for_url(self.meeting_url, self.worker, provider_hint=self.provider)
+            self.adapter.set_abort_check(lambda: self._abort_requested)
             first_topic = self.questions[0].category
             await self.worker.show_welcome(self.candidate_name, len(self.questions), topic=first_topic)
 
@@ -201,10 +212,22 @@ class InterviewOrchestrator:
                 lobby_timeout_sec=self.config.lobby_wait_timeout_sec,
             )
             if not joined:
-                final_status = "failed"
-                err_msg = f"Bot was not admitted into {self.provider} call."
-                await self._emit({"event": "status", "status": "failed"})
-                return InterviewResult(self.tenant_id, self.username, self.session_id, self.candidate_name, self.provider, "failed", error=err_msg, started_at=started_at, finished_at=time.time())
+                final_status = "aborted" if self._abort_requested else "failed"
+                reason_detail = getattr(self.adapter, "last_join_error", "") or ""
+                err_msg = (
+                    "Interview aborted before bot entered meeting."
+                    if self._abort_requested
+                    else (reason_detail or f"Bot was not admitted into {self.provider} call.")
+                )
+                self.status = final_status
+                await self._emit({
+                    "event": "completed",
+                    "status": final_status,
+                    "reason": err_msg,
+                    "error": err_msg,
+                    "answers": [],
+                })
+                return InterviewResult(self.tenant_id, self.username, self.session_id, self.candidate_name, self.provider, final_status, error=err_msg, started_at=started_at, finished_at=time.time())
 
             await self.worker.show_welcome(self.candidate_name, len(self.questions), topic=first_topic)
             shared = False
@@ -253,6 +276,8 @@ class InterviewOrchestrator:
 
             if self.config.record_camera:
                 await self.worker.start_candidate_video_recording(self.candidate_name, rec_path)
+            elif self.config.record_screen:
+                await self.worker.start_session_audio_recording()
             if self.config.record_screen:
                 await self.worker.start_screen_recording(screen_path)
 
@@ -331,8 +356,13 @@ class InterviewOrchestrator:
                     size_mb = round(float(vid_info.get("sizeBytes") or 0) / (1024 * 1024), 2)
 
             saved_screen_rel: Optional[str] = None
+            saved_audio_rel: Optional[str] = None
             screen_size_mb = 0.0
             if self.config.record_screen:
+                if not self.config.record_camera:
+                    saved_aud = await self.worker.stop_session_audio_recording(aud_path)
+                    if saved_aud:
+                        saved_audio_rel = aud_rel
                 scr_info = await self.worker.stop_screen_recording(screen_path)
                 if scr_info.get("saved_path"):
                     saved_screen_rel = screen_rel
@@ -366,6 +396,7 @@ class InterviewOrchestrator:
                 "event": "completed",
                 "status": final_status,
                 "video_file": saved_vid_rel,
+                "audio_file": saved_audio_rel,
                 "size_mb": size_mb,
                 "screen_file": saved_screen_rel,
                 "screen_size_mb": screen_size_mb,

@@ -86,8 +86,29 @@ class MultiTenantBotPool:
         with self._lock:
             self._prune_finished()
             existing = self._sessions.get(key)
+            new_sid = str(payload.get("session_id") or "").strip()
             if existing and existing.thread.is_alive():
-                return {"already_running": True, "session_id": existing.orchestrator.session_id}
+                if not new_sid or existing.orchestrator.session_id == new_sid:
+                    return {
+                        "already_running": True,
+                        "session_id": existing.orchestrator.session_id,
+                        "status": existing.orchestrator.status,
+                    }
+                # Old attempt/terminated bot for the same candidate is still unwinding:
+                # abort it immediately and unplug it so the new session starts cleanly.
+                existing.orchestrator.request_abort()
+                if existing.loop.is_running():
+                    try:
+                        asyncio.run_coroutine_threadsafe(existing.orchestrator.force_abort_now(), existing.loop)
+                    except Exception:
+                        pass
+                self._sessions.pop(key, None)
+            req_max = payload.get("max_concurrent")
+            if req_max is not None:
+                try:
+                    bot_settings.max_concurrent = max(1, min(50, int(req_max)))
+                except (TypeError, ValueError):
+                    pass
             if len(self._sessions) >= bot_settings.max_concurrent:
                 raise HTTPException(
                     status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -198,6 +219,9 @@ class MultiTenantBotPool:
                 try:
                     bot_loop.run_until_complete(orch.run())
                 finally:
+                    with self._lock:
+                        if self._sessions.get(key) is handle:
+                            self._sessions.pop(key, None)
                     if frame_state["client"] is not None:
                         try:
                             bot_loop.run_until_complete(frame_state["client"].aclose())
@@ -241,6 +265,17 @@ async def pool_status():
     }
 
 
+@app.post("/pool/config")
+async def update_pool_config(payload: dict = Body(...), x_bot_secret: Optional[str] = Header(default=None)):
+    _check_secret(x_bot_secret)
+    if "max_concurrent" in payload and payload["max_concurrent"] is not None:
+        try:
+            bot_settings.max_concurrent = max(1, min(50, int(payload["max_concurrent"])))
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="Invalid max_concurrent value")
+    return {"max_concurrent": bot_settings.max_concurrent}
+
+
 @app.post("/sessions/launch")
 async def launch_session(payload: dict = Body(...), x_bot_secret: Optional[str] = Header(default=None)):
     _check_secret(x_bot_secret)
@@ -256,6 +291,11 @@ async def stop_session(tenant_id: str, username: str, x_bot_secret: Optional[str
     if not h:
         return {"stopped": False, "reason": "not_running"}
     h.orchestrator.request_abort()
+    if h.loop.is_running():
+        try:
+            asyncio.run_coroutine_threadsafe(h.orchestrator.force_abort_now(), h.loop)
+        except Exception:
+            pass
     return {"stopped": True, "session_id": h.orchestrator.session_id}
 
 

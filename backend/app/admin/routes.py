@@ -36,9 +36,11 @@ from app.services.meeting_service import (
 )
 from app.services.settings_resolver import get_org_exam_settings
 from app.services.question_service import (
+    DifficultyCountsPayload,
     bulk_import_questions_records,
     create_question_record,
     delete_question_record,
+    get_question_availability_counts,
     get_scoped_category_metadata,
     save_question_image,
     update_question_record,
@@ -86,6 +88,9 @@ class UpdateStudentRequest(BaseModel):
     reset_attempts: bool = False
     group_id: Optional[str] = Field(default=None, max_length=64)
     preferred_categories: Optional[List[str]] = None
+    total_questions: Optional[int] = Field(default=None, ge=1, le=100)
+    difficulty_counts: Optional[DifficultyCountsPayload] = None
+    clear_question_override: bool = False
 
     @field_validator("email")
     @classmethod
@@ -96,6 +101,12 @@ class UpdateStudentRequest(BaseModel):
         if not EMAIL_RE.match(cleaned):
             raise ValueError("Invalid email address")
         return cleaned
+
+
+class QuestionAvailabilityPayload(BaseModel):
+    group_id: Optional[str] = Field(default=None, max_length=64)
+    selected_categories: List[str] = Field(default_factory=list)
+    student_username: Optional[str] = Field(default=None, max_length=64)
 
 
 class QuestionPayload(BaseModel):
@@ -256,6 +267,10 @@ async def update_student(username: str, body: UpdateStudentRequest, admin: dict 
         group_id_provided="group_id" in body.model_fields_set,
         group_id=body.group_id.strip() if body.group_id else None,
         preferred_categories=body.preferred_categories,
+        total_questions_provided="total_questions" in body.model_fields_set,
+        total_questions=body.total_questions,
+        difficulty_counts=body.difficulty_counts.model_dump() if body.difficulty_counts is not None else None,
+        clear_question_override=body.clear_question_override,
     )
     return {"success": True, "student": updated}
 
@@ -375,6 +390,36 @@ async def delete_question(question_id: int, admin: dict = Depends(require_admin)
     db = get_db()
     delete_question_record(db, admin["tenant_id"], question_id)
     return {"success": True}
+
+
+@router.post("/questions/availability")
+async def question_availability(body: QuestionAvailabilityPayload, admin: dict = Depends(require_admin)):
+    """Return available question counts (total, easy/L1, medium/L2, hard/L3) for the chosen categories & scope."""
+    db = get_db()
+    tid = admin["tenant_id"]
+    gid = body.group_id.strip() if body.group_id else None
+    clean_cats = [c.strip() for c in body.selected_categories if c and c.strip()]
+
+    group_cats: Optional[List[str]] = None
+    student_cats: Optional[List[str]] = None
+    if body.student_username:
+        stu = db.users.find_one({"tenant_id": tid, "username": body.student_username.strip(), "role": "student"}, {"_id": 0, "group_id": 1})
+        if stu and stu.get("group_id") and not gid:
+            gid = stu["group_id"]
+        if gid:
+            grp = db.batches.find_one({"tenant_id": tid, "group_id": gid}, {"_id": 0, "settings": 1})
+            group_cats = ((grp or {}).get("settings") or {}).get("selected_categories") or []
+        student_cats = clean_cats
+
+    counts = get_question_availability_counts(
+        db,
+        tid,
+        group_id=gid,
+        selected_categories=clean_cats if not body.student_username else None,
+        group_categories=group_cats,
+        student_categories=student_cats,
+    )
+    return {"success": True, **counts}
 
 
 # ─── CATEGORIES & CLASSES (Tenant-Isolated) ─────────────────────────────────

@@ -812,7 +812,7 @@
       return liveVideoStream;
     },
 
-    startRecording(name = "Candidate") {
+    startRecording(name = "Candidate", recToken = "") {
       candidateName = name;
       ensureCanvas();
       startRenderLoop();
@@ -823,34 +823,47 @@
 
       recordedChunks = [];
       recordingStartedAt = Date.now();
+      const activeToken = String(recToken || "");
 
       try {
         const videoStream = canvas.captureStream(FPS);
         const tracks = [...videoStream.getVideoTracks()];
 
-        // If candidate audio is available from audio_tap.js, attach it
+        // Attach candidate mixed audio track (initializes audio graph keep-alive if tracks arrive later)
+        let hasAudioTrack = false;
         if (window.__AI_INTERVIEWER_AUDIO__ && typeof window.__AI_INTERVIEWER_AUDIO__.getMixedAudioTrack === "function") {
           const at = window.__AI_INTERVIEWER_AUDIO__.getMixedAudioTrack();
-          if (at) tracks.push(at);
+          if (at) {
+            tracks.push(at);
+            hasAudioTrack = true;
+          }
         }
 
         const fullStream = new MediaStream(tracks);
-        const mimeType = MediaRecorder.isTypeSupported("video/webm;codecs=vp8,opus")
-          ? "video/webm;codecs=vp8,opus"
-          : (MediaRecorder.isTypeSupported("video/webm") ? "video/webm" : "");
+        const candidates = hasAudioTrack
+          ? ["video/webm;codecs=vp8,opus", "video/webm;codecs=vp9,opus", "video/webm"]
+          : ["video/webm;codecs=vp8", "video/webm"];
+        const mimeType = candidates.find((m) => MediaRecorder.isTypeSupported(m)) || "";
 
-        recorder = new MediaRecorder(fullStream, {
-          mimeType,
-          videoBitsPerSecond: 600000,
-        });
+        recorder = mimeType
+          ? new MediaRecorder(fullStream, { mimeType, videoBitsPerSecond: 600000 })
+          : new MediaRecorder(fullStream, { videoBitsPerSecond: 600000 });
 
         recorder.ondataavailable = async (e) => {
           if (e.data && e.data.size > 0) {
             recordedChunks.push(e.data);
             try {
               const b64 = await blobToBase64(e.data);
-              if (b64 && typeof window.__onCandidateVideoChunk === "function") {
-                window.__onCandidateVideoChunk(b64);
+              const fn =
+                typeof window.__onCandidateVideoChunk === "function"
+                  ? window.__onCandidateVideoChunk
+                  : typeof window.parent !== "undefined" && typeof window.parent.__onCandidateVideoChunk === "function"
+                  ? window.parent.__onCandidateVideoChunk
+                  : typeof window.top !== "undefined" && typeof window.top.__onCandidateVideoChunk === "function"
+                  ? window.top.__onCandidateVideoChunk
+                  : null;
+              if (b64 && fn) {
+                fn(b64, activeToken);
               }
             } catch (err) {}
           }
@@ -858,7 +871,7 @@
 
         recorder.start(1000); // 1-second chunks
         isRecording = true;
-        return { ok: true, mimeType, recording: true };
+        return { ok: true, mimeType, hasAudioTrack, recording: true };
       } catch (e) {
         isRecording = false;
         return { ok: false, error: String(e) };

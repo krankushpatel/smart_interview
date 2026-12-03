@@ -62,10 +62,12 @@ class ZoomWebAdapter(BasePlatformAdapter):
     def _mic_frames(self) -> List[FrameOrPage]:
         return self._candidate_frames()
 
-    async def _fill_name_strict(self, bot_name: str, timeout_sec: float = 12.0) -> bool:
+    async def _fill_name_strict(self, bot_name: str, timeout_sec: float = 20.0) -> bool:
         selectors = ["#input-for-name", 'input[id*="name" i]', 'input[placeholder*="Name" i]', 'input[type="text"]']
         deadline = asyncio.get_running_loop().time() + timeout_sec
         while asyncio.get_running_loop().time() < deadline:
+            if self._is_aborted():
+                return False
             for frame in self._candidate_frames():
                 for sel in selectors:
                     try:
@@ -79,6 +81,55 @@ class ZoomWebAdapter(BasePlatformAdapter):
                     except Exception:
                         continue
             await asyncio.sleep(0.4)
+        return False
+
+    async def _check_join_blocked(self) -> bool:
+        fatal_phrases = (
+            ("Invalid meeting ID", "Zoom reported an invalid meeting ID."),
+            ("meeting link is invalid", "Zoom meeting link is invalid."),
+            ("Meeting not found", "Zoom meeting was not found."),
+            ("This meeting has been ended by host", "Zoom meeting was already ended by host."),
+            ("This meeting has expired", "Zoom meeting link has expired."),
+            ("Only authenticated users can join", "Zoom meeting requires signed-in authenticated users."),
+        )
+        for frame in self._candidate_frames():
+            try:
+                body = (await frame.evaluate("() => (document.body ? document.body.innerText : '')") or "").lower()
+            except Exception:
+                continue
+            for needle, msg in fatal_phrases:
+                if needle.lower() in body:
+                    self.last_join_error = msg
+                    log.warning("[ZoomWebAdapter] %s", msg)
+                    return True
+        return False
+
+    async def _wait_for_zoom_preview(self, timeout_sec: float = 35.0) -> bool:
+        join_sels = [
+            "#input-for-name",
+            'input[placeholder*="Name" i]',
+            "button.preview-join-button",
+            "#joinBtn",
+            'button:has-text("Join")',
+            'button:has-text("Start")',
+        ]
+        deadline = asyncio.get_running_loop().time() + timeout_sec
+        while asyncio.get_running_loop().time() < deadline:
+            if self._is_aborted():
+                return False
+            if await self.is_in_call():
+                return True
+            if await self._check_join_blocked():
+                return False
+            for frame in self._candidate_frames():
+                await self._click_first(
+                    ["#onetrust-accept-btn-handler", 'button:has-text("I Agree")', 'button:has-text("Accept Cookies")'],
+                    frame=frame,
+                    timeout_ms=300,
+                )
+                if await self._any_visible(join_sels, frame=frame, timeout_ms=400):
+                    return True
+            await asyncio.sleep(0.6)
         return False
 
     async def _rename_self_in_call(self, target_name: str) -> None:
@@ -106,27 +157,48 @@ class ZoomWebAdapter(BasePlatformAdapter):
 
     async def join(self, meeting_url: str, bot_name: Optional[str] = None, lobby_timeout_sec: int = 180) -> bool:
         self.bot_name = (bot_name or self.worker.config.bot_name or "AI Interviewer").strip()
+        self.last_join_error = ""
         web_url = to_zoom_web_client_url(meeting_url, bot_name=self.bot_name)
         is_host = "/start" in web_url or "zak=" in web_url
         await self.worker.open_url(web_url)
-        await asyncio.sleep(2.5)
+        await self._wait_for_zoom_preview(timeout_sec=35.0)
+        if self._is_aborted() or self.last_join_error:
+            return False
 
-        for frame in self._candidate_frames():
-            await self._click_first(["#onetrust-accept-btn-handler", 'button:has-text("I Agree")', 'button:has-text("Accept Cookies")'], frame=frame, timeout_ms=1200)
-
-        if not is_host:
-            await self._fill_name_strict(self.bot_name, timeout_sec=10.0)
-            pwd = (parse_qs(urlparse(web_url).query).get("pwd") or [""])[0]
-            if pwd:
+        join_btn_sels = [
+            "button.preview-join-button",
+            "#joinBtn",
+            'button:has-text("Join")',
+            'button:has-text("Start")',
+            'button[aria-label="Join" i]',
+        ]
+        if not await self.is_in_call():
+            if not is_host:
+                await self._fill_name_strict(self.bot_name, timeout_sec=15.0)
+                if self._is_aborted():
+                    return False
+                pwd = (parse_qs(urlparse(web_url).query).get("pwd") or [""])[0]
+                if pwd:
+                    for frame in self._candidate_frames():
+                        if await self._fill_first(["#input-for-pwd", 'input[type="password"]'], pwd, frame=frame, timeout_ms=1500):
+                            break
+                clicked = False
                 for frame in self._candidate_frames():
-                    if await self._fill_first(["#input-for-pwd", 'input[type="password"]'], pwd, frame=frame, timeout_ms=1200):
+                    if await self._click_first(join_btn_sels, frame=frame, timeout_ms=4000):
+                        clicked = True
                         break
-            for frame in self._candidate_frames():
-                if await self._click_first(["button.preview-join-button", "#joinBtn", 'button:has-text("Join")', 'button[type="submit"]'], frame=frame, timeout_ms=3000):
-                    break
-        else:
-            for frame in self._candidate_frames():
-                await self._click_first(["button.preview-join-button", 'button:has-text("Start")', 'button:has-text("Join")'], frame=frame, timeout_ms=2500)
+                await asyncio.sleep(2.0)
+                if not self._is_aborted() and not await self.is_in_call():
+                    # Retry once if still sitting on the preview form
+                    for frame in self._candidate_frames():
+                        if await self._any_visible(join_btn_sels, frame=frame, timeout_ms=600):
+                            await self._fill_name_strict(self.bot_name, timeout_sec=3.0)
+                            if await self._click_first(join_btn_sels, frame=frame, timeout_ms=2500) or clicked:
+                                break
+            else:
+                for frame in self._candidate_frames():
+                    if await self._click_first(["button.preview-join-button", 'button:has-text("Start")', 'button:has-text("Join")'], frame=frame, timeout_ms=4000):
+                        break
 
         if not await self._wait_for_call_entry(timeout_sec=lobby_timeout_sec):
             return False

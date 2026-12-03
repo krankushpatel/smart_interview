@@ -20,13 +20,18 @@ class GoogleMeetAdapter(BasePlatformAdapter):
         await asyncio.sleep(2.5)
         await self._click_first(['button:has-text("Got it")', 'button:has-text("Dismiss")'], timeout_ms=1500)
 
-        deadline = asyncio.get_running_loop().time() + 8.0
+        deadline = asyncio.get_running_loop().time() + 20.0
         while asyncio.get_running_loop().time() < deadline:
+            if self._is_aborted():
+                return False
             if await self._fill_first(['input[aria-label="Your name"]', 'input[placeholder*="Your name" i]', 'input[type="text"]'], self.bot_name, timeout_ms=800):
                 break
             if await self._any_visible(['button:has-text("Join now")', 'button:has-text("Ask to join")'], timeout_ms=400):
                 break
             await asyncio.sleep(0.4)
+
+        if self._is_aborted():
+            return False
 
         await self._click_first(['button:has-text("Join now")', 'button:has-text("Ask to join")', 'button:has-text("Join anyway")', 'button[jsname="Qx7uuf"]'], timeout_ms=5000)
         if not await self._wait_for_call_entry(timeout_sec=lobby_timeout_sec):
@@ -136,10 +141,14 @@ class TeamsWebAdapter(BasePlatformAdapter):
         self.bot_name = bot_name or self.worker.config.bot_name
         await self.worker.open_url(meeting_url)
         await asyncio.sleep(2.5)
-        await self._click_first(['button[data-tid="joinOnWeb"]', 'button:has-text("Continue on this browser")', 'button:has-text("Join on the web instead")'], timeout_ms=4500)
+        await self._click_first(['button[data-tid="joinOnWeb"]', 'button:has-text("Continue on this browser")', 'button:has-text("Join on the web instead")'], timeout_ms=6000)
+        if self._is_aborted():
+            return False
         await asyncio.sleep(2.0)
         await self._click_first(['button:has-text("Accept")'], timeout_ms=1000)
-        await self._fill_first(['input[data-tid="prejoin-display-name-input"]', 'input[placeholder*="Type your name" i]', 'input[type="text"]'], self.bot_name, timeout_ms=5000)
+        await self._fill_first(['input[data-tid="prejoin-display-name-input"]', 'input[placeholder*="Type your name" i]', 'input[type="text"]'], self.bot_name, timeout_ms=12000)
+        if self._is_aborted():
+            return False
         await self._click_first(['label:has-text("Computer audio")', 'input[data-tid="prejoin-audio-computer-radio"]'], timeout_ms=1200)
         await self._click_first(['button[data-tid="prejoin-join-button"]', 'button:has-text("Join now")'], timeout_ms=5000)
         if not await self._wait_for_call_entry(timeout_sec=lobby_timeout_sec):

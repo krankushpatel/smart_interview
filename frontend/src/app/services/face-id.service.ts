@@ -4,6 +4,8 @@ import { Injectable } from '@angular/core';
 export class FaceIdService {
   private loadPromise: Promise<any> | null = null;
   private lumCanvas: HTMLCanvasElement | null = null;
+  private frameCanvas: HTMLCanvasElement | null = null;
+  private fallbackAttempted = false;
 
   async ensureLoaded(): Promise<any> {
     if (this.loadPromise) return this.loadPromise;
@@ -19,18 +21,85 @@ export class FaceIdService {
         });
       }
       const fa = (window as any).faceapi;
+      try {
+        // Avoid float16 texture underflow/collapse in ResNet-34 faceRecognitionNet on Windows WebGL drivers.
+        fa.tf?.ENV?.set?.('WEBGL_FORCE_F16_TEXTURES', false);
+      } catch {}
       const modelUri = '/assets/face-models';
-      await Promise.all([
-        fa.nets.tinyFaceDetector.isLoaded ? Promise.resolve() : fa.nets.tinyFaceDetector.loadFromUri(modelUri),
-        fa.nets.faceLandmark68Net.isLoaded ? Promise.resolve() : fa.nets.faceLandmark68Net.loadFromUri(modelUri),
-        fa.nets.faceRecognitionNet.isLoaded ? Promise.resolve() : fa.nets.faceRecognitionNet.loadFromUri(modelUri),
-      ]);
+      if (!fa.nets.tinyFaceDetector.isLoaded) {
+        await fa.nets.tinyFaceDetector.loadFromUri(modelUri);
+      }
+      if (!fa.nets.faceLandmark68Net.isLoaded) {
+        await fa.nets.faceLandmark68Net.loadFromUri(modelUri);
+      }
+      if (!fa.nets.faceRecognitionNet.isLoaded) {
+        await fa.nets.faceRecognitionNet.loadFromUri(modelUri);
+      }
       return fa;
     })().catch((err) => {
       this.loadPromise = null;
       throw err;
     });
     return this.loadPromise;
+  }
+
+  private captureVideoFrameCanvas(video: HTMLVideoElement): HTMLCanvasElement | null {
+    if (!video || !video.videoWidth || !video.videoHeight || video.readyState < 2) {
+      return null;
+    }
+    if (!this.frameCanvas) {
+      this.frameCanvas = document.createElement('canvas');
+    }
+    if (this.frameCanvas.width !== video.videoWidth || this.frameCanvas.height !== video.videoHeight) {
+      this.frameCanvas.width = video.videoWidth;
+      this.frameCanvas.height = video.videoHeight;
+    }
+    const ctx = this.frameCanvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return null;
+    ctx.drawImage(video, 0, 0, this.frameCanvas.width, this.frameCanvas.height);
+    return this.frameCanvas;
+  }
+
+  isValidDescriptor(desc: number[] | null | undefined): desc is number[] {
+    if (!desc || desc.length !== 128) return false;
+    let min = Infinity;
+    let max = -Infinity;
+    let sumSq = 0;
+    for (let i = 0; i < 128; i++) {
+      const v = desc[i];
+      if (!Number.isFinite(v)) return false;
+      if (v < min) min = v;
+      if (v > max) max = v;
+      sumSq += v * v;
+    }
+    return sumSq > 1e-6 && max - min >= 0.05;
+  }
+
+  private async switchToCpuBackendAndReload(fa: any): Promise<boolean> {
+    if (this.fallbackAttempted) return false;
+    this.fallbackAttempted = true;
+    try {
+      console.warn('[FaceIdService] Collapsed descriptor detected; switching TF backend to CPU and reloading face models.');
+      if (fa.tf?.getBackend?.() !== 'cpu' && fa.tf?.setBackend) {
+        await fa.tf.setBackend('cpu');
+        await fa.tf.ready?.();
+      }
+      try {
+        const freshUri = '/face-models/v2';
+        await fa.nets.tinyFaceDetector.loadFromUri(freshUri);
+        await fa.nets.faceLandmark68Net.loadFromUri(freshUri);
+        await fa.nets.faceRecognitionNet.loadFromUri(freshUri);
+      } catch {
+        const modelUri = '/assets/face-models';
+        await fa.nets.tinyFaceDetector.loadFromUri(modelUri);
+        await fa.nets.faceLandmark68Net.loadFromUri(modelUri);
+        await fa.nets.faceRecognitionNet.loadFromUri(modelUri);
+      }
+      return true;
+    } catch (err) {
+      console.warn('[FaceIdService] CPU backend fallback failed:', err);
+      return false;
+    }
   }
 
   getAverageBrightness(video: HTMLVideoElement): number {
@@ -63,18 +132,20 @@ export class FaceIdService {
   }
 
   averageDescriptors(list: number[][]): number[] {
-    if (!list.length) return [];
+    const valid = list.filter((d) => this.isValidDescriptor(d));
+    if (!valid.length) return [];
     const avg = new Array(128).fill(0);
     for (let i = 0; i < 128; i++) {
-      avg[i] = list.reduce((s, d) => s + (d[i] || 0), 0) / list.length;
+      avg[i] = valid.reduce((s, d) => s + (d[i] || 0), 0) / valid.length;
     }
     return this.normalizeDescriptor(avg);
   }
 
   async detectWithLandmarks(video: HTMLVideoElement): Promise<any[]> {
     const fa = await this.ensureLoaded();
+    const input = this.captureVideoFrameCanvas(video) || video;
     return fa
-      .detectAllFaces(video, new fa.TinyFaceDetectorOptions({ inputSize: 160, scoreThreshold: 0.35 }))
+      .detectAllFaces(input, new fa.TinyFaceDetectorOptions({ inputSize: 160, scoreThreshold: 0.35 }))
       .withFaceLandmarks();
   }
 
@@ -83,18 +154,32 @@ export class FaceIdService {
     withDescriptor = true
   ): Promise<{ faceCount: number; descriptor: number[] | null; landmarks: any | null }> {
     const fa = await this.ensureLoaded();
-    if (!video || !video.videoWidth) {
+    const frameCanvas = this.captureVideoFrameCanvas(video);
+    if (!frameCanvas) {
       return { faceCount: 0, descriptor: null, landmarks: null };
     }
     const opts = new fa.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.38 });
     if (withDescriptor) {
-      const dets = await fa.detectAllFaces(video, opts).withFaceLandmarks().withFaceDescriptors();
+      let dets = await fa.detectAllFaces(frameCanvas, opts).withFaceLandmarks().withFaceDescriptors();
       if (!dets || dets.length === 0) return { faceCount: 0, descriptor: null, landmarks: null };
       if (dets.length > 1) return { faceCount: dets.length, descriptor: null, landmarks: dets[0].landmarks };
-      const desc = dets[0]?.descriptor ? this.normalizeDescriptor(dets[0].descriptor) : null;
+
+      let desc = dets[0]?.descriptor ? this.normalizeDescriptor(dets[0].descriptor) : null;
+      if (!this.isValidDescriptor(desc)) {
+        const switched = await this.switchToCpuBackendAndReload(fa);
+        if (switched) {
+          dets = await fa.detectAllFaces(frameCanvas, opts).withFaceLandmarks().withFaceDescriptors();
+          if (dets && dets.length === 1 && dets[0]?.descriptor) {
+            desc = this.normalizeDescriptor(dets[0].descriptor);
+          }
+        }
+      }
+      if (!this.isValidDescriptor(desc)) {
+        return { faceCount: 1, descriptor: null, landmarks: dets[0].landmarks };
+      }
       return { faceCount: 1, descriptor: desc, landmarks: dets[0].landmarks };
     }
-    const dets = await fa.detectAllFaces(video, opts);
+    const dets = await fa.detectAllFaces(frameCanvas, opts);
     return { faceCount: dets?.length || 0, descriptor: null, landmarks: null };
   }
 

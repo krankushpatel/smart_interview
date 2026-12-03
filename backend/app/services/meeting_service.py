@@ -389,6 +389,21 @@ async def send_bot_chat_notice(tenant_id: str, username: str, message: str) -> D
         return {"sent": False, "error": str(exc)}
 
 
+async def sync_bot_pool_max_concurrent(max_concurrent: int) -> bool:
+    """Push updated BOT_MAX_CONCURRENT to running bot-worker without restart."""
+    url = f"{settings.bot_worker_url}/pool/config"
+    try:
+        async with httpx.AsyncClient(timeout=4.0) as client:
+            resp = await client.post(
+                url,
+                json={"max_concurrent": max(1, min(50, int(max_concurrent)))},
+                headers={"X-Bot-Secret": bot_internal_secret()},
+            )
+        return resp.status_code < 400
+    except Exception:
+        return False
+
+
 async def send_bot_webrtc_signal(tenant_id: str, username: str, signal: Dict[str, Any]) -> bool:
     """Relay an Admin WebRTC intercom signal to an active meeting bot session."""
     url = f"{settings.bot_worker_url}/sessions/{quote(tenant_id)}/{quote(username)}/webrtc-signal"

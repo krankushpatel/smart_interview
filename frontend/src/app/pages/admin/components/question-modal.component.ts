@@ -183,9 +183,33 @@ import { environment } from '../../../../environments/environment';
           </label>
 
           <div class="msg-err" *ngIf="err">{{ err }}</div>
-          <div class="result-box" *ngIf="bulkResult">
-            Created: <strong>{{ bulkResult.created }}</strong>
-            <span *ngIf="bulkResult.errors?.length"> &middot; Errors: {{ bulkResult.errors.length }}</span>
+          <div
+            class="result-box"
+            *ngIf="bulkResult"
+            [class.warn]="!(((bulkResult.created || 0) === 0 && bulkFailedCount > 0) || bulkTotalCount === 0) && (bulkSkippedCount > 0 || bulkFailedCount > 0)"
+            [class.err]="((bulkResult.created || 0) === 0 && bulkFailedCount > 0) || bulkTotalCount === 0"
+          >
+            <div>
+              Total: <strong>{{ bulkTotalCount }}</strong>
+              &middot; Created: <strong>{{ bulkResult.created || 0 }}</strong>
+              &middot; Skipped (Duplicates): <strong>{{ bulkSkippedCount }}</strong>
+              &middot; Failed: <strong>{{ bulkFailedCount }}</strong>
+            </div>
+            <div *ngIf="bulkTotalCount === 0" style="margin-top: 6px; font-size: 0.82rem;">
+              No data rows were found in the uploaded file. Check the column headers and try again.
+            </div>
+            <div *ngIf="bulkResult.skipped_reasons?.length" style="margin-top: 8px; border-top: 1px solid rgba(148,163,184,0.25); padding-top: 6px;">
+              <div style="font-weight: 700; font-size: 0.8rem; margin-bottom: 4px;">Skipped Duplicates ({{ bulkResult.skipped_reasons.length }}):</div>
+              <ul style="margin: 0; padding-left: 18px; max-height: 150px; overflow-y: auto; font-size: 0.8rem; line-height: 1.4; color: var(--text-primary);">
+                <li *ngFor="let skipMsg of bulkResult.skipped_reasons">{{ skipMsg }}</li>
+              </ul>
+            </div>
+            <div *ngIf="bulkResult.errors?.length" style="margin-top: 8px; border-top: 1px solid rgba(148,163,184,0.25); padding-top: 6px;">
+              <div style="font-weight: 700; font-size: 0.8rem; margin-bottom: 4px;">Failure Reasons ({{ bulkResult.errors.length }}):</div>
+              <ul style="margin: 0; padding-left: 18px; max-height: 150px; overflow-y: auto; font-size: 0.8rem; line-height: 1.4; color: var(--text-primary);">
+                <li *ngFor="let itemErr of bulkResult.errors">{{ itemErr }}</li>
+              </ul>
+            </div>
           </div>
 
           <div class="modal-actions">
@@ -311,7 +335,7 @@ import { environment } from '../../../../environments/environment';
     .bulk-hint-row { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; margin-bottom: 12px; }
     .dropzone { flex: 1; min-height: 180px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 18px; margin-bottom: 12px; border: 1.5px dashed var(--border-color); border-radius: 10px; background: var(--bg-primary); text-align: center; cursor: pointer; &:hover { border-color: var(--accent); } strong { font-size: 0.9rem; color: var(--text-primary); } span { font-size: 0.8rem; color: var(--text-muted); } }
     .msg-err { margin-bottom: 10px; padding: 10px; border-radius: 8px; background: rgba(239,68,68,0.14); color: var(--danger); font-size: 0.86rem; }
-    .result-box { margin-bottom: 10px; padding: 10px 12px; border-radius: 8px; background: rgba(16,185,129,0.14); color: #10b981; font-size: 0.86rem; }
+    .result-box { margin-bottom: 10px; padding: 10px 12px; border-radius: 8px; background: rgba(16,185,129,0.14); color: #10b981; font-size: 0.86rem; &.warn { background: rgba(245,158,11,0.14); color: #f59e0b; } &.err { background: rgba(239,68,68,0.14); color: #ef4444; } }
     .modal-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: auto; padding-top: 12px; }
     .q-scroll-list { display: grid; gap: 8px; max-height: 290px; overflow-y: auto; margin-bottom: 10px; padding-right: 4px; }
     .q-mini-card { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 10px; background: var(--bg-primary); border: 1px solid var(--border-color); }
@@ -374,6 +398,21 @@ export class QuestionModalComponent implements OnChanges {
 
   get activeEditing(): QuestionRow | null {
     return this.editing || this.inlineEditing;
+  }
+
+  get bulkSkippedCount(): number {
+    if (!this.bulkResult) return 0;
+    return this.bulkResult.skipped ?? (this.bulkResult.skipped_reasons?.length || 0);
+  }
+
+  get bulkFailedCount(): number {
+    if (!this.bulkResult) return 0;
+    return this.bulkResult.failed ?? (this.bulkResult.errors?.length || 0);
+  }
+
+  get bulkTotalCount(): number {
+    if (!this.bulkResult) return 0;
+    return this.bulkResult.total ?? ((this.bulkResult.created || 0) + this.bulkSkippedCount + this.bulkFailedCount);
   }
 
   get groupQuestions(): QuestionRow[] {

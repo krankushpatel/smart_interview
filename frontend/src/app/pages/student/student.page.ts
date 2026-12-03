@@ -134,6 +134,7 @@ export class StudentPage implements OnInit, OnDestroy {
       this.activeStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' }, audio: false });
       if (videoEl) {
         videoEl.srcObject = this.activeStream;
+        void videoEl.play?.().catch(() => {});
       }
     } catch {
       this.mediaErr = 'Camera access denied. Please allow camera permission.';
@@ -142,8 +143,8 @@ export class StudentPage implements OnInit, OnDestroy {
 
   async captureAndRegisterFace(): Promise<void> {
     const video = this.faceVideoRef?.nativeElement;
-    if (!video || !video.videoWidth) {
-      this.mediaErr = 'Camera is not ready yet.';
+    if (!video || !video.videoWidth || !video.videoHeight || video.readyState < 2) {
+      this.mediaErr = 'Camera is still warming up. Please wait a moment and try again.';
       return;
     }
     this.busy = true;
@@ -156,14 +157,17 @@ export class StudentPage implements OnInit, OnDestroy {
       }
 
       const samples: number[][] = [];
+      let sawFaceWithoutDescriptor = false;
       for (let i = 0; i < 3; i++) {
         const res = await this.faceId.inspectFrame(video, true);
         if (res.faceCount > 1) {
           this.mediaErr = 'Multiple faces detected. Only the candidate may appear during Face ID registration.';
           return;
         }
-        if (res.descriptor) {
+        if (res.descriptor && this.faceId.isValidDescriptor(res.descriptor)) {
           samples.push(res.descriptor);
+        } else if (res.faceCount === 1) {
+          sawFaceWithoutDescriptor = true;
         }
         if (i < 2) {
           await new Promise((r) => setTimeout(r, 150));
@@ -171,7 +175,9 @@ export class StudentPage implements OnInit, OnDestroy {
       }
 
       if (samples.length === 0) {
-        this.mediaErr = 'No clear face detected in frame. Center your face inside the camera view and retry.';
+        this.mediaErr = sawFaceWithoutDescriptor
+          ? 'Could not extract clean facial features. Ensure even front lighting and retry.'
+          : 'No clear face detected in frame. Center your face inside the camera view and retry.';
         return;
       }
 
@@ -393,8 +399,8 @@ export class StudentPage implements OnInit, OnDestroy {
 
   async verifyCameraFace(): Promise<void> {
     const video = this.camCheckVideoRef?.nativeElement;
-    if (!video || !video.videoWidth) {
-      this.mediaErr = 'Camera is not ready yet.';
+    if (!video || !video.videoWidth || !video.videoHeight || video.readyState < 2) {
+      this.mediaErr = 'Camera is still warming up. Please wait a moment and try again.';
       return;
     }
     this.busy = true;
@@ -533,6 +539,12 @@ export class StudentPage implements OnInit, OnDestroy {
   exitMeetingCompanion(): void {
     this.stopMeetingCompanion();
     void this.loadStatus();
+  }
+
+  async logout(): Promise<void> {
+    this.stopMedia();
+    this.stopMeetingCompanion();
+    await this.auth.logout(true);
   }
 
   private stopMeetingCompanion(): void {

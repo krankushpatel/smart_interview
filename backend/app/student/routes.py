@@ -13,6 +13,7 @@ from app.services.email_service import send_report_email_async
 from app.services.evaluation_service import run_session_ai_evaluation_task
 from app.services.exam_session_service import end_exam_session, start_exam_session, submit_question_answer
 from app.services.face_service import register_student_face, verify_student_face
+from app.services.media_utils import finalize_recording_file
 from app.services.proctoring_service import record_proctor_event
 from app.services.question_service import select_interview_questions_for_student
 from app.services.settings_resolver import resolve_effective_student_settings, get_org_exam_settings
@@ -494,10 +495,20 @@ async def _save_student_recording(
     rec_dir = settings.uploads_dir / "recordings" / tenant_id
     rec_dir.mkdir(parents=True, exist_ok=True)
     out_name = f"{prefix}_{safe_user}_{clean_sid}{ext}"
-    (rec_dir / out_name).write_bytes(raw)
+    out_path = rec_dir / out_name
+    out_path.write_bytes(raw)
 
     rel_path = f"recordings/{tenant_id}/{out_name}"
-    size_mb = round(len(raw) / (1024 * 1024), 2)
+    cam_fallback_rel = f"recordings/{tenant_id}/cam_{safe_user}_{clean_sid}{ext}" if kind == "screen" else None
+    meta = await asyncio.to_thread(
+        finalize_recording_file,
+        settings.uploads_dir,
+        rel_path,
+        reported_duration_sec=duration_sec,
+        audio_source_rel=cam_fallback_rel,
+    )
+    final_dur = meta["duration_sec"]
+    size_mb = meta["size_mb"] or round(len(raw) / (1024 * 1024), 2)
     now = datetime.now(timezone.utc).isoformat()
     col_name = "screen_recordings" if kind == "screen" else "exam_recordings"
 
@@ -509,8 +520,10 @@ async def _save_student_recording(
                 "username": username,
                 "session_id": clean_sid,
                 "video_file": rel_path,
-                "duration_sec": max(0, int(duration_sec or 0)),
+                "duration_sec": final_dur,
                 "size_mb": size_mb,
+                "has_audio": meta["has_audio"],
+                "seekable_fixed": meta["seekable_fixed"],
                 "submitted_at": now,
             }
         },
@@ -526,7 +539,7 @@ async def _save_student_recording(
         {"tenant_id": tenant_id, "username": username, "session_id": clean_sid},
         {"$set": sub_patch},
     )
-    return {"video_file": rel_path, "size_mb": size_mb, "duration_sec": max(0, int(duration_sec or 0))}
+    return {"video_file": rel_path, "size_mb": size_mb, "duration_sec": final_dur, "has_audio": meta["has_audio"]}
 
 
 @router.post("/upload-recording")

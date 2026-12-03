@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from typing import Any, Dict, Optional
 
+from app.services.question_service import normalize_difficulty_counts
+
 
 DEFAULT_ORG_EXAM_SETTINGS: Dict[str, Any] = {
     "conferencing_provider": "web_portal",
@@ -48,6 +50,8 @@ def resolve_effective_student_settings(
         "record_camera": bool(org.get("record_camera", False)),
         "record_screen": bool(org.get("record_screen", False)),
         "selected_categories": [],
+        "difficulty_counts": {"Easy": 0, "Medium": 0, "Hard": 0},
+        "has_student_question_override": False,
         "source": "organization",
     }
 
@@ -66,8 +70,17 @@ def resolve_effective_student_settings(
                 effective["max_attempts"] = g_settings["max_attempts"]
             if isinstance(g_settings.get("selected_categories"), list):
                 effective["selected_categories"] = list(g_settings["selected_categories"])
+            if isinstance(g_settings.get("difficulty_counts"), dict):
+                effective["difficulty_counts"] = normalize_difficulty_counts(g_settings["difficulty_counts"])
 
-    if student_doc and isinstance(student_doc.get("max_attempts"), int):
-        effective["max_attempts"] = student_doc["max_attempts"]
+    if student_doc:
+        if isinstance(student_doc.get("max_attempts"), int):
+            effective["max_attempts"] = student_doc["max_attempts"]
+        if isinstance(student_doc.get("total_questions"), int) and student_doc["total_questions"] >= 1:
+            effective["total_questions"] = int(student_doc["total_questions"])
+            effective["has_student_question_override"] = True
+        if isinstance(student_doc.get("difficulty_counts"), dict):
+            effective["difficulty_counts"] = normalize_difficulty_counts(student_doc["difficulty_counts"])
+            effective["has_student_question_override"] = True
 
     return effective

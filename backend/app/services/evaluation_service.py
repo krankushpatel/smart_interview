@@ -15,6 +15,7 @@ from fastapi import HTTPException, status
 from app.config import settings
 from app.db import get_db
 from app.realtime.admin_ws_manager import admin_ws_manager
+from app.services.media_utils import finalize_recording_file
 from app.evaluation import ai_client
 from app.evaluation.ai_evaluation import (
     compute_behavior_analysis,
@@ -592,6 +593,25 @@ def get_attempt_full_details(
             {"_id": 0},
         )
     )
+    primary_cam_rel = str(recordings[0].get("video_file") or "") if recordings else None
+    for col_name, rows, fallback_aud in (
+        ("exam_recordings", recordings, None),
+        ("screen_recordings", screen_recordings, primary_cam_rel),
+    ):
+        for r in rows:
+            rel = str(r.get("video_file") or "")
+            if rel and not r.get("seekable_fixed"):
+                meta = finalize_recording_file(
+                    settings.uploads_dir,
+                    rel,
+                    reported_duration_sec=int(r.get("duration_sec") or 0),
+                    audio_source_rel=fallback_aud,
+                )
+                r.update(meta)
+                db[col_name].update_one(
+                    {"tenant_id": tenant_id, "username": username, "session_id": session_id, "video_file": rel},
+                    {"$set": meta},
+                )
     evidence = list(
         db.proctoring_evidence.find(
             {"tenant_id": tenant_id, "username": username, "session_id": session_id},

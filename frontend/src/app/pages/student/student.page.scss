@@ -12,6 +12,7 @@
   justify-content: flex-start;
 
   &.exam-active {
+    min-height: 100vh;
     padding: 0;
     display: block;
     background: var(--bg-primary);

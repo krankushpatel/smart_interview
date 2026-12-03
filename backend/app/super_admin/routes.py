@@ -190,7 +190,10 @@ async def update_settings(
     admin: dict = Depends(require_super_admin),
 ):
     """Save platform settings to MongoDB and API keys to root .env."""
+    from app.services.meeting_service import sync_bot_pool_max_concurrent
+
     saved = save_platform_settings(body, updated_by=admin.get("username", "superadmin"))
+    await sync_bot_pool_max_concurrent(int(saved.get("bot_max_concurrent") or 5))
     return {"success": True, "settings": saved, "message": "Platform settings and API keys saved successfully."}
 
 

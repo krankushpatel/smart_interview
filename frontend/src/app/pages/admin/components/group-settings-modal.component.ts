@@ -1,13 +1,14 @@
 import { Component, EventEmitter, Input, OnChanges, Output, inject } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
-import { AdminService, CategoryOption, GroupRow, GroupSettings } from '../../../services/admin.service';
+import { AdminService, CategoryOption, DifficultyCounts, GroupRow, GroupSettings, QuestionAvailability } from '../../../services/admin.service';
 import { CategoryPickerComponent } from './category-picker.component';
+import { QuestionLevelConfigComponent, getQuestionDistributionError } from './question-level-config.component';
 
 @Component({
   selector: 'app-group-settings-modal',
   standalone: true,
-  imports: [CommonModule, FormsModule, CategoryPickerComponent],
+  imports: [CommonModule, FormsModule, CategoryPickerComponent, QuestionLevelConfigComponent],
   template: `
     <div class="modal-backdrop" *ngIf="open && group" (click)="closed.emit()">
       <div class="modal-box" (click)="$event.stopPropagation()">
@@ -44,8 +45,18 @@ import { CategoryPickerComponent } from './category-picker.component';
           <app-category-picker
             [options]="categoryOptions"
             [(selected)]="settings.selected_categories"
+            (selectedChange)="onCategoriesChanged($event)"
             [showSaveButton]="false"
           ></app-category-picker>
+
+          <app-question-level-config
+            [(totalQuestions)]="settings.total_questions"
+            [difficultyCounts]="settings.difficulty_counts || { Easy: 0, Medium: 0, Hard: 0 }"
+            (difficultyCountsChange)="settings.difficulty_counts = $event"
+            [availability]="availability"
+            [loadingAvailability]="loadingAvailability"
+            [showTotalInput]="false"
+          ></app-question-level-config>
         </div>
 
         <div class="msg-err" *ngIf="err">{{ err }}</div>
@@ -55,7 +66,7 @@ import { CategoryPickerComponent } from './category-picker.component';
           </button>
           <div style="flex: 1"></div>
           <button type="button" class="btn-secondary" (click)="closed.emit()">Cancel</button>
-          <button type="button" class="btn-primary" [disabled]="saving" (click)="save()">
+          <button type="button" class="btn-primary" [disabled]="saving || !!distError" (click)="save()">
             {{ saving ? 'Saving...' : 'Save Settings' }}
           </button>
         </div>
@@ -89,15 +100,27 @@ export class GroupSettingsModalComponent implements OnChanges {
 
   categoryOptions: CategoryOption[] = [];
   hasCustomOverride = false;
+  availability: QuestionAvailability | null = null;
+  loadingAvailability = false;
+  private availSeq = 0;
   settings: GroupSettings = {
     allow_typing: true,
     question_timer_sec: 300,
     total_questions: 10,
     max_attempts: 3,
     selected_categories: [],
+    difficulty_counts: { Easy: 0, Medium: 0, Hard: 0 },
   };
   saving = false;
   err = '';
+
+  get distError(): string {
+    return getQuestionDistributionError(
+      this.settings.total_questions,
+      this.settings.difficulty_counts || { Easy: 0, Medium: 0, Hard: 0 },
+      this.availability
+    );
+  }
 
   async ngOnChanges(): Promise<void> {
     if (this.open && this.group) {
@@ -111,21 +134,61 @@ export class GroupSettingsModalComponent implements OnChanges {
         this.categoryOptions = catRes.categories || [];
         const org = orgRes?.settings || {};
         const s = this.group.settings;
+        const dc = s?.difficulty_counts || { Easy: 0, Medium: 0, Hard: 0 };
         this.settings = {
           allow_typing: s?.allow_typing ?? org.allow_typing ?? true,
           question_timer_sec: s?.question_timer_sec ?? org.question_timer_sec ?? 300,
           total_questions: s?.total_questions ?? org.total_questions ?? 10,
           max_attempts: s?.max_attempts ?? org.max_attempts_default ?? 3,
           selected_categories: [...(s?.selected_categories || [])],
+          difficulty_counts: {
+            Easy: Number(dc.Easy || 0),
+            Medium: Number(dc.Medium || 0),
+            Hard: Number(dc.Hard || 0),
+          },
         };
+        await this.refreshAvailability(this.settings.selected_categories);
       } catch {
         this.categoryOptions = [];
       }
     }
   }
 
+  onCategoriesChanged(cats: string[]): void {
+    this.settings.selected_categories = cats;
+    void this.refreshAvailability(cats);
+  }
+
+  private async refreshAvailability(cats: string[]): Promise<void> {
+    if (!this.group) return;
+    const seq = ++this.availSeq;
+    this.loadingAvailability = true;
+    try {
+      const res = await this.adminService.getQuestionAvailability({
+        group_id: this.group.group_id,
+        selected_categories: cats || [],
+      });
+      if (seq === this.availSeq) {
+        this.availability = res;
+      }
+    } catch {
+      if (seq === this.availSeq) {
+        this.availability = null;
+      }
+    } finally {
+      if (seq === this.availSeq) {
+        this.loadingAvailability = false;
+      }
+    }
+  }
+
   async save(): Promise<void> {
     if (!this.group) return;
+    const dErr = this.distError;
+    if (dErr) {
+      this.err = dErr;
+      return;
+    }
     this.err = '';
     this.saving = true;
     try {
@@ -133,7 +196,7 @@ export class GroupSettingsModalComponent implements OnChanges {
       this.saved.emit();
       this.closed.emit();
     } catch (e: any) {
-      this.err = e?.error?.detail || 'Could not save group settings.';
+      this.err = e?.error?.detail?.[0]?.msg || e?.error?.detail || 'Could not save group settings.';
     } finally {
       this.saving = false;
     }

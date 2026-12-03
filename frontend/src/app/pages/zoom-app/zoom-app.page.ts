@@ -368,7 +368,7 @@ export class ZoomAppPage implements OnInit, OnDestroy {
         (this.loginTenant || 'default').trim().toLowerCase()
       );
       if (res.role !== 'student') {
-        await this.auth.logout();
+        await this.auth.logout(false);
         this.errorMsg = 'Please sign in with a student/candidate account.';
         return;
       }
@@ -383,7 +383,7 @@ export class ZoomAppPage implements OnInit, OnDestroy {
   async logout(): Promise<void> {
     this.cleanupExamMedia();
     this.stopPreviewStreams();
-    await this.auth.logout();
+    await this.auth.logout(false);
     this.stage = 'login';
   }
 

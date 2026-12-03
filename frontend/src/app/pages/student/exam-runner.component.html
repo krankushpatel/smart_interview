@@ -284,6 +284,34 @@
       <button type="button" class="btn-primary" (click)="resumeScreenShare()">🖥️ Share Entire Screen</button>
     </div>
   </div>
+
+  <!-- Mandatory Fullscreen & Window Focus Lock Overlay -->
+  <div
+    class="screen-block-backdrop lock-overlay"
+    *ngIf="!screenShareRequiredStopped && ((fullscreenRequired && !isFullscreenLocked) || focusLostBlocked)"
+  >
+    <div class="screen-block-card">
+      <div class="status-pill" [class.danger]="fullscreenLockEverEntered || focusLostBlocked" [class.warn]="!fullscreenLockEverEntered && !focusLostBlocked">
+        {{ (fullscreenLockEverEntered || focusLostBlocked) ? 'Proctoring Lock Engaged' : 'Fullscreen Exam Lock' }}
+      </div>
+      <h3>
+        {{
+          focusLostBlocked
+            ? 'Window Focus Lost — Return to Exam'
+            : (fullscreenLockEverEntered ? 'Fullscreen Exited — Lock Screen to Resume' : 'Lock Exam to Full Screen')
+        }}
+      </h3>
+      <p class="sub" *ngIf="!fullscreenLockEverEntered && !focusLostBlocked">
+        Close or minimize any other browser tabs and apps. Click below to lock the exam across your entire screen before answering.
+      </p>
+      <p class="sub" *ngIf="fullscreenLockEverEntered || focusLostBlocked">
+        Switching tabs, opening other apps, or exiting fullscreen logs proctoring warnings ({{ warningCount }} / {{ maxWarnings }}). Re-lock full screen to continue.
+      </p>
+      <button type="button" class="btn-primary" (click)="lockFullscreenNow()">
+        🔒 {{ fullscreenLockEverEntered ? 'Re-enter Fullscreen Lock' : 'Lock Fullscreen & Begin Exam' }}
+      </button>
+    </div>
+  </div>
 </div>
 
 <!-- TERMINATION SCREEN -->
@@ -292,7 +320,10 @@
     <div class="status-pill danger">Exam Terminated</div>
     <h2>Session Stopped by Proctoring</h2>
     <p class="sub">{{ terminatedReason }}</p>
-    <button type="button" class="btn-secondary" (click)="exited.emit()">Return to Portal</button>
+    <div class="done-actions">
+      <button type="button" class="btn-secondary" (click)="exited.emit()">Return to Portal</button>
+      <button type="button" class="btn-logout" (click)="logout()">Logout</button>
+    </div>
   </div>
 </div>
 
@@ -367,6 +398,7 @@
         {{ downloadingPdf ? 'Generating PDF...' : '📄 Download PDF Report' }}
       </button>
       <button type="button" class="btn-secondary" (click)="exited.emit()">Return to Portal</button>
+      <button type="button" class="btn-logout" (click)="logout()">Logout</button>
     </div>
   </div>
 </div>

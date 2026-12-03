@@ -1,6 +1,7 @@
 """Multi-tenant Meeting Launcher, Mobile/Ngrok Face Registration page, and Bot-Worker callbacks."""
 from __future__ import annotations
 
+import asyncio
 import html
 import logging
 from datetime import datetime, timezone
@@ -19,6 +20,7 @@ from app.realtime.screen_manager import screen_manager
 from app.services.evaluation_service import run_session_ai_evaluation_task
 from app.services.exam_session_service import end_exam_session, start_exam_session, submit_question_answer
 from app.services.face_service import register_student_face
+from app.services.media_utils import finalize_recording_file, safe_uploads_subpath
 from app.services.meeting_service import (
     bot_internal_secret,
     create_open_google_meet,
@@ -208,6 +210,11 @@ async def prepare_and_dispatch_meeting(
     room_key = ""
 
     if active_live and active_live.get("session_id") and (active_live.get("meeting_url") or "").strip():
+        reusable_live = active_live.get("bot_status") not in ("failed", "unavailable", "aborted", "no_show")
+    else:
+        reusable_live = False
+
+    if reusable_live and active_live:
         session_id = str(active_live["session_id"])
         join_url = str(active_live["meeting_url"]).strip()
         meeting_id = str(active_live.get("meeting_id") or "").strip()
@@ -218,6 +225,16 @@ async def prepare_and_dispatch_meeting(
             if fresh_start:
                 bot_meeting_url = fresh_start
     else:
+        if active_live and active_live.get("session_id") and active_live.get("bot_status") in ("failed", "unavailable", "aborted", "no_show"):
+            end_exam_session(
+                db,
+                tenant_id,
+                username,
+                str(active_live["session_id"]),
+                completed=False,
+                termination_reason="",
+            )
+            active_live = None
         explicit_sched_link = (schedule.get("meeting_link") or "").strip()
         link_key = {"zoom": "zoom_meeting_link", "google_meet": "google_meet_link", "teams": "teams_meeting_link"}.get(provider, "")
         org_saved_link = (org_settings.get(link_key) or "").strip()
@@ -288,6 +305,8 @@ async def prepare_and_dispatch_meeting(
             )
             session_id = started["session_id"]
 
+    reused_bot = bool(reusable_live)
+
     eff_platform = get_effective_settings()
     templates: List[List[float]] = []
     for t in (student_doc.get("face_descriptors") or []):
@@ -316,6 +335,7 @@ async def prepare_and_dispatch_meeting(
         "default_time_limit_sec": timer_sec,
         "expected_descriptors": templates,
         "bot_name": eff_platform.get("bot_name", "AI Interviewer"),
+        "max_concurrent": int(eff_platform.get("bot_max_concurrent", 5)),
         "headless": bool(eff_platform.get("bot_headless", True)),
         "silence_timeout_sec": int(eff_platform.get("bot_silence_timeout_sec", 25)),
         "warn_before_sec": int(eff_platform.get("bot_warn_before_sec", 60)),
@@ -332,10 +352,34 @@ async def prepare_and_dispatch_meeting(
     }
 
     dispatch_res = await launch_bot_worker_session(bot_payload)
-    db.live_exams.update_one(
-        {"tenant_id": tenant_id, "username": username, "session_id": session_id},
-        {"$set": {"bot_status": "launching" if dispatch_res.get("dispatched") else "unavailable", "mode": provider}},
+    if not dispatch_res.get("dispatched"):
+        end_exam_session(db, tenant_id, username, session_id, completed=False, termination_reason="")
+        if not reused_bot and not active_live:
+            db.users.update_one(
+                {"tenant_id": tenant_id, "username": username, "role": "student", "attempts_taken": {"$gt": 0}},
+                {"$inc": {"attempts_taken": -1}},
+            )
+        db.live_exams.update_one(
+            {"tenant_id": tenant_id, "username": username, "session_id": session_id},
+            {"$set": {"bot_status": "unavailable", "is_live": False, "mode": provider}},
+        )
+        admin_ws_manager.schedule_broadcast(db, tenant_id)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=dispatch_res.get("error") or "Interview bot worker is temporarily unavailable. Please retry in a few seconds.",
+        )
+
+    is_same_running = bool(
+        dispatch_res.get("already_running")
+        and dispatch_res.get("session_id") == session_id
     )
+    if not is_same_running or not (active_live or {}).get("bot_status"):
+        next_bot_status = str(dispatch_res.get("status") or "launching") if is_same_running else "launching"
+        db.live_exams.update_one(
+            {"tenant_id": tenant_id, "username": username, "session_id": session_id},
+            {"$set": {"bot_status": next_bot_status, "mode": provider}},
+        )
+        admin_ws_manager.schedule_broadcast(db, tenant_id)
 
     candidate_url = join_url
     if provider == "zoom":
@@ -514,6 +558,7 @@ async def mobile_face_register_page(
       </div>
       <video id="cam" autoplay muted playsinline></video>
       <div id="statusMsg" class="status">Starting camera &amp; face models...</div>
+      <button id="manualBtn" class="btn btn-secondary" style="display:none;margin-bottom:8px;background:#334155;color:#f8fafc;">Capture Current Step Now</button>
       <button id="retryBtn" class="btn btn-primary" style="display:none;">Restart Face Scan</button>
     </div>
     <div id="doneBox" style="display:none;">
@@ -528,6 +573,7 @@ async def mobile_face_register_page(
     const ALREADY = {'true' if already else 'false'};
     const video = document.getElementById('cam');
     const statusEl = document.getElementById('statusMsg');
+    const manualBtn = document.getElementById('manualBtn');
     const retryBtn = document.getElementById('retryBtn');
     const p1 = document.getElementById('p1'), p2 = document.getElementById('p2'), p3 = document.getElementById('p3');
     const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
@@ -543,44 +589,183 @@ async def mobile_face_register_page(
       c.getContext('2d').drawImage(video, 0, 0, c.width, c.height);
       return c.toDataURL('image/jpeg', 0.8);
     }}
-    async function extractDesc() {{
-      const d = await faceapi.detectSingleFace(video, new faceapi.TinyFaceDetectorOptions({{ inputSize: 224, scoreThreshold: 0.32 }})).withFaceLandmarks().withFaceDescriptor();
-      return d && d.descriptor ? normDesc(d.descriptor) : null;
+    function isValidDesc(arr) {{
+      if (!arr || arr.length !== 128) return false;
+      let mn = Infinity, mx = -Infinity, s2 = 0;
+      for (let i = 0; i < 128; i++) {{
+        const v = arr[i];
+        if (!Number.isFinite(v)) return false;
+        if (v < mn) mn = v;
+        if (v > mx) mx = v;
+        s2 += v * v;
+      }}
+      return s2 > 1e-6 && (mx - mn) >= 0.05;
     }}
+    let cpuSwitched = false;
+    let lastExtractDiag = '';
+    const MODEL_URI = '/face-models/v2';
+    const sharedCanvas = document.createElement('canvas');
+    function frameCanvas() {{
+      if (!video || !video.videoWidth || !video.videoHeight || video.readyState < 2) return null;
+      if (sharedCanvas.width !== video.videoWidth || sharedCanvas.height !== video.videoHeight) {{
+        sharedCanvas.width = video.videoWidth;
+        sharedCanvas.height = video.videoHeight;
+      }}
+      sharedCanvas.getContext('2d', {{ willReadFrequently: true }}).drawImage(video, 0, 0, sharedCanvas.width, sharedCanvas.height);
+      return sharedCanvas;
+    }}
+    async function extractDesc(opts) {{
+      const c = frameCanvas();
+      if (!c) {{ lastExtractDiag = 'video_not_ready'; return null; }}
+      const oPrimary = opts || new faceapi.TinyFaceDetectorOptions({{ inputSize: 192, scoreThreshold: 0.25 }});
+      const oFallback = new faceapi.TinyFaceDetectorOptions({{ inputSize: 224, scoreThreshold: 0.22 }});
+      try {{
+        let dets = await faceapi.detectAllFaces(c, oPrimary).withFaceLandmarks().withFaceDescriptors();
+        if (!dets || !dets.length) {{
+          dets = await faceapi.detectAllFaces(c, oFallback).withFaceLandmarks().withFaceDescriptors();
+        }}
+        let d = dets && dets.length ? dets[0] : null;
+        let desc = d && d.descriptor ? normDesc(d.descriptor) : null;
+        if (!d) {{
+          lastExtractDiag = `no_face_det(${{faceapi.tf?.getBackend?.() || '?'}})`;
+          return null;
+        }}
+        if (!isValidDesc(desc)) {{
+          const arr = Array.isArray(desc) ? desc : [];
+          const sp = arr.length === 128 ? (Math.max(...arr) - Math.min(...arr)).toFixed(3) : 'len=' + arr.length;
+          lastExtractDiag = `collapsed_${{sp}}_${{faceapi.tf?.getBackend?.() || '?'}}`;
+          if (!cpuSwitched) {{
+            cpuSwitched = true;
+            if (faceapi.tf && faceapi.tf.getBackend && faceapi.tf.getBackend() !== 'cpu') {{
+              await faceapi.tf.setBackend('cpu');
+              if (faceapi.tf.ready) await faceapi.tf.ready();
+            }}
+            await faceapi.nets.tinyFaceDetector.loadFromUri(MODEL_URI);
+            await faceapi.nets.faceLandmark68Net.loadFromUri(MODEL_URI);
+            await faceapi.nets.faceRecognitionNet.loadFromUri(MODEL_URI);
+            let cpuDets = await faceapi.detectAllFaces(c, oPrimary).withFaceLandmarks().withFaceDescriptors();
+            if (!cpuDets || !cpuDets.length) {{
+              cpuDets = await faceapi.detectAllFaces(c, oFallback).withFaceLandmarks().withFaceDescriptors();
+            }}
+            d = cpuDets && cpuDets.length ? cpuDets[0] : null;
+            desc = d && d.descriptor ? normDesc(d.descriptor) : null;
+          }}
+        }}
+        if (isValidDesc(desc)) {{
+          lastExtractDiag = 'ok';
+          return desc;
+        }}
+        if (desc) {{
+          const sp2 = (Math.max(...desc) - Math.min(...desc)).toFixed(3);
+          lastExtractDiag = `invalid_spread=${{sp2}}_${{faceapi.tf?.getBackend?.() || '?'}}`;
+        }} else {{
+          lastExtractDiag = `empty_desc_${{faceapi.tf?.getBackend?.() || '?'}}`;
+        }}
+        return null;
+      }} catch (err) {{
+        lastExtractDiag = 'err:' + (err?.message || String(err));
+        return null;
+      }}
+    }}
+    let manualCaptureRequested = false;
+    manualBtn.addEventListener('click', () => {{ manualCaptureRequested = true; }});
     async function scan() {{
-      retryBtn.style.display = 'none'; p1.className = 'pill active'; p2.className = 'pill'; p3.className = 'pill';
-      const collected = []; let frontSnap = ''; let stage = 'blink', closed = false, maxEar = 0.26;
-      const fastOpts = new faceapi.TinyFaceDetectorOptions({{ inputSize: 160, scoreThreshold: 0.30 }});
+      retryBtn.style.display = 'none'; manualBtn.style.display = 'none';
+      p1.className = 'pill active'; p2.className = 'pill'; p3.className = 'pill';
+      const collected = []; let frontSnap = ''; let stage = 'blink';
+      let stageStart = Date.now(), manualShown = false;
+      let closed = false, closedAt = 0, blinkDone = false, missStreak = 0;
+      let baselineEar = 0, lastEar = 0, lastNose = 0.5, firstTurnDir = '';
+      const initEars = [];
+      const fastOpts = new faceapi.TinyFaceDetectorOptions({{ inputSize: 192, scoreThreshold: 0.25 }});
       try {{
         const start = Date.now();
         while (stage !== 'done') {{
-          if (Date.now() - start > 75000) throw new Error('Timed out. Ensure bright lighting and try again.');
-          const dets = await faceapi.detectAllFaces(video, fastOpts).withFaceLandmarks();
-          if (!dets || !dets.length) {{ setStatus('No face detected. Look directly at camera.', 'err'); await new Promise(r => setTimeout(r, 150)); continue; }}
-          if (dets.length > 1) {{ setStatus('Multiple faces detected. Only 1 person allowed.', 'err'); await new Promise(r => setTimeout(r, 200)); continue; }}
+          if (Date.now() - start > 90000) {{
+            const stepName = (stage === 'blink' && blinkDone) ? 'front_capture' : stage;
+            throw new Error(`Timed out at ${{stepName}} (EAR ${{lastEar.toFixed(2)}}/${{baselineEar.toFixed(2)}}, turn ${{lastNose.toFixed(2)}}${{lastExtractDiag ? ', ' + lastExtractDiag : ''}}). Ensure bright lighting and try again.`);
+          }}
+          if (!manualShown && Date.now() - stageStart >= 6000) {{
+            manualShown = true;
+            manualBtn.style.display = 'inline-block';
+          }}
+          const c = frameCanvas();
+          if (!c) {{ await new Promise(r => setTimeout(r, 80)); continue; }}
+          const dets = await faceapi.detectAllFaces(c, fastOpts).withFaceLandmarks();
+          if (!dets || !dets.length) {{
+            missStreak++;
+            if (missStreak >= 3) setStatus('No face detected. Look directly at camera.', 'err');
+            await new Promise(r => setTimeout(r, 100));
+            continue;
+          }}
+          missStreak = 0;
+          if (dets.length > 1) {{ setStatus('Multiple faces detected. Only 1 person allowed.', 'err'); await new Promise(r => setTimeout(r, 150)); continue; }}
           const lm = dets[0].landmarks, pts = lm.positions;
           const ear = (calcEAR(lm.getLeftEye()) + calcEAR(lm.getRightEye())) / 2.0;
           const noseRatio = (pts[30].x - pts[0].x) / Math.max(1, pts[16].x - pts[0].x);
+          lastEar = ear;
+          lastNose = noseRatio;
+          const forceThisStep = manualCaptureRequested;
+          manualCaptureRequested = false;
+
           if (stage === 'blink') {{
-            if (ear > maxEar) maxEar = Math.min(0.40, ear);
-            const th = Math.max(0.22, maxEar * 0.83);
-            if (ear < th) {{ closed = true; setStatus('Blink detected! Open eyes...', 'ok'); }}
-            else if (closed && ear >= th + 0.015) {{
-              const d = await extractDesc();
-              if (d) {{ collected.push(d); frontSnap = snap(); p1.className = 'pill done'; p2.className = 'pill active'; stage = 'left'; }}
-            }} else setStatus('Step 1/3: Look straight and BLINK once...', '');
+            if (forceThisStep) {{
+              blinkDone = true;
+            }} else if (!blinkDone) {{
+              if (initEars.length < 4) {{
+                initEars.push(ear);
+                if (initEars.length === 4) {{
+                  const s = initEars.slice().sort((a, b) => a - b);
+                  baselineEar = s[2];
+                }}
+                setStatus('Step 1/3: Calibrating eyes... look straight ahead', '');
+              }} else {{
+                if (ear >= baselineEar * 0.96 && ear <= 0.42) {{
+                  baselineEar = baselineEar * 0.85 + ear * 0.15;
+                }}
+                const closeTh = Math.min(baselineEar * 0.93, baselineEar - 0.015);
+                const reopenTh = Math.max(closeTh + 0.008, baselineEar * 0.95);
+                if (ear <= closeTh) {{
+                  if (!closed) closedAt = Date.now();
+                  closed = true;
+                  setStatus(`Blink detected (EAR ${{ear.toFixed(2)}})! Open eyes...`, 'ok');
+                }} else if (closed && ear >= reopenTh) {{
+                  blinkDone = true;
+                  setStatus('Blink verified! Capturing front face...', 'ok');
+                }} else {{
+                  if (closed && Date.now() - closedAt > 2000) closed = false;
+                  setStatus(`Step 1/3: BLINK slowly once (EAR ${{ear.toFixed(2)}} / target <= ${{closeTh.toFixed(2)}})`, '');
+                }}
+              }}
+            }}
+            if (blinkDone) {{
+              const d = await extractDesc(fastOpts);
+              if (d) {{
+                collected.push(d); frontSnap = snap();
+                p1.className = 'pill done'; p2.className = 'pill active';
+                stage = 'left'; stageStart = Date.now(); manualShown = false; manualBtn.style.display = 'none';
+              }} else {{
+                setStatus(`Capturing front face... Hold still (${{lastExtractDiag || 'retrying'}})`, 'ok');
+              }}
+            }}
           }} else if (stage === 'left') {{
-            if (noseRatio > 0.56) {{
-              const d = await extractDesc();
-              if (d) {{ collected.push(d); p2.className = 'pill done'; p3.className = 'pill active'; stage = 'right'; }}
-            }} else setStatus('Step 2/3: Gently turn your head slightly LEFT...', '');
+            if (forceThisStep || noseRatio > 0.54 || noseRatio < 0.46) {{
+              const d = await extractDesc(fastOpts);
+              if (d) {{
+                firstTurnDir = noseRatio > 0.54 ? 'gt' : (noseRatio < 0.46 ? 'lt' : 'gt');
+                collected.push(d);
+                p2.className = 'pill done'; p3.className = 'pill active';
+                stage = 'right'; stageStart = Date.now(); manualShown = false; manualBtn.style.display = 'none';
+              }}
+            }} else setStatus(`Step 2/3: Gently turn head slightly LEFT (turn ${{noseRatio.toFixed(2)}})`, '');
           }} else if (stage === 'right') {{
-            if (noseRatio < 0.44) {{
-              const d = await extractDesc();
-              if (d) {{ collected.push(d); p3.className = 'pill done'; stage = 'done'; }}
-            }} else setStatus('Step 3/3: Gently turn your head slightly RIGHT...', '');
+            const turnedOpposite = firstTurnDir === 'gt' ? (noseRatio < 0.46) : (noseRatio > 0.54);
+            if (forceThisStep || turnedOpposite) {{
+              const d = await extractDesc(fastOpts);
+              if (d) {{ collected.push(d); p3.className = 'pill done'; manualBtn.style.display = 'none'; stage = 'done'; }}
+            }} else setStatus(`Step 3/3: Gently turn head to OPPOSITE side (turn ${{noseRatio.toFixed(2)}})`, '');
           }}
-          await new Promise(r => setTimeout(r, 50));
+          await new Promise(r => setTimeout(r, stage === 'blink' ? 10 : 35));
         }}
         setStatus('Saving your Face ID...', '');
         const avg = new Array(128).fill(0);
@@ -606,9 +791,10 @@ async def mobile_face_register_page(
         video.srcObject = await navigator.mediaDevices.getUserMedia({{ video: {{ facingMode: 'user', width: 640, height: 480 }} }});
         await video.play();
         setStatus('Loading face models...', '');
-        await faceapi.nets.tinyFaceDetector.loadFromUri('/face-models');
-        await faceapi.nets.faceLandmark68Net.loadFromUri('/face-models');
-        await faceapi.nets.faceRecognitionNet.loadFromUri('/face-models');
+        try {{ if (faceapi.tf && faceapi.tf.ENV && faceapi.tf.ENV.set) faceapi.tf.ENV.set('WEBGL_FORCE_F16_TEXTURES', false); }} catch (_) {{}}
+        await faceapi.nets.tinyFaceDetector.loadFromUri(MODEL_URI);
+        await faceapi.nets.faceLandmark68Net.loadFromUri(MODEL_URI);
+        await faceapi.nets.faceRecognitionNet.loadFromUri(MODEL_URI);
         scan();
       }} catch (e) {{
         setStatus('Camera/model error: ' + (e.message || e), 'err');
@@ -618,7 +804,10 @@ async def mobile_face_register_page(
   </script>
 </body>
 </html>"""
-    return HTMLResponse(content=html_doc)
+    return HTMLResponse(
+        content=html_doc,
+        headers={"Cache-Control": "no-store, no-cache, must-revalidate, max-age=0"},
+    )
 
 
 @router.post("/register-face")
@@ -702,9 +891,16 @@ async def handle_bot_callback(
 
     if event == "status":
         bot_st = str(payload.get("status") or "active")
+        upd: Dict[str, Any] = {
+            "bot_status": bot_st,
+            "status": "active" if bot_st == "in_progress" else bot_st,
+            "updated_at": now,
+        }
+        if bot_st == "failed":
+            upd["is_live"] = False
         db.live_exams.update_one(
             {"tenant_id": tid, "username": uname, "session_id": sid},
-            {"$set": {"bot_status": bot_st, "status": "active" if bot_st == "in_progress" else bot_st, "updated_at": now}},
+            {"$set": upd},
         )
         admin_ws_manager.schedule_broadcast(db, tid)
     elif event == "progress":
@@ -750,7 +946,10 @@ async def handle_bot_callback(
     elif event == "completed":
         from app.realtime.webrtc_signaling import signaling_manager
 
-        if uname:
+        owns_live = bool(
+            db.live_exams.find_one({"tenant_id": tid, "username": uname, "session_id": sid}, {"_id": 1})
+        )
+        if uname and owns_live:
             await signaling_manager.unregister_bot(tid, uname)
         answers = payload.get("answers") or []
         for idx, ans in enumerate(answers):
@@ -768,7 +967,16 @@ async def handle_bot_callback(
                 next_question_index=idx + 1,
             )
         video_file = payload.get("video_file")
+        audio_file = payload.get("audio_file")
+        reported_dur = int(payload.get("duration_sec") or 0)
         if video_file:
+            v_meta = await asyncio.to_thread(
+                finalize_recording_file,
+                settings.uploads_dir,
+                str(video_file),
+                reported_duration_sec=reported_dur,
+                audio_source_rel=str(audio_file) if audio_file else None,
+            )
             db.exam_recordings.update_one(
                 {"tenant_id": tid, "username": uname, "session_id": sid},
                 {
@@ -777,8 +985,11 @@ async def handle_bot_callback(
                         "username": uname,
                         "session_id": sid,
                         "video_file": video_file,
-                        "duration_sec": int(payload.get("duration_sec") or 0),
-                        "size_mb": float(payload.get("size_mb") or 0.0),
+                        "duration_sec": v_meta["duration_sec"],
+                        "size_mb": v_meta["size_mb"] or float(payload.get("size_mb") or 0.0),
+                        "has_audio": v_meta["has_audio"],
+                        "seekable_fixed": v_meta["seekable_fixed"],
+                        "corrupted": v_meta["corrupted"],
                         "submitted_at": now,
                     }
                 },
@@ -790,6 +1001,14 @@ async def handle_bot_callback(
             )
         screen_file = payload.get("screen_file")
         if screen_file:
+            audio_src = str(audio_file or video_file or "") or None
+            s_meta = await asyncio.to_thread(
+                finalize_recording_file,
+                settings.uploads_dir,
+                str(screen_file),
+                reported_duration_sec=reported_dur,
+                audio_source_rel=audio_src,
+            )
             db.screen_recordings.update_one(
                 {"tenant_id": tid, "username": uname, "session_id": sid},
                 {
@@ -798,8 +1017,11 @@ async def handle_bot_callback(
                         "username": uname,
                         "session_id": sid,
                         "video_file": screen_file,
-                        "duration_sec": int(payload.get("duration_sec") or 0),
-                        "size_mb": float(payload.get("screen_size_mb") or 0.0),
+                        "duration_sec": s_meta["duration_sec"],
+                        "size_mb": s_meta["size_mb"] or float(payload.get("screen_size_mb") or 0.0),
+                        "has_audio": s_meta["has_audio"],
+                        "seekable_fixed": s_meta["seekable_fixed"],
+                        "corrupted": s_meta["corrupted"],
                         "submitted_at": now,
                     }
                 },
@@ -809,27 +1031,37 @@ async def handle_bot_callback(
                 {"tenant_id": tid, "username": uname, "session_id": sid},
                 {"$set": {"has_screen": True, "screen_file": screen_file}},
             )
+        if audio_file:
+            temp_aud = safe_uploads_subpath(settings.uploads_dir, str(audio_file))
+            if temp_aud is not None and temp_aud.exists():
+                temp_aud.unlink(missing_ok=True)
         bot_status_final = str(payload.get("status") or "completed")
-        is_no_show = bot_status_final in ("no_show", "aborted")
+        is_technical_exit = bot_status_final in ("failed", "no_show", "aborted")
         end_exam_session(
             db=db,
             tenant_id=tid,
             username=uname,
             session_id=sid,
-            completed=(bot_status_final not in ("failed", "no_show", "aborted")),
-            termination_reason="" if is_no_show else str(payload.get("error") or ""),
+            completed=(not is_technical_exit),
+            termination_reason="",
         )
-        if is_no_show and payload.get("reason"):
+        db.live_exams.update_one(
+            {"tenant_id": tid, "username": uname, "session_id": sid},
+            {"$set": {"bot_status": bot_status_final, "updated_at": now}},
+        )
+        detail_msg = str(payload.get("reason") or payload.get("error") or "").strip()
+        if is_technical_exit and detail_msg:
             db.session_logs.insert_one(
                 {
                     "tenant_id": tid,
                     "username": uname,
                     "session_id": sid,
                     "action": f"bot_{bot_status_final}",
-                    "details": str(payload.get("reason")),
+                    "details": detail_msg,
                     "timestamp": now,
                 }
             )
+        admin_ws_manager.schedule_broadcast(db, tid)
         if answers:
             background_tasks.add_task(run_session_ai_evaluation_task, tid, uname, sid)
 

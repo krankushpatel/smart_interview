@@ -65,7 +65,7 @@
 
     <div class="actions spread">
       <button type="button" class="btn-secondary" (click)="loadStatus()">↻ Refresh Status</button>
-      <button type="button" class="btn-danger" (click)="auth.logout()">Logout</button>
+      <button type="button" class="btn-danger" (click)="logout()">Logout</button>
     </div>
   </div>
 
@@ -100,7 +100,7 @@
       </div>
       <div class="instruction-row-item">
         <span class="inst-num">2</span>
-        <p>Do not switch tabs, exit fullscreen, or open external applications or devices.</p>
+        <p>Close all other browser tabs and external applications before starting. Your exam locks to full screen — exiting fullscreen or switching tabs/windows triggers proctoring warnings.</p>
       </div>
       <div class="instruction-row-item">
         <span class="inst-num">3</span>
@@ -287,8 +287,8 @@
     <div class="permission-notice" *ngIf="scheduledProvider === 'web_portal' && !proctor.isMobileDevice()">
       <div class="perm-icon">🖥️</div>
       <div>
-        <strong>Mandatory Entire Screen Share</strong>
-        <p>When you click Start, your browser will ask you to share your <strong>Entire Screen</strong> for live proctoring.</p>
+        <strong>Mandatory Fullscreen &amp; Entire Screen Share</strong>
+        <p>Close all other open tabs first. Clicking Start asks you to share your <strong>Entire Screen</strong> and then locks the exam over your full screen.</p>
       </div>
     </div>
 
