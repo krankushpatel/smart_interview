@@ -33,9 +33,26 @@ for /f "usebackq tokens=1,* delims==" %%A in ("%~dp0.env") do (
     if "%%A"=="NGROK_DOMAIN" set "NGROK_DOMAIN=%%B"
     if "%%A"=="NGROK_AUTHTOKEN" set "NGROK_AUTHTOKEN=%%B"
     if "%%A"=="PUBLIC_BASE_URL" set "PUBLIC_BASE_URL=%%B"
-    if "%%A"=="NGROK_EXE" set "NGROK_EXE=%%B"
+    if "%%A"=="NGROK_EXE" if not "%%B"=="" set "NGROK_EXE=%%B"
 )
-if "!PUBLIC_BASE_URL!"=="" if not "!NGROK_DOMAIN!"=="" set "PUBLIC_BASE_URL=https://!NGROK_DOMAIN!"
+set "NGROK_HOST=!NGROK_DOMAIN!"
+if not "!NGROK_HOST!"=="" (
+    set "NGROK_HOST=!NGROK_HOST:https://=!"
+    set "NGROK_HOST=!NGROK_HOST:http://=!"
+    if "!NGROK_HOST:~-1!"=="/" set "NGROK_HOST=!NGROK_HOST:~0,-1!"
+)
+if "!PUBLIC_BASE_URL!"=="" if not "!NGROK_HOST!"=="" set "PUBLIC_BASE_URL=https://!NGROK_HOST!"
+
+set "RESOLVED_NGROK="
+if exist "!NGROK_EXE!" (
+    set "RESOLVED_NGROK=!NGROK_EXE!"
+) else if exist "%~dp0!NGROK_EXE!" (
+    set "RESOLVED_NGROK=%~dp0!NGROK_EXE!"
+) else (
+    for /f "delims=" %%I in ('where "!NGROK_EXE!" 2^>nul') do (
+        if not defined RESOLVED_NGROK set "RESOLVED_NGROK=%%I"
+    )
+)
 
 :: 3. Seed default users silently if MongoDB is up
 pushd "%~dp0backend"
@@ -48,15 +65,15 @@ start "InterviewNew - Bot Worker 7501" cmd /k "cd /d %~dp0bot-worker && %PY% -m 
 start "InterviewNew - Frontend 1903" cmd /k "cd /d %~dp0frontend && npm run dev"
 
 :: 5. Launch Ngrok permanent tunnel using isolated ngrok.yml so old project is untouched
-if not "!NGROK_DOMAIN!"=="" (
-    if exist "!NGROK_EXE!" (
-        echo [Ngrok] Starting isolated tunnel for !NGROK_DOMAIN! -^> localhost:1903
+if not "!NGROK_HOST!"=="" (
+    if defined RESOLVED_NGROK (
+        echo [Ngrok] Starting isolated tunnel for !NGROK_HOST! -^> localhost:1903
         if not "!NGROK_AUTHTOKEN!"=="" (
             > "%~dp0ngrok.yml" echo version: "2"
             >> "%~dp0ngrok.yml" echo authtoken: !NGROK_AUTHTOKEN!
-            start "InterviewNew - Ngrok Tunnel" cmd /k ""!NGROK_EXE!" http 1903 --config "%~dp0ngrok.yml" --url !NGROK_DOMAIN!"
+            start "InterviewNew - Ngrok Tunnel" cmd /k ""!RESOLVED_NGROK!" http 1903 --config "%~dp0ngrok.yml" --url !NGROK_HOST!"
         ) else (
-            start "InterviewNew - Ngrok Tunnel" cmd /k ""!NGROK_EXE!" http 1903 --url !NGROK_DOMAIN!"
+            start "InterviewNew - Ngrok Tunnel" cmd /k ""!RESOLVED_NGROK!" http 1903 --url !NGROK_HOST!"
         )
     ) else (
         echo [WARN] NGROK_EXE not found at !NGROK_EXE!

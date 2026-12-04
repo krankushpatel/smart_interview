@@ -90,29 +90,6 @@
   &:hover { border-color: var(--accent); }
 }
 
-.hero-metrics {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 12px;
-  padding-top: 22px;
-  border-top: 1px solid var(--border-color);
-  @media (max-width: 480px) {
-    grid-template-columns: 1fr;
-    gap: 10px;
-  }
-}
-
-.metric {
-  strong {
-    display: block;
-    font-size: 1.25rem;
-    color: var(--text-primary);
-  }
-  span {
-    font-size: 0.82rem;
-    color: var(--text-secondary);
-  }
-}
 
 /* Signature Product Preview Card */
 .preview-window {
@@ -396,10 +373,6 @@
   align-items: center;
   gap: 10px;
   font-weight: 600;
-}
-
-.footer-logo {
-  height: 26px;
 }
 
 .footer-note {

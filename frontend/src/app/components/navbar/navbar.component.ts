@@ -4,7 +4,6 @@ import { Router, RouterModule } from '@angular/router';
 import { BrandService } from '../../services/brand.service';
 import { ThemeService } from '../../services/theme.service';
 import { AuthService } from '../../services/auth.service';
-import { RefreshService } from '../../services/refresh.service';
 
 @Component({
   selector: 'app-navbar',
@@ -20,29 +19,6 @@ import { RefreshService } from '../../services/refresh.service';
 
         <!-- Desktop Navigation -->
         <nav class="nav-desktop">
-          <ng-container *ngIf="isLandingPage">
-            <a href="#about" class="nav-link">About</a>
-            <a href="#exam-methods" class="nav-link">Exam Methods</a>
-            <a href="#evaluation" class="nav-link">Evaluation</a>
-            <a href="#features" class="nav-link">Features</a>
-          </ng-container>
-
-          <button
-            type="button"
-            class="icon-theme-btn"
-            (click)="refresh.trigger()"
-            [disabled]="refresh.isRefreshing()"
-            aria-label="Refresh Page Data"
-            title="Refresh"
-          >
-            <svg [class.spin]="refresh.isRefreshing()" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"></path>
-              <path d="M21 3v5h-5"></path>
-              <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"></path>
-              <path d="M8 16H3v5"></path>
-            </svg>
-          </button>
-
           <button
             type="button"
             class="icon-theme-btn"
@@ -75,22 +51,6 @@ import { RefreshService } from '../../services/refresh.service';
 
         <!-- Mobile Right Controls: Theme Icon + Hamburger -->
         <div class="nav-mobile-controls">
-          <button
-            type="button"
-            class="icon-theme-btn"
-            (click)="refresh.trigger()"
-            [disabled]="refresh.isRefreshing()"
-            aria-label="Refresh Page Data"
-            title="Refresh"
-          >
-            <svg [class.spin]="refresh.isRefreshing()" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"></path>
-              <path d="M21 3v5h-5"></path>
-              <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"></path>
-              <path d="M8 16H3v5"></path>
-            </svg>
-          </button>
-
           <button
             type="button"
             class="icon-theme-btn"
@@ -130,13 +90,6 @@ import { RefreshService } from '../../services/refresh.service';
 
       <!-- Mobile Dropdown Drawer -->
       <div class="mobile-drawer" *ngIf="menuOpen">
-        <ng-container *ngIf="isLandingPage">
-          <a href="#about" class="drawer-link" (click)="menuOpen = false">About</a>
-          <a href="#exam-methods" class="drawer-link" (click)="menuOpen = false">Exam Methods</a>
-          <a href="#evaluation" class="drawer-link" (click)="menuOpen = false">Evaluation</a>
-          <a href="#features" class="drawer-link" (click)="menuOpen = false">Features</a>
-        </ng-container>
-
         <ng-container *ngIf="!auth.isLoggedIn()">
           <a *ngIf="!isLoginPage" routerLink="/login" class="btn-nav-primary drawer-btn" (click)="menuOpen = false">Login</a>
           <a *ngIf="isLoginPage" routerLink="/" class="btn-nav-outline drawer-btn" (click)="menuOpen = false">Home</a>
@@ -150,12 +103,16 @@ import { RefreshService } from '../../services/refresh.service';
     </header>
   `,
   styles: [`
-    .global-navbar {
-      border-bottom: 1px solid var(--border-color);
-      background: var(--bg-nav);
+    :host {
+      display: block;
       position: sticky;
       top: 0;
       z-index: 100;
+      width: 100%;
+    }
+    .global-navbar {
+      border-bottom: 1px solid var(--border-color);
+      background: var(--bg-nav);
       backdrop-filter: blur(10px);
     }
     .nav-row {
@@ -196,13 +153,6 @@ import { RefreshService } from '../../services/refresh.service';
       align-items: center;
       gap: 10px;
     }
-    .nav-link {
-      color: var(--text-secondary);
-      text-decoration: none;
-      font-size: 0.9rem;
-      font-weight: 500;
-    }
-    .nav-link:hover { color: var(--text-primary); }
     .icon-theme-btn, .hamburger-btn {
       width: 38px;
       height: 38px;
@@ -217,8 +167,6 @@ import { RefreshService } from '../../services/refresh.service';
       flex-shrink: 0;
     }
     .hamburger-btn { border-radius: 9px; }
-    .spin { animation: spin360 0.8s linear infinite; }
-    @keyframes spin360 { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
     .btn-nav-primary {
       background: var(--accent);
       color: #ffffff;
@@ -267,13 +215,6 @@ import { RefreshService } from '../../services/refresh.service';
       border-top: 1px solid var(--border-color);
       background: var(--bg-secondary);
     }
-    .drawer-link {
-      color: var(--text-primary);
-      text-decoration: none;
-      padding: 8px 4px;
-      font-weight: 500;
-      border-bottom: 1px solid var(--border-color);
-    }
     .drawer-user {
       font-size: 0.88rem;
       color: var(--text-secondary);
@@ -295,14 +236,8 @@ export class NavbarComponent {
   readonly brand = inject(BrandService);
   readonly theme = inject(ThemeService);
   readonly auth = inject(AuthService);
-  readonly refresh = inject(RefreshService);
   private router = inject(Router);
   menuOpen = false;
-
-  get isLandingPage(): boolean {
-    const url = this.router.url.split('#')[0].split('?')[0];
-    return url === '/' || url === '';
-  }
 
   get isLoginPage(): boolean {
     return this.router.url.startsWith('/login');
