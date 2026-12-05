@@ -11,9 +11,9 @@
 }
 
 .left-panel {
-  padding: 40px 48px;
+  padding: 24px 32px;
   display: flex;
-  flex-direction: column;
+  align-items: center;
   justify-content: center;
   background: var(--bg-elevated);
   border-right: 1px solid var(--border-color);
@@ -22,90 +22,52 @@
   }
 }
 
-.top-row {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-bottom: 32px;
-}
-
-.back-link {
-  color: var(--accent-text);
-  text-decoration: none;
-  font-size: 0.9rem;
-  font-weight: 500;
-  &:hover { text-decoration: underline; }
-}
-
-.brand {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  margin-bottom: 24px;
-}
-
-.brand-logo {
-  height: 44px;
+.left-hero-img {
   width: auto;
-  object-fit: contain;
+  max-width: min(100%, 480px);
+  max-height: calc(100vh - 120px);
+  height: auto;
+  display: block;
+  border-radius: 20px;
+  object-fit: cover;
+  border: 1px solid var(--border-color);
+  box-shadow: 0 24px 56px rgba(0, 0, 0, 0.35);
 }
 
-.brand-name {
-  font-size: 1.25rem;
-  font-weight: 700;
-  color: var(--text-primary);
-}
-
-.hero h1 {
-  font-size: 2.25rem;
-  line-height: 1.2;
-  margin: 0 0 14px;
-  color: var(--text-primary);
-  span { color: var(--accent-text); }
-}
-
-.hero p {
-  color: var(--text-secondary);
-  line-height: 1.6;
-  max-width: 420px;
+:host-context([data-theme='light']) .left-hero-img {
+  box-shadow: 0 20px 48px rgba(15, 23, 42, 0.12);
 }
 
 .right-panel {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 32px 24px;
+  padding: 16px 24px;
 }
 
 .login-card {
   width: 100%;
-  max-width: 400px;
+  max-width: 370px;
   background: var(--bg-secondary);
   border: 1px solid var(--border-color);
   border-radius: 16px;
-  padding: 32px;
+  padding: 22px 26px;
 }
 
 .card-logo {
   text-align: center;
-  margin-bottom: 16px;
+  margin-bottom: 10px;
   img {
-    height: 42px;
+    height: 34px;
     object-fit: contain;
   }
 }
 
 .login-card h2 {
-  margin: 0 0 6px;
+  margin: 0 0 14px;
   text-align: center;
+  font-size: 1.35rem;
   color: var(--text-primary);
-}
-
-.sub {
-  margin: 0 0 18px;
-  text-align: center;
-  color: var(--text-secondary);
-  font-size: 0.92rem;
 }
 
 .portal-tabs {
@@ -113,18 +75,18 @@
   grid-template-columns: repeat(3, 1fr);
   gap: 6px;
   background: var(--bg-primary);
-  padding: 5px;
+  padding: 4px;
   border-radius: 10px;
   border: 1px solid var(--border-color);
-  margin-bottom: 20px;
+  margin-bottom: 14px;
 
   button {
     border: none;
     background: transparent;
     color: var(--text-secondary);
-    padding: 8px 6px;
+    padding: 7px 6px;
     border-radius: 7px;
-    font-size: 0.78rem;
+    font-size: 0.76rem;
     font-weight: 600;
     cursor: pointer;
     transition: background-color 0.15s, color 0.15s;
@@ -137,22 +99,22 @@
 }
 
 .form-group {
-  margin-bottom: 18px;
+  margin-bottom: 12px;
   label {
     display: block;
-    margin-bottom: 6px;
-    font-size: 0.88rem;
+    margin-bottom: 4px;
+    font-size: 0.82rem;
     color: var(--text-secondary);
   }
   input {
     width: 100%;
     box-sizing: border-box;
-    padding: 11px 12px;
+    padding: 9px 11px;
     border-radius: 8px;
     border: 1px solid var(--border-color);
     background: var(--bg-primary);
     color: var(--text-primary);
-    font-size: 0.95rem;
+    font-size: 0.9rem;
     outline: none;
     &:focus { border-color: var(--accent); }
   }
@@ -160,7 +122,7 @@
 
 .password-box {
   position: relative;
-  input { padding-right: 64px; }
+  input { padding-right: 60px; }
 }
 
 .toggle-btn {
@@ -172,30 +134,31 @@
   border: none;
   color: var(--accent-text);
   cursor: pointer;
-  font-size: 0.82rem;
+  font-size: 0.8rem;
   font-weight: 600;
 }
 
 .btn-submit {
   width: 100%;
-  padding: 12px;
+  margin-top: 2px;
+  padding: 10px;
   border: none;
   border-radius: 8px;
   background: var(--accent);
   color: #ffffff;
   font-weight: 600;
-  font-size: 1rem;
+  font-size: 0.95rem;
   cursor: pointer;
   &:hover:not(:disabled) { background: var(--accent-hover); }
   &:disabled { opacity: 0.6; cursor: not-allowed; }
 }
 
 .error-box {
-  margin-top: 14px;
-  padding: 10px 12px;
+  margin-top: 10px;
+  padding: 8px 10px;
   border-radius: 8px;
   background: rgba(239, 68, 68, 0.14);
   border: 1px solid rgba(239, 68, 68, 0.35);
   color: var(--danger);
-  font-size: 0.88rem;
+  font-size: 0.82rem;
 }

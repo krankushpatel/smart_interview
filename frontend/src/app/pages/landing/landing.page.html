@@ -55,71 +55,178 @@
     </div>
   </section>
 
-  <!-- 2. End-to-End Pipeline -->
-  <section id="about" class="section">
-    <div class="section-head">
-      <span class="section-tag">End-to-End Workflow</span>
-      <h2>From Login to Scorecard in 4 Automated Steps</h2>
-      <p>Zero manual coordination—every stage from identity verification to final PDF reporting runs automatically.</p>
+  <!-- 2. Interactive Hierarchical End-to-End Workflow -->
+  <section id="about" class="section workflow-section">
+    <div class="section-head workflow-head">
+      <div class="workflow-title-row">
+        <span class="privacy-shield-badge" aria-hidden="true" title="Privacy &amp; Security Protected">
+          <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+            <path d="m9 12 2 2 4-4"></path>
+          </svg>
+        </span>
+        <span class="section-tag">End-to-End Workflow &middot; Privacy Shielded</span>
+      </div>
+      <h2 class="workflow-heading">From Login to Scorecard in 4 Automated Steps</h2>
+      <p>Click any node in the interactive hierarchy below to explore how identity, proctoring, and AI evaluation connect.</p>
     </div>
-    <div class="grid-4">
-      <div class="card step-card">
-        <div class="step-num">01</div>
-        <h3>Identity &amp; Schedule Gate</h3>
-        <p>Candidates log in with JWT-secured credentials, verify their active exam window, and complete one-time face registration.</p>
+
+    <div class="workflow-tree-shell">
+      <div class="tree-toolbar">
+        <div class="tree-toolbar-info">
+          <span class="shield-pill">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+              <path d="m9 12 2 2 4-4"></path>
+            </svg>
+            Tenant-Isolated &amp; Encrypted
+          </span>
+        </div>
       </div>
-      <div class="card step-card">
-        <div class="step-num">02</div>
-        <h3>Flexible Exam Delivery</h3>
-        <p>Launch the proctored Browser Self-Exam or join a scheduled Zoom, Google Meet, or MS Teams call with our AI Bot.</p>
-      </div>
-      <div class="card step-card">
-        <div class="step-num">03</div>
-        <h3>Live STT &amp; Proctoring</h3>
-        <p>Deepgram Nova-3 / Whisper transcribes spoken answers in real time while camera, screen, and gaze tracking monitor integrity.</p>
-      </div>
-      <div class="card step-card">
-        <div class="step-num">04</div>
-        <h3>AI Scorecard &amp; PDF</h3>
-        <p>Answers are evaluated against technical rubrics with topic-level breakdowns, feedback, and one-click PDF export.</p>
+
+      <div class="tree-canvas" role="tree" aria-label="End-to-End Automated Workflow">
+        <ng-container *ngTemplateOutlet="treeNodeTemplate; context: { node: workflowTree, level: 0 }"></ng-container>
       </div>
     </div>
+
+    <ng-template #nodeMainTemplate let-node="node" let-level="level">
+      <div class="node-main">
+        <span *ngIf="level === 0" class="node-shield-icon" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+            <path d="m9 12 2 2 4-4"></path>
+          </svg>
+        </span>
+        <span *ngIf="node.step" class="node-step-pill">{{ node.step }}</span>
+        <span *ngIf="level > 1" class="node-leaf-dot" aria-hidden="true"></span>
+
+        <div class="node-text">
+          <div class="node-title-line">
+            <span class="node-title">{{ node.title }}</span>
+            <span *ngIf="node.badge" class="node-badge">{{ node.badge }}</span>
+          </div>
+          <p class="node-summary">{{ node.summary }}</p>
+        </div>
+      </div>
+    </ng-template>
+
+    <ng-template #treeNodeTemplate let-node="node" let-level="level">
+      <div
+        class="tree-node-wrap"
+        [class.is-root]="level === 0"
+        [class.is-branch]="level === 1"
+        [class.is-leaf]="!node.children?.length"
+      >
+        <div
+          *ngIf="level === 0"
+          class="tree-node-card is-static"
+          role="treeitem"
+          aria-expanded="true"
+        >
+          <ng-container *ngTemplateOutlet="nodeMainTemplate; context: { node: node, level: level }"></ng-container>
+        </div>
+
+        <button
+          *ngIf="level > 0"
+          type="button"
+          class="tree-node-card"
+          role="treeitem"
+          [attr.aria-expanded]="node.children?.length ? isExpanded(node.id) : null"
+          [class.is-expanded]="isExpanded(node.id)"
+          [class.is-selected]="selectedNodeId === node.id"
+          (click)="toggleNode(node)"
+        >
+          <ng-container *ngTemplateOutlet="nodeMainTemplate; context: { node: node, level: level }"></ng-container>
+
+          <span *ngIf="node.children?.length" class="node-toggle-indicator" [class.rotated]="isExpanded(node.id)" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="9 18 15 12 9 6"></polyline>
+            </svg>
+          </span>
+        </button>
+
+        <ul class="tree-children" *ngIf="node.children?.length && (level === 0 || isExpanded(node.id))" role="group">
+          <li class="tree-child-item" *ngFor="let child of node.children">
+            <ng-container *ngTemplateOutlet="treeNodeTemplate; context: { node: child, level: level + 1 }"></ng-container>
+          </li>
+        </ul>
+      </div>
+    </ng-template>
   </section>
 
   <!-- 3. Dual Exam Modes -->
   <section id="exam-methods" class="section section-alt">
-    <div class="section-head">
-      <span class="section-tag">Two Delivery Modes</span>
+    <div class="section-head delivery-head">
+      <span class="delivery-pill-tag">Four Supported Platforms</span>
       <h2>How Students Take the Interview</h2>
-      <p>Choose browser-native proctoring or let our multi-student AI Bot host live video meetings.</p>
+      <p>Students can take interviews directly on our web platform or join seamlessly through Zoom, Google Meet, and MS Teams.</p>
     </div>
     <div class="grid-2">
-      <div class="card method-card">
+      <div class="card method-card method-card-web">
         <div class="method-header">
-          <span class="method-tag">Mode 1</span>
-          <span class="method-badge">Self-Paced Web</span>
+          <span class="method-tag method-tag-web">Web Portal</span>
         </div>
-        <h3>Browser Self-Exam Workspace</h3>
-        <p>A distraction-free, proctored exam room directly in the browser—no external software required.</p>
-        <ul>
-          <li>Live webcam preview &amp; full screen-share capture</li>
-          <li>MediaPipe eye-tracking, gaze estimation &amp; tab-switch alerts</li>
-          <li>Real-time Deepgram / Whisper speech-to-text transcription</li>
-          <li>Per-question countdown timer with automatic submission</li>
+        <h3>Web Portal Self-Exam</h3>
+        <p>A distraction-free, proctored exam room directly in your browser.</p>
+        <ul class="method-check-list method-check-web">
+          <li>
+            <span class="check-icon" aria-hidden="true">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>
+            </span>
+            <span>Live webcam &amp; full screen verification</span>
+          </li>
+          <li>
+            <span class="check-icon" aria-hidden="true">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>
+            </span>
+            <span>Smart focus &amp; eye-tracking alerts</span>
+          </li>
+          <li>
+            <span class="check-icon" aria-hidden="true">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>
+            </span>
+            <span>Real-time voice-to-text transcription</span>
+          </li>
+          <li>
+            <span class="check-icon" aria-hidden="true">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>
+            </span>
+            <span>Per-question countdown timer with auto-submit</span>
+          </li>
         </ul>
       </div>
-      <div class="card method-card">
+
+      <div class="card method-card method-card-meeting">
         <div class="method-header">
-          <span class="method-tag">Mode 2</span>
-          <span class="method-badge">Concurrent Bot Pool</span>
+          <span class="method-tag method-tag-meeting">Video Meeting Platforms</span>
         </div>
-        <h3>AI Meeting Bot (Zoom / Meet / Teams)</h3>
-        <p>Our isolated Bot Worker Pool joins live meetings as an AI Interviewer for 3–5+ students simultaneously.</p>
-        <ul>
-          <li>Isolated browser contexts per student—zero session collision</li>
-          <li>1280&times;720 virtual canvas displaying each question clearly</li>
-          <li>Interactive chat commands: <code>/submit</code>, <code>/skip</code>, <code>/repeat</code>, <code>/end</code></li>
-          <li>Auto-recycle &amp; memory watchdog so the bot never slows down</li>
+        <h3>Zoom, Google Meet &amp; MS Teams</h3>
+        <p>Our automated interviewer joins scheduled live meetings on Zoom, Google Meet, or MS Teams to guide candidates through every question.</p>
+        <ul class="method-check-list method-check-meeting">
+          <li>
+            <span class="check-icon" aria-hidden="true">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>
+            </span>
+            <span>Separate private sessions for every student</span>
+          </li>
+          <li>
+            <span class="check-icon" aria-hidden="true">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>
+            </span>
+            <span>Clear on-screen question display in any meeting</span>
+          </li>
+          <li>
+            <span class="check-icon" aria-hidden="true">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>
+            </span>
+            <span>Simple chat commands (<code>/submit</code>, <code>/skip</code>, <code>/repeat</code>, <code>/end</code>) with an on-screen reminder note</span>
+          </li>
+          <li>
+            <span class="check-icon" aria-hidden="true">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>
+            </span>
+            <span>Automatic background reliability for smooth sessions</span>
+          </li>
         </ul>
       </div>
     </div>
@@ -127,50 +234,58 @@
 
   <!-- 4. AI Evaluation Intelligence -->
   <section id="evaluation" class="section">
-    <div class="section-head">
-      <span class="section-tag">Evaluation Intelligence</span>
-      <h2>Objective, Rubric-Driven AI Grading</h2>
-      <p>Powered by Gemini with automatic OpenRouter fallback, retries, and configurable thresholds.</p>
+    <div class="section-head delivery-head">
+      <span class="delivery-pill-tag">AI Evaluation</span>
+      <h2>Fair, Criteria-Based AI Grading</h2>
+      <p>An advanced AI system that scores answers fairly based on set criteria—ensuring objective, consistent, and helpful feedback.</p>
     </div>
     <div class="grid-4">
-      <div class="card">
-        <h3>Technical Accuracy</h3>
-        <p>Verifies core concepts, architecture reasoning, and domain keywords against question expectations.</p>
+      <div class="card eval-card">
+        <span class="eval-pill">Concept</span>
+        <h3>Topic Accuracy</h3>
+        <div class="eval-subtitle">Understand Core Concepts</div>
+        <p>Evaluation focused on verifying key concepts, relevant knowledge, and accuracy of answer details based on the question.</p>
       </div>
-      <div class="card">
-        <h3>Clarity &amp; Communication</h3>
-        <p>Scores structure, coherence, and how clearly the candidate articulates their solution.</p>
+      <div class="card eval-card">
+        <span class="eval-pill">Clarity</span>
+        <h3>Clarity &amp; Delivery</h3>
+        <div class="eval-subtitle">Strong Communication</div>
+        <p>Checks how clearly answers are communicated, how well they are structured, and if the main points are easy to understand.</p>
       </div>
-      <div class="card">
-        <h3>Gibberish &amp; Spam Filter</h3>
-        <p>Automatically detects empty, repetitive, or off-topic responses before assigning scores.</p>
+      <div class="card eval-card">
+        <span class="eval-pill">Safety</span>
+        <h3>Quality Check</h3>
+        <div class="eval-subtitle">Spam &amp; Noise Filter</div>
+        <p>Safely and instantly filters out repetitiveness, off-topic babbles, and blank noise to keep the evaluation focused and fair.</p>
       </div>
-      <div class="card">
-        <h3>Progressive Scoring</h3>
-        <p>Evaluates each answer in the background and rolls up Pass / Excellent decisions from <code>.env</code> rules.</p>
+      <div class="card eval-card">
+        <span class="eval-pill">Stages</span>
+        <h3>Progressive Grading</h3>
+        <div class="eval-subtitle">Step-by-Step Scoring</div>
+        <p>Evaluates step-by-step progress, giving credit for partial answers and strong attempts without penalizing honest mistakes.</p>
       </div>
     </div>
   </section>
 
   <!-- 5. Security, Proctoring & Use Cases -->
   <section id="features" class="section section-alt">
-    <div class="section-head">
-      <span class="section-tag">Enterprise Control</span>
-      <h2>Built for Integrity, Speed &amp; Admin Visibility</h2>
-      <p>Everything hiring teams and institutions need to run trustworthy assessments at scale.</p>
+    <div class="section-head delivery-head">
+      <span class="delivery-pill-tag">Platform Reliability &amp; Control</span>
+      <h2>Built for Security, Speed &amp; Easy Management</h2>
+      <p>Everything schools and hiring teams need to run fair, reliable assessments.</p>
     </div>
     <div class="grid-3">
-      <div class="card">
-        <h3>Zero-Bypass JWT Security</h3>
-        <p>Every endpoint and route is verified server-side with bcrypt passwords, signed JWTs, and strict role guards.</p>
+      <div class="card control-card">
+        <h3>Strong Data Security</h3>
+        <p>Every login, exam session, and student record is protected with encrypted connections and strict access permissions.</p>
       </div>
-      <div class="card">
-        <h3>Live Admin Command Center</h3>
-        <p>Monitor active exams in real time, inspect proctoring logs, replay recordings, and manage batches &amp; schedules.</p>
+      <div class="card control-card">
+        <h3>Live Exam Supervision</h3>
+        <p>Actively supervise ongoing exams, track live candidates, instantly receive proctoring alerts, replay recordings, and manage student groups and schedules in real time.</p>
       </div>
-      <div class="card">
-        <h3>Single <code>.env</code> &amp; Global Theme</h3>
-        <p>Control URLs, AI keys, bot concurrency, thresholds, Day/Night mode, and brand logo from one clean configuration.</p>
+      <div class="card control-card">
+        <h3>All Settings in One Place</h3>
+        <p>Customize your brand logo, exam rules, time limits, scoring thresholds, and theme colors from one simple dashboard.</p>
       </div>
     </div>
   </section>

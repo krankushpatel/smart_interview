@@ -4,6 +4,7 @@ import { FormsModule } from '@angular/forms';
 import { Router, RouterModule } from '@angular/router';
 import { AuthService } from '../../services/auth.service';
 import { BrandService } from '../../services/brand.service';
+import { ThemeService } from '../../services/theme.service';
 
 export type LoginPortal = 'student' | 'admin' | 'super_admin';
 
@@ -16,6 +17,7 @@ export type LoginPortal = 'student' | 'admin' | 'super_admin';
 })
 export class LoginPage {
   readonly brand = inject(BrandService);
+  readonly theme = inject(ThemeService);
   private auth = inject(AuthService);
   private router = inject(Router);
 
