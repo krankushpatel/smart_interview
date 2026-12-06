@@ -14,6 +14,14 @@ def _get_int(key: str, default: int) -> int:
     return int(raw) if raw.isdigit() else default
 
 
+def _get_float(key: str, default: float) -> float:
+    raw = os.getenv(key, "").strip()
+    try:
+        return float(raw) if raw else default
+    except ValueError:
+        return default
+
+
 @dataclass(frozen=True)
 class Settings:
     # Branding
@@ -64,6 +72,8 @@ class Settings:
     default_max_warnings: int = _get_int("DEFAULT_MAX_WARNINGS", 5)
     exam_pass_score_threshold: int = _get_int("EXAM_PASS_SCORE_THRESHOLD", 55)
     exam_excellent_score_threshold: int = _get_int("EXAM_EXCELLENT_SCORE_THRESHOLD", 70)
+    face_match_threshold_pre_exam: float = _get_float("FACE_MATCH_THRESHOLD_PRE_EXAM", 0.42)
+    face_match_threshold_continuous: float = _get_float("FACE_MATCH_THRESHOLD_CONTINUOUS", 0.44)
 
     # Directories
     uploads_dir: Path = BACKEND_DIR / "uploads"

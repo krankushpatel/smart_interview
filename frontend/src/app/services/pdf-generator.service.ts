@@ -4,6 +4,7 @@ import { HttpClient } from '@angular/common/http';
 import { ToastController } from '@ionic/angular/standalone';
 import { lastValueFrom } from 'rxjs';
 import { environment } from '../../environments/environment';
+import { AuthService } from './auth.service';
 import { HexagonLayoutService } from './hexagon-layout.service';
 import { ScoreLegendComponent } from './score-legend.component';
 
@@ -26,7 +27,8 @@ export class PdfGeneratorService {
   constructor(
     private hexService: HexagonLayoutService,
     private http: HttpClient,
-    private toastCtrl: ToastController
+    private toastCtrl: ToastController,
+    private auth: AuthService
   ) { }
 
   // Loads an image from a URL/path and returns it as a base64 data URL.
@@ -58,8 +60,8 @@ export class PdfGeneratorService {
       const base = raw.startsWith('http://') || raw.startsWith('https://') || raw.startsWith('data:')
         ? raw
         : raw.startsWith('/uploads/')
-          ? `${environment.apiUrl}${raw}`
-          : `${environment.apiUrl}/uploads/questions/${raw}`;
+          ? this.auth.mediaUrl(raw)
+          : this.auth.mediaUrl(`/uploads/questions/${raw}`);
       const url = base.startsWith('data:') ? base : `${base}${base.includes('?') ? '&' : '?'}v=${Date.now()}`;
 
       return await new Promise<string | null>((resolve) => {

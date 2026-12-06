@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import hmac
+import logging
 import os
 import sys
 import threading
@@ -21,7 +22,32 @@ from fastapi import Body, FastAPI, Header, HTTPException, status
 from app.config import BotWorkerSettings, bot_settings
 from app.orchestrator import InterviewOrchestrator
 
+log = logging.getLogger("bot_worker.pool")
 app = FastAPI(title="InterviewNew Bot Worker Pool", version="1.0.0")
+
+
+async def deliver_callback_event(
+    cb_url: str,
+    ev: Dict[str, Any],
+    headers: Dict[str, str],
+) -> bool:
+    """Deliver lifecycle events reliably, retrying terminal failure/completed callbacks."""
+    ev_type = str(ev.get("event") or "")
+    ev_status = str(ev.get("status") or "")
+    critical = ev_type == "completed" or (ev_type == "status" and ev_status in ("failed", "aborted", "unavailable"))
+    max_attempts = 3 if critical else 1
+    for attempt in range(1, max_attempts + 1):
+        try:
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                resp = await client.post(cb_url, json=ev, headers=headers)
+            if resp.status_code < 500:
+                return resp.status_code < 400
+            log.warning("[Pool] Callback %s returned HTTP %s (attempt %s/%s)", ev_type, resp.status_code, attempt, max_attempts)
+        except Exception as exc:
+            log.warning("[Pool] Callback %s delivery error (attempt %s/%s): %s", ev_type, attempt, max_attempts, exc)
+        if attempt < max_attempts:
+            await asyncio.sleep(0.4 * attempt)
+    return False
 
 
 def _expected_secret() -> str:
@@ -118,6 +144,10 @@ class MultiTenantBotPool:
             cfg = BotWorkerSettings(
                 bot_name=str(payload.get("bot_name") or bot_settings.bot_name),
                 headless=bool(payload.get("headless", bot_settings.headless)),
+                browser_launch_concurrency=bot_settings.browser_launch_concurrency,
+                screencast_interval_sec=bot_settings.screencast_interval_sec,
+                identity_verify_interval_sec=bot_settings.identity_verify_interval_sec,
+                storage_state_path=str(payload.get("storage_state_path") or bot_settings.storage_state_path),
                 default_time_limit_sec=int(payload.get("default_time_limit_sec") or bot_settings.default_time_limit_sec),
                 silence_timeout_sec=int(payload.get("silence_timeout_sec") or bot_settings.silence_timeout_sec),
                 warn_before_sec=int(payload.get("warn_before_sec") or bot_settings.warn_before_sec),
@@ -128,6 +158,12 @@ class MultiTenantBotPool:
                 deepgram_api_key=str(payload.get("deepgram_api_key") or bot_settings.deepgram_api_key),
                 deepgram_model=str(payload.get("deepgram_model") or bot_settings.deepgram_model),
                 deepgram_language=str(payload.get("deepgram_language") or bot_settings.deepgram_language),
+                face_match_threshold_arrival=float(
+                    payload.get("face_match_threshold_arrival") or bot_settings.face_match_threshold_arrival
+                ),
+                face_match_threshold_continuous=float(
+                    payload.get("face_match_threshold_continuous") or bot_settings.face_match_threshold_continuous
+                ),
             )
 
             cb_url = str(payload.get("callback_url") or f"{bot_settings.backend_url}/meetings/bot-callback")
@@ -171,11 +207,7 @@ class MultiTenantBotPool:
                     frame_state["sending"] = False
 
             async def _on_event(ev: Dict[str, Any]) -> None:
-                try:
-                    async with httpx.AsyncClient(timeout=10.0) as client:
-                        await client.post(cb_url, json=ev, headers=sec_hdr)
-                except Exception:
-                    pass
+                await deliver_callback_event(cb_url, ev, sec_hdr)
 
             async def _on_frame(cam_b64: str, scr_b64: str) -> None:
                 if cam_b64:

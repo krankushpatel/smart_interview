@@ -1,0 +1,310 @@
+"""Automated tests for Issues #2-#7 (Platform adapters, JS platform check, concurrency & retry)."""
+from __future__ import annotations
+
+import base64
+import io
+import json
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Optional
+from unittest.mock import patch
+
+import httpx
+from PIL import Image
+
+_WORKER_DIR = Path(__file__).resolve().parents[1]
+if str(_WORKER_DIR) not in sys.path:
+    sys.path.insert(0, str(_WORKER_DIR))
+
+from app import main as pool_main
+from app import transcriber
+from app.adapters import GoogleMeetAdapter, TeamsWebAdapter, create_adapter_for_url
+from app.adapters.zoom_web import ZoomWebAdapter, to_zoom_web_client_url
+from app.browser_worker import _crop_and_encode_jpeg, _get_launch_semaphore
+from app.config import BotWorkerSettings
+
+
+class _FakeLocator:
+    def __init__(self, visible: bool) -> None:
+        self._visible = visible
+
+    @property
+    def first(self) -> "_FakeLocator":
+        return self
+
+    async def is_visible(self, timeout: int = 0) -> bool:
+        return self._visible
+
+
+class _FakeFrameOrPage:
+    def __init__(self, *, url: str = "", body: str = "", visible_selectors: Optional[set[str]] = None) -> None:
+        self.url = url
+        self.name = ""
+        self._body = body
+        self._visible = set(visible_selectors or ())
+        self.frames = [self]
+        self.main_frame = self
+
+    async def evaluate(self, script: str, *args):
+        if "document.body" in script:
+            return self._body
+        return None
+
+    def locator(self, selector: str) -> _FakeLocator:
+        return _FakeLocator(selector in self._visible)
+
+
+def _make_worker(page: _FakeFrameOrPage) -> SimpleNamespace:
+    return SimpleNamespace(config=BotWorkerSettings(), page=page)
+
+
+class TestBotWorkerIssues2To7(unittest.IsolatedAsyncioTestCase):
+    async def test_issue_2_and_3_zoom_waiting_room_blockers_and_url(self) -> None:
+        wr_page = _FakeFrameOrPage(
+            url="https://app.zoom.us/wc/123456789/join",
+            body="Please wait, the meeting host will let you in soon.",
+            visible_selectors={'button[aria-label*="Leave" i]'},
+        )
+        zoom = ZoomWebAdapter(_make_worker(wr_page))
+        self.assertFalse(await zoom.is_in_call())
+
+        # Pre-join preview page with Mute/Audio preview toggles must NOT be treated as in-call
+        prejoin_page = _FakeFrameOrPage(
+            url="https://app.zoom.us/wc/123456789/join",
+            body="Enter Meeting Info\nYour Name\nJoin",
+            visible_selectors={
+                "#input-for-name",
+                "button.preview-join-button",
+                "#preview-audio-control-button",
+                'button[aria-label*="Mute" i]',
+                'button[aria-label*="Audio" i]',
+            },
+        )
+        self.assertFalse(await ZoomWebAdapter(_make_worker(prejoin_page)).is_in_call())
+
+        # Even if only generic preview audio button is visible before toolbar loads, must NOT match Mute/Audio
+        prejoin_mute_only = _FakeFrameOrPage(
+            url="https://app.zoom.us/wc/123456789/join",
+            body="Mute\nStop Video\nJoin",
+            visible_selectors={'button[aria-label*="Mute" i]', 'button[aria-label*="Audio" i]'},
+        )
+        self.assertFalse(await ZoomWebAdapter(_make_worker(prejoin_mute_only)).is_in_call())
+
+        call_page = _FakeFrameOrPage(
+            url="https://app.zoom.us/wc/123456789/join",
+            body="AI Interviewer\nCandidate",
+            visible_selectors={'button[aria-label*="Participants" i]', 'button[aria-label*="Leave" i]'},
+        )
+        zoom_active = ZoomWebAdapter(_make_worker(call_page))
+        self.assertTrue(await zoom_active.is_in_call())
+
+        blocked_page = _FakeFrameOrPage(
+            url="https://app.zoom.us/wc/123456789/start",
+            body="You are already in another meeting. Leave and start this meeting?",
+        )
+        zoom_blocked = ZoomWebAdapter(_make_worker(blocked_page))
+        self.assertTrue(await zoom_blocked._check_join_blocked())
+        self.assertEqual(zoom_blocked.last_join_error_code, "host_conflict")
+
+        # Host conflict takes priority over generic Sign in prompt on Zoom error screen
+        host_busy_page = _FakeFrameOrPage(
+            url="https://app.zoom.us/wc/123456789/join",
+            body="The host has another meeting in progress. Sign in to join.",
+        )
+        zoom_busy = ZoomWebAdapter(_make_worker(host_busy_page))
+        self.assertTrue(await zoom_busy._check_join_blocked())
+        self.assertEqual(zoom_busy.last_join_error_code, "host_conflict")
+
+        cant_join_page = _FakeFrameOrPage(
+            url="https://app.zoom.us/wc/123456789/join",
+            body="This meeting can't be joined right now.",
+        )
+        zoom_cant_join = ZoomWebAdapter(_make_worker(cant_join_page))
+        self.assertTrue(await zoom_cant_join._check_join_blocked())
+        self.assertEqual(zoom_cant_join.last_join_error_code, "join_failed")
+
+        # Zoom /signin page with "Get help from Chat with Bot" must NOT count as in-call and must trigger auth_required
+        signin_page = _FakeFrameOrPage(
+            url="https://app.zoom.us/signin#/login",
+            body="Sign in\nEnter email, Zoom Mail or phone number\nForgot email?",
+            visible_selectors={'button[aria-label="Get help from Chat with Bot"]', "#email", "#signin_btn_next"},
+        )
+        zoom_signin = ZoomWebAdapter(_make_worker(signin_page))
+        self.assertFalse(await zoom_signin.is_in_call())
+        self.assertTrue(await zoom_signin._check_join_blocked())
+        self.assertEqual(zoom_signin.last_join_error_code, "auth_required")
+
+        wc_url = to_zoom_web_client_url("https://app.zoom.us/wc/99887766/join?pwd=xyz", bot_name="Interviewer Bot")
+        self.assertIn("uname=Interviewer+Bot", wc_url)
+        self.assertNotIn("QUkg", wc_url)
+        self.assertIn("pwd=xyz", wc_url)
+        self.assertIn("/wc/99887766/start?zak=tok", to_zoom_web_client_url("https://zoom.us/s/99887766?zak=tok"))
+
+    async def test_issue_4_teams_lobby_prejoin_and_blockers(self) -> None:
+        lobby_page = _FakeFrameOrPage(
+            url="https://teams.cloud.microsoft/l/meetup-join/19%3ameeting_1/0",
+            body="Someone in the meeting should let you in soon.",
+            visible_selectors={'#hangup-button', 'button[data-tid="hangup-main-btn"]'},
+        )
+        teams_lobby = TeamsWebAdapter(_make_worker(lobby_page))
+        self.assertFalse(await teams_lobby.is_in_call())
+
+        prejoin_page = _FakeFrameOrPage(
+            url="https://teams.cloud.microsoft/l/meetup-join/19%3ameeting_1/0",
+            body="Enter name",
+            visible_selectors={'input[data-tid="prejoin-display-name-input"]', '#chat-button'},
+        )
+        self.assertFalse(await TeamsWebAdapter(_make_worker(prejoin_page)).is_in_call())
+
+        active_page = _FakeFrameOrPage(
+            url="https://teams.cloud.microsoft/l/meetup-join/19%3ameeting_1/0",
+            body="Meeting in progress",
+            visible_selectors={'#chat-button', 'button[data-tid="roster-button"]'},
+        )
+        self.assertTrue(await TeamsWebAdapter(_make_worker(active_page)).is_in_call())
+
+        auth_page = _FakeFrameOrPage(url="https://login.microsoftonline.com/common/oauth2/authorize", body="Sign in")
+        teams_blocked = TeamsWebAdapter(_make_worker(auth_page))
+        self.assertTrue(await teams_blocked._check_join_blocked())
+        self.assertEqual(teams_blocked.last_join_error_code, "auth_required")
+
+    async def test_issue_5_google_meet_blockers_lobby_and_timeout_error(self) -> None:
+        knock_page = _FakeFrameOrPage(
+            url="https://meet.google.com/abc-defg-hij",
+            body="Asking to be let in... You'll join the call when someone lets you in",
+            visible_selectors={'button[aria-label*="Leave call" i]'},
+        )
+        meet_knock = GoogleMeetAdapter(_make_worker(knock_page))
+        self.assertFalse(await meet_knock.is_in_call())
+
+        redirect_page = _FakeFrameOrPage(url="https://accounts.google.com/v3/signin/identifier", body="Sign in")
+        meet_redir = GoogleMeetAdapter(_make_worker(redirect_page))
+        self.assertTrue(await meet_redir._check_join_blocked())
+        self.assertEqual(meet_redir.last_join_error_code, "auth_required")
+
+        denied_page = _FakeFrameOrPage(
+            url="https://meet.google.com/abc-defg-hij",
+            body="Asking to be let in isn't available for this meeting.",
+        )
+        meet_denied = GoogleMeetAdapter(_make_worker(denied_page))
+        self.assertTrue(await meet_denied._check_join_blocked())
+        self.assertEqual(meet_denied.last_join_error_code, "auth_required")
+
+        ok = await meet_knock._wait_for_call_entry(timeout_sec=0, poll_interval=0.01)
+        self.assertFalse(ok)
+        self.assertEqual(meet_knock.last_join_error_code, "lobby_timeout")
+        self.assertIn("timed out", meet_knock.last_join_error.lower())
+
+    def test_issue_6_url_adapter_routing_and_canvas_renderer_js(self) -> None:
+        w = _make_worker(_FakeFrameOrPage())
+        adapter = create_adapter_for_url("https://teams.cloud.microsoft/l/meetup-join/19%3ameeting_abc/0", w)
+        self.assertIsInstance(adapter, TeamsWebAdapter)
+
+        canvas_js_path = _WORKER_DIR / "app" / "injected" / "canvas_renderer.js"
+        subprocess.run(["node", "--check", str(canvas_js_path)], check=True)
+
+        # Verify actual hostname gating inside isMeetingPlatform logic extracted cleanly via Node
+        js_src = canvas_js_path.read_text(encoding="utf-8")
+        probe = r"""
+        const fs = require('fs');
+        const vm = require('vm');
+        const code = fs.readFileSync(process.argv[1], 'utf8');
+        function evalHost(urlStr) {
+          const u = new URL(urlStr);
+          const ctx = {
+            window: {
+              __AI_USE_REAL_CAMERA__: false,
+              location: { hostname: u.hostname, pathname: u.pathname }
+            }
+          };
+          const fnMatch = code.match(/function isMeetingPlatform\(\)\s*\{[\s\S]*?\n  \}/);
+          if (!fnMatch) throw new Error('isMeetingPlatform not found');
+          vm.runInNewContext(fnMatch[0] + '; globalThis.__res = isMeetingPlatform();', ctx);
+          return ctx.__res;
+        }
+        console.log(JSON.stringify({
+          teamsCloud: evalHost('https://teams.cloud.microsoft/l/meetup-join/123'),
+          teamsMs: evalHost('https://teams.microsoft.com/v2/'),
+          meet: evalHost('https://meet.google.com/abc-defg-hij'),
+          zoom: evalHost('https://app.zoom.us/wc/123/join'),
+          msLogin: evalHost('https://login.microsoftonline.com/common/oauth2'),
+          googleLogin: evalHost('https://accounts.google.com/v3/signin'),
+          spoof: evalHost('https://teams.cloud.microsoft.attacker.test/meet')
+        }));
+        """
+        out = subprocess.check_output(["node", "-e", probe, str(canvas_js_path)], text=True)
+        res = json.loads(out.strip())
+        self.assertTrue(res["teamsCloud"])
+        self.assertTrue(res["teamsMs"])
+        self.assertTrue(res["meet"])
+        self.assertTrue(res["zoom"])
+        self.assertFalse(res["msLogin"])
+        self.assertFalse(res["googleLogin"])
+        self.assertFalse(res["spoof"])
+
+    async def test_issue_7_shared_whisper_jpeg_crop_semaphore_and_callback_retry(self) -> None:
+        created_count = {"n": 0}
+
+        class _FakeWhisperModel:
+            def __init__(self, name, device="cpu", compute_type="int8"):
+                created_count["n"] += 1
+                self.name = name
+
+        transcriber._WHISPER_MODELS.clear()
+        with patch.dict(sys.modules, {"faster_whisper": SimpleNamespace(WhisperModel=_FakeWhisperModel)}):
+            m1 = transcriber._get_shared_whisper_model("base")
+            m2 = transcriber._get_shared_whisper_model("base")
+        self.assertIs(m1, m2)
+        self.assertEqual(created_count["n"], 1)
+
+        # Verify off-loop PIL crop & upscale helper
+        img = Image.new("RGB", (640, 360), color=(20, 100, 200))
+        buf = io.BytesIO()
+        img.save(buf, format="JPEG")
+        src_b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+        cropped_url = _crop_and_encode_jpeg(src_b64, (50, 50, 170, 170), scale=1.0)
+        self.assertIsNotNone(cropped_url)
+        assert cropped_url is not None
+        self.assertTrue(cropped_url.startswith("data:image/jpeg;base64,"))
+        out_img = Image.open(io.BytesIO(base64.b64decode(cropped_url.split(",", 1)[1])))
+        self.assertEqual(out_img.width, 320)
+
+        # Launch semaphore limits concurrent cold boots cleanly
+        s1 = _get_launch_semaphore(2)
+        s2 = _get_launch_semaphore(2)
+        self.assertIs(s1, s2)
+
+        # Callback retry delivers after transient failure on critical completed callback
+        attempts = {"n": 0}
+
+        class _FakeClient:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *exc):
+                return False
+
+            async def post(self, url, json=None, headers=None):
+                attempts["n"] += 1
+                if attempts["n"] == 1:
+                    raise httpx.ConnectError("transient failure")
+                return SimpleNamespace(status_code=200)
+
+        with patch.object(pool_main.httpx, "AsyncClient", _FakeClient):
+            ok = await pool_main.deliver_callback_event(
+                "http://localhost:7500/meetings/bot-callback",
+                {"event": "completed", "status": "failed"},
+                {"X-Bot-Secret": "s"},
+            )
+        self.assertTrue(ok)
+        self.assertEqual(attempts["n"], 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

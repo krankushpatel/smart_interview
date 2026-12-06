@@ -6,10 +6,24 @@ from typing import Any, Dict, Optional, Tuple
 from fastapi import Depends, HTTPException, Request, WebSocket, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
-from app.auth.jwt import decode_access_token
+from app.auth.jwt import decode_access_token, decode_media_token
 from app.db import get_db
 
 bearer_scheme = HTTPBearer(auto_error=False)
+
+
+def is_tenant_active(db: Any, tenant_id: str) -> bool:
+    """Return False if a tenant organization exists in db.tenants and is marked inactive."""
+    tid = (tenant_id or "").strip().lower()
+    if not tid or tid == "default":
+        return True
+    tenants_coll = getattr(db, "tenants", None)
+    if tenants_coll is None:
+        return True
+    tenant = tenants_coll.find_one({"tenant_id": tid}, {"_id": 0, "is_active": 1})
+    if not tenant:
+        return True
+    return tenant.get("is_active") is not False
 
 
 def hash_user_agent(request: Request) -> str:
@@ -87,6 +101,60 @@ def get_current_user(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
+    if user.get("role") != "super_admin" and not is_tenant_active(db, tenant_id):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Organization is inactive or disabled",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    user["session_id"] = sid
+    return user
+
+
+def resolve_media_user(request: Request) -> Dict[str, Any]:
+    """Authenticate /uploads media access via Bearer/cookie JWT or scoped ?mt= media token."""
+    auth_hdr = (request.headers.get("authorization") or "").strip()
+    if auth_hdr.lower().startswith("bearer "):
+        tok = auth_hdr[7:].strip()
+        if tok:
+            return get_current_user(request, HTTPAuthorizationCredentials(scheme="Bearer", credentials=tok))
+    if request.cookies.get("access_token"):
+        return get_current_user(request, None)
+
+    mt = (request.query_params.get("mt") or "").strip()
+    if not mt:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
+
+    payload = decode_media_token(mt)
+    if not payload:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired media token")
+
+    username = str(payload["sub"]).strip()
+    tenant_id = str(payload["tenant_id"]).strip()
+    sid = str(payload.get("sid") or "").strip()
+    db = get_db()
+
+    if sid:
+        session = db.sessions.find_one({"session_id": sid, "tenant_id": tenant_id, "username": username})
+        if not session or session.get("is_revoked"):
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session expired or revoked")
+        exp = session.get("expires_at")
+        if isinstance(exp, datetime):
+            exp_utc = exp if exp.tzinfo else exp.replace(tzinfo=timezone.utc)
+            if exp_utc <= datetime.now(timezone.utc):
+                raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session expired")
+
+    user = db.users.find_one(
+        {"tenant_id": tenant_id, "username": username},
+        {"_id": 0, "password_hash": 0, "face_descriptor": 0, "face_descriptors": 0, "voice_embedding": 0},
+    )
+    if not user or user.get("is_active") is False:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Account not found or disabled")
+
+    if user.get("role") != "super_admin" and not is_tenant_active(db, tenant_id):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Organization is inactive or disabled")
+
     user["session_id"] = sid
     return user
 
@@ -160,6 +228,8 @@ def verify_ws_access(
         return None
 
     user_tid = str(user.get("tenant_id") or tid).strip().lower()
+    if role != "super_admin" and not is_tenant_active(db, user_tid):
+        return None
     req_tid = (tenant_id or "").strip().lower() or user_tid
     if role != "super_admin" and user_tid != req_tid:
         return None

@@ -1,6 +1,7 @@
 import { Component, EventEmitter, Input, OnChanges, Output, inject } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { AdminService } from '../../../services/admin.service';
+import { AuthService } from '../../../services/auth.service';
 import { formatProctorEventLabel } from '../../../services/proctor-engine.service';
 import { VideoModalComponent, formatMediaDuration } from './video-modal.component';
 import { environment } from '../../../../environments/environment';
@@ -115,7 +116,7 @@ import { environment } from '../../../../environments/environment';
                   <div class="ev-card" *ngFor="let ev of details.evidence">
                     <div class="ev-title">{{ ev.event_name || 'Alert' }}</div>
                     <small class="muted">{{ ev.timestamp | date:'shortTime' }}</small>
-                    <img *ngIf="ev.camera_image_path" [src]="apiUrl + '/uploads/' + ev.camera_image_path" (click)="lightboxUrl = apiUrl + '/uploads/' + ev.camera_image_path" alt="Evidence" />
+                    <img *ngIf="ev.camera_image_path" [src]="auth.mediaUrl(ev.camera_image_path)" (click)="lightboxUrl = auth.mediaUrl(ev.camera_image_path)" alt="Evidence" />
                   </div>
                 </div>
               </div>
@@ -192,6 +193,7 @@ export class AttemptPreviewModalComponent implements OnChanges {
   @Output() closed = new EventEmitter<void>();
 
   private adminService = inject(AdminService);
+  readonly auth = inject(AuthService);
   apiUrl = environment.apiUrl;
 
   loading = false;
@@ -224,6 +226,6 @@ export class AttemptPreviewModalComponent implements OnChanges {
   playVideo(filePath: string, title: string, durationSec = 0): void {
     this.videoTitle = title;
     this.videoDurationSec = Number(durationSec || 0);
-    this.videoUrl = filePath.startsWith('http') ? filePath : `${this.apiUrl}/uploads/${filePath}`;
+    this.videoUrl = this.auth.mediaUrl(filePath);
   }
 }

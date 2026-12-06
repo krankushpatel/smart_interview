@@ -1,4 +1,4 @@
-import { Component, ElementRef, EventEmitter, Input, OnChanges, OnDestroy, Output, SimpleChanges, ViewChild, inject } from '@angular/core';
+import { Component, ElementRef, EventEmitter, Input, NgZone, OnChanges, OnDestroy, Output, SimpleChanges, ViewChild, inject } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { Subscription } from 'rxjs';
@@ -55,31 +55,58 @@ import { environment } from '../../../../environments/environment';
           <div class="feed-card">
             <div class="feed-label">
               <span>Live Camera Feed</span>
-              <span class="badge" [class.live]="!!cameraStream || !!wsCamFrame">
-                {{ cameraStream ? 'WebRTC HD' : (wsCamFrame ? 'Live Frame' : 'Snapshot') }}
+              <span class="badge" [class.live]="(webrtcConnected && camVideoReady) || !!wsCamFrame">
+                {{ (webrtcConnected && camVideoReady) ? 'WebRTC HD' : (wsCamFrame ? 'Live Frame' : 'Snapshot') }}
               </span>
             </div>
             <div class="feed-frame">
-              <video *ngIf="cameraStream" [srcObject]="cameraStream" autoplay playsinline muted></video>
+              <video
+                #camVideo
+                *ngIf="cameraStream"
+                [hidden]="!(webrtcConnected && camVideoReady)"
+                [srcObject]="cameraStream"
+                autoplay
+                playsinline
+                muted
+                (loadeddata)="onVideoReady('cam')"
+                (playing)="onVideoReady('cam')"
+                (resize)="onVideoReady('cam')"
+              ></video>
               <audio #remoteAudio [srcObject]="remoteAudioStream" autoplay playsinline [muted]="!listenAudio" style="display: none;"></audio>
-              <img *ngIf="!cameraStream && (wsCamFrame || exam.camera_snapshot)" [src]="wsCamFrame || exam.camera_snapshot" alt="Camera feed" />
-              <span *ngIf="!cameraStream && !wsCamFrame && !exam.camera_snapshot" class="muted">
+              <img *ngIf="!(webrtcConnected && camVideoReady) && (wsCamFrame || exam.camera_snapshot)" [src]="wsCamFrame || exam.camera_snapshot" alt="Camera feed" />
+              <span *ngIf="!(webrtcConnected && camVideoReady) && !wsCamFrame && !exam.camera_snapshot" class="muted">
                 Waiting for camera / meeting bot frame...
               </span>
             </div>
           </div>
 
-          <div class="feed-card">
+          <div class="feed-card" [class.expanded]="screenExpanded">
             <div class="feed-label">
               <span>Live Screen / Meeting Feed</span>
-              <span class="badge" [class.live]="!!screenStream || !!wsScreenFrame">
-                {{ screenStream ? 'WebRTC Screen' : (wsScreenFrame ? 'Meeting Stream' : 'Waiting') }}
-              </span>
+              <div class="feed-label-actions">
+                <button type="button" class="btn-mini" (click)="screenExpanded = !screenExpanded">
+                  {{ screenExpanded ? 'Collapse' : 'Expand' }}
+                </button>
+                <span class="badge" [class.live]="(webrtcConnected && screenVideoReady) || !!wsScreenFrame">
+                  {{ (webrtcConnected && screenVideoReady) ? 'WebRTC Screen' : (wsScreenFrame ? 'Meeting Stream' : 'Waiting') }}
+                </span>
+              </div>
             </div>
             <div class="feed-frame">
-              <video *ngIf="screenStream" [srcObject]="screenStream" autoplay playsinline muted></video>
-              <img *ngIf="!screenStream && (wsScreenFrame || exam.screen_snapshot)" [src]="wsScreenFrame || exam.screen_snapshot" alt="Screen feed" />
-              <span *ngIf="!screenStream && !wsScreenFrame && !exam.screen_snapshot" class="muted">
+              <video
+                #screenVideo
+                *ngIf="screenStream"
+                [hidden]="!(webrtcConnected && screenVideoReady)"
+                [srcObject]="screenStream"
+                autoplay
+                playsinline
+                muted
+                (loadeddata)="onVideoReady('screen')"
+                (playing)="onVideoReady('screen')"
+                (resize)="onVideoReady('screen')"
+              ></video>
+              <img *ngIf="!(webrtcConnected && screenVideoReady) && (wsScreenFrame || exam.screen_snapshot)" [src]="wsScreenFrame || exam.screen_snapshot" alt="Screen feed" />
+              <span *ngIf="!(webrtcConnected && screenVideoReady) && !wsScreenFrame && !exam.screen_snapshot" class="muted">
                 Waiting for screen share / bot meeting video...
               </span>
             </div>
@@ -100,17 +127,20 @@ import { environment } from '../../../../environments/environment';
   `,
   styles: [`
     .modal-backdrop { position: fixed; inset: 0; background: rgba(2,6,23,0.78); display: flex; align-items: center; justify-content: center; padding: 16px; z-index: 250; }
-    .modal-box { width: 100%; max-width: 900px; max-height: 92vh; overflow-y: auto; background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: 16px; padding: 22px; }
+    .modal-box { width: 100%; max-width: 1080px; max-height: 92vh; overflow-y: auto; background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: 16px; padding: 22px; }
     .modal-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; h3 { margin: 0 0 2px; } }
     .sub-line { font-size: 0.82rem; color: var(--text-secondary); }
     .head-actions { display: flex; flex-wrap: wrap; gap: 8px; }
     .talk-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; input { flex: 1; min-width: 220px; padding: 8px 12px; border-radius: 8px; border: 1px solid var(--border-color); background: var(--bg-primary); color: var(--text-primary); } }
     .talk-status { font-size: 0.78rem; color: #10b981; font-weight: 600; }
     .feed-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; margin-bottom: 14px; }
-    .feed-card { border: 1px solid var(--border-color); border-radius: 10px; background: var(--bg-primary); overflow: hidden; }
+    .feed-card { border: 1px solid var(--border-color); border-radius: 10px; background: var(--bg-primary); overflow: hidden; &.expanded { grid-column: 1 / -1; } }
     .feed-label { display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; font-size: 0.82rem; font-weight: 700; border-bottom: 1px solid var(--border-color); }
+    .feed-label-actions { display: flex; align-items: center; gap: 8px; }
+    .btn-mini { padding: 2px 8px; border-radius: 6px; border: 1px solid var(--border-color); background: var(--bg-secondary); color: var(--text-secondary); font-size: 0.72rem; font-weight: 600; cursor: pointer; &:hover { color: var(--text-primary); border-color: var(--accent); } }
     .badge { font-size: 0.7rem; padding: 2px 8px; border-radius: 999px; background: var(--bg-secondary); color: var(--text-muted); &.live { background: rgba(16,185,129,0.16); color: #10b981; } }
-    .feed-frame { height: 220px; display: flex; align-items: center; justify-content: center; background: #020617; img, video { width: 100%; height: 100%; object-fit: contain; display: block; } }
+    .feed-frame { aspect-ratio: 16 / 9; min-height: 240px; max-height: 360px; display: flex; align-items: center; justify-content: center; background: #020617; img, video { width: 100%; height: 100%; object-fit: contain; display: block; } }
+    .feed-card.expanded .feed-frame { max-height: 62vh; }
     .logs-card { border: 1px solid var(--border-color); border-radius: 10px; background: var(--bg-primary); padding: 14px; h5 { margin: 0 0 10px; } }
     .log-row { display: flex; justify-content: space-between; gap: 10px; padding: 6px 0; border-bottom: 1px dashed var(--border-color); font-size: 0.84rem; }
     .muted { font-size: 0.82rem; color: var(--text-muted); }
@@ -126,37 +156,48 @@ export class LiveViewModalComponent implements OnChanges, OnDestroy {
   private adminService = inject(AdminService);
   private auth = inject(AuthService);
   private webrtc = inject(WebRtcService);
+  private ngZone = inject(NgZone);
 
   logs: any[] = [];
   terminating = false;
   listenAudio = false;
   isTalking = false;
   sendingMsg = false;
+  screenExpanded = false;
   talkText = '';
   talkFeedback = '';
 
   @ViewChild('remoteAudio') remoteAudioRef?: ElementRef<HTMLAudioElement>;
+  @ViewChild('camVideo') camVideoRef?: ElementRef<HTMLVideoElement>;
+  @ViewChild('screenVideo') screenVideoRef?: ElementRef<HTMLVideoElement>;
 
   cameraStream: MediaStream | null = null;
   screenStream: MediaStream | null = null;
   remoteAudioStream: MediaStream | null = null;
+  webrtcConnected = false;
+  camVideoReady = false;
+  screenVideoReady = false;
   wsCamFrame = '';
   wsScreenFrame = '';
 
   private connectedKey = '';
+  private listenBeforeTalk = true;
   private subs: Subscription[] = [];
   private wsCam: WebSocket | null = null;
   private wsScreen: WebSocket | null = null;
   private logTimer: any = null;
+  private healthTimer: any = null;
 
   ngOnChanges(_changes: SimpleChanges): void {
     if (!this.open || !this.exam?.username) {
+      this.screenExpanded = false;
       this.teardownStreams();
       return;
     }
     const tid = (this.exam.tenant_id || this.auth.getTenantId() || 'default').trim().toLowerCase();
     const uname = String(this.exam.username).trim();
-    const key = `${tid}::${uname}`;
+    const sid = String(this.exam.session_id || '').trim();
+    const key = `${tid}::${uname}::${sid}`;
 
     if (key !== this.connectedKey) {
       this.connectCandidateStreams(tid, uname, key);
@@ -169,6 +210,7 @@ export class LiveViewModalComponent implements OnChanges, OnDestroy {
   }
 
   closeModal(): void {
+    this.screenExpanded = false;
     this.teardownStreams();
     this.closed.emit();
   }
@@ -187,6 +229,8 @@ export class LiveViewModalComponent implements OnChanges, OnDestroy {
 
   toggleListenAudio(): void {
     this.listenAudio = !this.listenAudio;
+    this.webrtc.setListenAudioEnabled(this.listenAudio);
+    this.webrtc.unlockAudioPlayback();
     this.syncRemoteAudioElement();
   }
 
@@ -203,8 +247,17 @@ export class LiveViewModalComponent implements OnChanges, OnDestroy {
         const p = el.play();
         if (p && typeof p.catch === 'function') {
           p.catch(() => {
-            this.listenAudio = false;
             el.muted = true;
+            const resume = () => {
+              this.webrtc.unlockAudioPlayback();
+              if (this.listenAudio && el.srcObject) {
+                el.muted = false;
+                el.volume = 1.0;
+                void el.play().catch(() => {});
+              }
+            };
+            document.addEventListener('pointerdown', resume, { once: true });
+            document.addEventListener('keydown', resume, { once: true });
           });
         }
       }
@@ -213,19 +266,36 @@ export class LiveViewModalComponent implements OnChanges, OnDestroy {
 
   async toggleAdminTalk(): Promise<void> {
     this.talkFeedback = '';
+    this.webrtc.unlockAudioPlayback();
     const next = !this.isTalking;
-    if (next && this.listenAudio) {
-      this.listenAudio = false;
-      const el = this.remoteAudioRef?.nativeElement;
-      if (el) el.muted = true;
+    if (next) {
+      this.listenBeforeTalk = this.listenAudio;
+      if (this.listenAudio) {
+        this.listenAudio = false;
+        this.webrtc.setListenAudioEnabled(false);
+        const el = this.remoteAudioRef?.nativeElement;
+        if (el) el.muted = true;
+      }
     }
     const ok = await this.webrtc.setAdminMicEnabled(next);
     if (next && !ok) {
       this.talkFeedback = 'Microphone access denied by browser.';
+      if (this.listenBeforeTalk) {
+        this.listenAudio = true;
+        this.webrtc.setListenAudioEnabled(true);
+        this.syncRemoteAudioElement();
+      }
     } else if (next) {
       this.talkFeedback = 'Microphone live — speaking to candidate (student audio muted to prevent echo).';
     } else {
-      this.talkFeedback = 'Microphone muted.';
+      if (this.listenBeforeTalk) {
+        this.listenAudio = true;
+        this.webrtc.setListenAudioEnabled(true);
+        this.syncRemoteAudioElement();
+        this.talkFeedback = 'Microphone muted — student audio restored.';
+      } else {
+        this.talkFeedback = 'Microphone muted.';
+      }
     }
   }
 
@@ -258,14 +328,64 @@ export class LiveViewModalComponent implements OnChanges, OnDestroy {
     }
   }
 
+  onVideoReady(kind: 'cam' | 'screen'): void {
+    const el = kind === 'cam' ? this.camVideoRef?.nativeElement : this.screenVideoRef?.nativeElement;
+    const ready = Boolean(el && el.readyState >= 2 && el.videoWidth > 0);
+    if (kind === 'cam') {
+      this.camVideoReady = ready;
+    } else {
+      this.screenVideoReady = ready;
+    }
+  }
+
+  private checkVideoHealth(): void {
+    if (!this.webrtcConnected) {
+      this.camVideoReady = false;
+      this.screenVideoReady = false;
+      return;
+    }
+    if (this.cameraStream) {
+      const camEl = this.camVideoRef?.nativeElement;
+      const camLive = this.cameraStream.getVideoTracks().some((t) => t.readyState === 'live');
+      this.camVideoReady = Boolean(camLive && camEl && camEl.readyState >= 2 && camEl.videoWidth > 0);
+    } else {
+      this.camVideoReady = false;
+    }
+    if (this.screenStream) {
+      const scrEl = this.screenVideoRef?.nativeElement;
+      const scrLive = this.screenStream.getVideoTracks().some((t) => t.readyState === 'live');
+      this.screenVideoReady = Boolean(scrLive && scrEl && scrEl.readyState >= 2 && scrEl.videoWidth > 0);
+    } else {
+      this.screenVideoReady = false;
+    }
+  }
+
   private connectCandidateStreams(tenantId: string, username: string, key: string): void {
     this.teardownStreams();
     this.connectedKey = key;
     this.listenAudio = true;
+    this.listenBeforeTalk = true;
 
     this.subs.push(
-      this.webrtc.cameraStream$.subscribe((s) => (this.cameraStream = s)),
-      this.webrtc.screenStream$.subscribe((s) => (this.screenStream = s)),
+      this.webrtc.isWebRtcStreaming$.subscribe((ok) => {
+        this.webrtcConnected = ok;
+        if (!ok) {
+          this.camVideoReady = false;
+          this.screenVideoReady = false;
+        } else {
+          setTimeout(() => this.checkVideoHealth(), 150);
+        }
+      }),
+      this.webrtc.cameraStream$.subscribe((s) => {
+        this.cameraStream = s;
+        this.camVideoReady = false;
+        setTimeout(() => this.checkVideoHealth(), 100);
+      }),
+      this.webrtc.screenStream$.subscribe((s) => {
+        this.screenStream = s;
+        this.screenVideoReady = false;
+        setTimeout(() => this.checkVideoHealth(), 100);
+      }),
       this.webrtc.remoteAudioStream$.subscribe((s) => {
         this.remoteAudioStream = s;
         this.syncRemoteAudioElement();
@@ -279,13 +399,20 @@ export class LiveViewModalComponent implements OnChanges, OnDestroy {
     const token = this.auth.getToken();
     const qs = token ? `?token=${encodeURIComponent(token)}` : '';
     this.wsCam = this.openViewerSocket(`${environment.wsUrl}/ws/view-camera/${encTid}/${encUname}${qs}`, (img) => {
-      this.wsCamFrame = img;
+      this.ngZone.run(() => {
+        this.wsCamFrame = img;
+      });
     });
     this.wsScreen = this.openViewerSocket(`${environment.wsUrl}/ws/view-screen/${encTid}/${encUname}${qs}`, (img) => {
-      this.wsScreenFrame = img;
+      this.ngZone.run(() => {
+        this.wsScreenFrame = img;
+      });
     });
 
     this.logTimer = setInterval(() => void this.refreshLogs(), 4000);
+    this.healthTimer = setInterval(() => {
+      this.ngZone.run(() => this.checkVideoHealth());
+    }, 1000);
   }
 
   private openViewerSocket(url: string, onImage: (src: string) => void): WebSocket | null {
@@ -327,12 +454,27 @@ export class LiveViewModalComponent implements OnChanges, OnDestroy {
   private teardownStreams(): void {
     this.connectedKey = '';
     this.logs = [];
+    this.wsCamFrame = '';
+    this.wsScreenFrame = '';
+    this.cameraStream = null;
+    this.screenStream = null;
+    this.remoteAudioStream = null;
+    this.talkFeedback = '';
+    this.listenAudio = false;
+    this.isTalking = false;
     this.subs.forEach((s) => s.unsubscribe());
     this.subs = [];
     if (this.logTimer) {
       clearInterval(this.logTimer);
       this.logTimer = null;
     }
+    if (this.healthTimer) {
+      clearInterval(this.healthTimer);
+      this.healthTimer = null;
+    }
+    this.webrtcConnected = false;
+    this.camVideoReady = false;
+    this.screenVideoReady = false;
     for (const sock of [this.wsCam, this.wsScreen]) {
       if (sock) {
         try { sock.close(); } catch {}

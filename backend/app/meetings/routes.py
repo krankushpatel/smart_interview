@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 import html
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 from urllib.parse import quote
 
@@ -12,23 +12,30 @@ from fastapi import APIRouter, BackgroundTasks, Body, Depends, Header, HTTPExcep
 from fastapi.responses import HTMLResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
-from app.auth.dependencies import get_current_user
+from app.auth.dependencies import get_current_user, is_tenant_active
 from app.config import settings
 from app.db import get_db
 from app.realtime.admin_ws_manager import admin_ws_manager
 from app.realtime.screen_manager import screen_manager
 from app.services.evaluation_service import run_session_ai_evaluation_task
-from app.services.exam_session_service import end_exam_session, start_exam_session, submit_question_answer
+from app.services.exam_session_service import (
+    end_exam_session,
+    refund_failed_attempt_if_eligible,
+    start_exam_session,
+    submit_question_answer,
+)
 from app.services.face_service import register_student_face
 from app.services.media_utils import finalize_recording_file, safe_uploads_subpath
 from app.services.meeting_service import (
     bot_internal_secret,
     create_open_google_meet,
+    create_teams_meeting,
     create_zoom_meeting,
     generate_meeting_sdk_signature,
     generate_video_sdk_token,
     get_fresh_zoom_start_url,
     is_google_meet_api_configured,
+    is_teams_api_configured,
     is_zoom_oauth_configured,
     is_zoom_video_sdk_configured,
     launch_bot_worker_session,
@@ -118,6 +125,21 @@ def _render_gate_page(
     return HTMLResponse(content=body, status_code=status_code)
 
 
+def _is_stale_live_entry(live: Dict[str, Any], *, now_utc: datetime, max_age_hours: int = 3) -> bool:
+    if str(live.get("bot_status") or "").strip() in ("failed", "aborted", "no_show", "unavailable"):
+        return True
+    raw_ts = str(live.get("updated_at") or live.get("started_at") or "").strip()
+    if not raw_ts:
+        return False
+    try:
+        dt = datetime.fromisoformat(raw_ts.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return (now_utc - dt.astimezone(timezone.utc)) > timedelta(hours=max_age_hours)
+    except Exception:
+        return False
+
+
 def _find_active_room_conflict(
     db: Any,
     tenant_id: str,
@@ -130,15 +152,26 @@ def _find_active_room_conflict(
     clean_url = (join_url or "").strip()
     if not target_key and not clean_url:
         return None
+    now_utc = datetime.now(timezone.utc)
     for live in db.live_exams.find(
         {"is_live": True},
-        {"_id": 0, "tenant_id": 1, "username": 1, "room_key": 1, "meeting_url": 1, "mode": 1},
+        {
+            "_id": 0,
+            "tenant_id": 1,
+            "username": 1,
+            "room_key": 1,
+            "meeting_url": 1,
+            "mode": 1,
+            "bot_status": 1,
+            "updated_at": 1,
+            "started_at": 1,
+        },
     ):
         same_user = (
             str(live.get("tenant_id") or "").strip().lower() == tenant_id.strip().lower()
             and str(live.get("username") or "").strip() == username.strip()
         )
-        if same_user:
+        if same_user or _is_stale_live_entry(live, now_utc=now_utc):
             continue
         other_url = str(live.get("meeting_url") or "").strip()
         other_key = str(live.get("room_key") or "").strip() or normalize_meeting_room_key(
@@ -173,7 +206,33 @@ async def _provision_private_room(
         j_url = (created.get("join_url") or "").strip()
         m_id = str(created.get("meeting_id") or "").strip()
         return j_url, j_url, m_id
+    if provider == "teams":
+        created = await create_teams_meeting(
+            topic=f"Interview ({tenant_id}): {disp_name} [@{username}]",
+            duration_minutes=60,
+        )
+        j_url = (created.get("join_url") or "").strip()
+        m_id = str(created.get("meeting_id") or "").strip()
+        return j_url, j_url, m_id
     raise ValueError(f"Auto-create is not supported for provider '{provider}'.")
+
+
+async def _resolve_zoom_bot_meeting_url(
+    provider: str,
+    join_url: str,
+    *,
+    host_url: str = "",
+    meeting_id: str = "",
+    join_as_host: bool = False,
+) -> str:
+    """Default Zoom bots to guest join_url so concurrent rooms never collide on the single host ZAK."""
+    if provider != "zoom" or not join_as_host:
+        return join_url
+    if meeting_id:
+        fresh_start = await get_fresh_zoom_start_url(meeting_id)
+        if fresh_start:
+            return fresh_start
+    return (host_url or "").strip() or join_url
 
 
 async def prepare_and_dispatch_meeting(
@@ -186,6 +245,11 @@ async def prepare_and_dispatch_meeting(
     sched_info: Dict[str, Any],
 ) -> Dict[str, Any]:
     """Start tracked session + provision isolated 1-on-1 room + dispatch bot and return candidate join URL."""
+    if not is_tenant_active(db, tenant_id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="This organization is currently inactive. Interviews are disabled.",
+        )
     schedule = sched_info.get("schedule") or {}
     org_settings = get_org_exam_settings(db, tenant_id)
     provider = schedule.get("conferencing_provider") or org_settings.get("conferencing_provider") or "web_portal"
@@ -204,6 +268,13 @@ async def prepare_and_dispatch_meeting(
         {"_id": 0},
     )
 
+    eff_platform = get_effective_settings()
+    zoom_join_as_host = bool(
+        schedule.get("zoom_bot_join_as_host")
+        if schedule.get("zoom_bot_join_as_host") is not None
+        else eff_platform.get("zoom_bot_join_as_host", False)
+    )
+
     join_url = ""
     bot_meeting_url = ""
     meeting_id = ""
@@ -219,11 +290,13 @@ async def prepare_and_dispatch_meeting(
         join_url = str(active_live["meeting_url"]).strip()
         meeting_id = str(active_live.get("meeting_id") or "").strip()
         room_key = str(active_live.get("room_key") or "").strip() or normalize_meeting_room_key(provider, join_url)
-        bot_meeting_url = join_url
-        if provider == "zoom" and meeting_id:
-            fresh_start = await get_fresh_zoom_start_url(meeting_id)
-            if fresh_start:
-                bot_meeting_url = fresh_start
+        bot_meeting_url = await _resolve_zoom_bot_meeting_url(
+            provider,
+            join_url,
+            host_url=str(active_live.get("zoom_host_url") or ""),
+            meeting_id=meeting_id,
+            join_as_host=zoom_join_as_host,
+        )
     else:
         if active_live and active_live.get("session_id") and active_live.get("bot_status") in ("failed", "unavailable", "aborted", "no_show"):
             end_exam_session(
@@ -241,6 +314,7 @@ async def prepare_and_dispatch_meeting(
         can_auto = (
             (provider == "zoom" and is_zoom_oauth_configured())
             or (provider == "google_meet" and is_google_meet_api_configured())
+            or (provider == "teams" and is_teams_api_configured())
         )
         should_auto_create = bool(schedule.get("auto_create_room")) or (
             not explicit_sched_link and not org_saved_link and can_auto
@@ -253,7 +327,7 @@ async def prepare_and_dispatch_meeting(
                     detail=f"Platform API Auto-Create credentials are not configured for {provider.replace('_', ' ').title()}.",
                 )
             try:
-                join_url, bot_meeting_url, meeting_id = await _provision_private_room(
+                join_url, host_url, meeting_id = await _provision_private_room(
                     provider, tenant_id, username, disp_name
                 )
             except Exception as exc:
@@ -263,6 +337,13 @@ async def prepare_and_dispatch_meeting(
                 )
             if not join_url:
                 raise HTTPException(status_code=502, detail="Auto-created meeting did not return a valid join URL.")
+            bot_meeting_url = await _resolve_zoom_bot_meeting_url(
+                provider,
+                join_url,
+                host_url=host_url,
+                meeting_id=meeting_id,
+                join_as_host=zoom_join_as_host,
+            )
             room_key = normalize_meeting_room_key(provider, join_url)
         else:
             join_url = explicit_sched_link or org_saved_link
@@ -279,19 +360,26 @@ async def prepare_and_dispatch_meeting(
                     ),
                 )
             meeting_id = str(schedule.get("meeting_id") or "").strip()
-            bot_meeting_url = join_url
-            if provider == "zoom" and meeting_id:
-                fresh_start = await get_fresh_zoom_start_url(meeting_id)
-                if fresh_start:
-                    bot_meeting_url = fresh_start
-                elif schedule.get("zoom_host_url"):
-                    bot_meeting_url = schedule["zoom_host_url"]
+            bot_meeting_url = await _resolve_zoom_bot_meeting_url(
+                provider,
+                join_url,
+                host_url=str(schedule.get("zoom_host_url") or ""),
+                meeting_id=meeting_id,
+                join_as_host=zoom_join_as_host,
+            )
 
         if active_live and active_live.get("session_id"):
             session_id = str(active_live["session_id"])
             db.live_exams.update_one(
                 {"tenant_id": tenant_id, "username": username, "session_id": session_id},
-                {"$set": {"meeting_url": join_url, "meeting_id": meeting_id, "room_key": room_key}},
+                {
+                    "$set": {
+                        "meeting_url": join_url,
+                        "meeting_id": meeting_id,
+                        "room_key": room_key,
+                        "is_auto_created": should_auto_create,
+                    }
+                },
             )
         else:
             started = start_exam_session(
@@ -302,12 +390,11 @@ async def prepare_and_dispatch_meeting(
                 meeting_url=join_url,
                 meeting_id=meeting_id,
                 room_key=room_key,
+                is_auto_created=should_auto_create,
             )
             session_id = started["session_id"]
 
     reused_bot = bool(reusable_live)
-
-    eff_platform = get_effective_settings()
     templates: List[List[float]] = []
     for t in (student_doc.get("face_descriptors") or []):
         if isinstance(t, list) and len(t) == 128:
@@ -334,6 +421,8 @@ async def prepare_and_dispatch_meeting(
         ],
         "default_time_limit_sec": timer_sec,
         "expected_descriptors": templates,
+        "face_match_threshold_arrival": settings.face_match_threshold_pre_exam,
+        "face_match_threshold_continuous": settings.face_match_threshold_continuous,
         "bot_name": eff_platform.get("bot_name", "AI Interviewer"),
         "max_concurrent": int(eff_platform.get("bot_max_concurrent", 5)),
         "headless": bool(eff_platform.get("bot_headless", True)),
@@ -353,20 +442,33 @@ async def prepare_and_dispatch_meeting(
 
     dispatch_res = await launch_bot_worker_session(bot_payload)
     if not dispatch_res.get("dispatched"):
+        dispatch_err = str(dispatch_res.get("error") or "Interview bot worker is temporarily unavailable. Please retry in a few seconds.")
         end_exam_session(db, tenant_id, username, session_id, completed=False, termination_reason="")
         if not reused_bot and not active_live:
-            db.users.update_one(
-                {"tenant_id": tenant_id, "username": username, "role": "student", "attempts_taken": {"$gt": 0}},
-                {"$inc": {"attempts_taken": -1}},
+            refund_failed_attempt_if_eligible(
+                db,
+                tenant_id,
+                username,
+                session_id,
+                reason=dispatch_err,
+                failure_code="bot_unavailable",
             )
         db.live_exams.update_one(
             {"tenant_id": tenant_id, "username": username, "session_id": session_id},
-            {"$set": {"bot_status": "unavailable", "is_live": False, "mode": provider}},
+            {
+                "$set": {
+                    "bot_status": "unavailable",
+                    "is_live": False,
+                    "mode": provider,
+                    "bot_error": dispatch_err,
+                    "failure_code": "bot_unavailable",
+                }
+            },
         )
         admin_ws_manager.schedule_broadcast(db, tenant_id)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=dispatch_res.get("error") or "Interview bot worker is temporarily unavailable. Please retry in a few seconds.",
+            detail=dispatch_err,
         )
 
     is_same_running = bool(
@@ -406,6 +508,17 @@ async def launch_meeting_from_email(
     db = get_db()
     tid = tenant_id.strip().lower()
     uname = username.strip()
+
+    if not is_tenant_active(db, tid):
+        return _render_gate_page(
+            headline="Organization Inactive",
+            message="This organization has been deactivated by the platform administrator. Interviews are currently unavailable.",
+            candidate_name=uname,
+            username=uname,
+            tenant_id=tid,
+            badge="Organization Inactive",
+            status_code=status.HTTP_403_FORBIDDEN,
+        )
 
     user = db.users.find_one({"tenant_id": tid, "username": uname, "role": "student"}, {"_id": 0, "password_hash": 0})
     if not user:
@@ -458,7 +571,8 @@ async def launch_meeting_from_email(
 
     if not user.get("face_registered"):
         pub = get_public_base_url().rstrip("/")
-        reg_url = f"{pub}/meetings/face-register-page?tenant_id={quote(tid)}&username={quote(uname)}"
+        reg_tok = quote(sign_face_page_token(tid, uname))
+        reg_url = f"{pub}/meetings/face-register-page?tenant_id={quote(tid)}&username={quote(uname)}&token={reg_tok}"
         return _render_gate_page(
             headline="One-Time Face Registration Required",
             message="Complete your one-time Face ID scan before launching your interview.",
@@ -502,19 +616,43 @@ async def launch_meeting_from_email(
 async def mobile_face_register_page(
     username: str = Query(...),
     tenant_id: str = Query(default="default"),
+    token: Optional[str] = Query(default=None),
 ):
     """Guided 3-angle Face ID registration page served over Ngrok HTTPS."""
     db = get_db()
     tid = tenant_id.strip().lower()
     uname = username.strip()
+    if not is_tenant_active(db, tid):
+        return _render_gate_page(
+            headline="Organization Inactive",
+            message="This organization has been deactivated by the platform administrator. Face registration and interviews are disabled.",
+            candidate_name=uname,
+            username=uname,
+            tenant_id=tid,
+            badge="Organization Inactive",
+            status_code=status.HTTP_403_FORBIDDEN,
+        )
     user = db.users.find_one({"tenant_id": tid, "username": uname, "role": "student"}, {"_id": 0})
     if not user:
         raise HTTPException(status_code=404, detail="Student not found.")
 
     disp = (user.get("name") or uname).strip()
     already = bool(user.get("face_registered") and len(user.get("face_descriptor") or []) == 128)
-    tok = sign_face_page_token(tid, uname)
     launch_url = f"/meetings/launch?tenant_id={quote(tid)}&username={quote(uname)}"
+    tok = (token or "").strip()
+    if not already and not verify_face_page_token(tid, uname, tok):
+        return _render_gate_page(
+            headline="Face Registration Link Expired",
+            message="This one-time Face Registration link is invalid or has expired. Launch your interview below to generate a fresh registration link.",
+            candidate_name=disp,
+            username=uname,
+            tenant_id=tid,
+            badge="Link Expired",
+            badge_color="#f59e0b",
+            action_url=launch_url,
+            action_label="Refresh Registration Link",
+            status_code=status.HTTP_403_FORBIDDEN,
+        )
 
     html_doc = f"""<!doctype html>
 <html lang="en">
@@ -817,6 +955,11 @@ async def register_face_from_page(body: PageRegisterFacePayload):
     if not verify_face_page_token(tid, uname, body.token):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid face registration token.")
     db = get_db()
+    if not is_tenant_active(db, tid):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Organization is currently inactive.",
+        )
     existing = db.users.find_one(
         {"tenant_id": tid, "username": uname, "role": "student"},
         {"_id": 0, "username": 1, "face_registered": 1, "face_descriptor": 1},
@@ -889,6 +1032,9 @@ async def handle_bot_callback(
     sid = str(payload.get("session_id") or "").strip()
     now = datetime.now(timezone.utc).isoformat()
 
+    detail_msg = str(payload.get("reason") or payload.get("error") or "").strip()
+    failure_code = str(payload.get("failure_code") or "").strip()
+
     if event == "status":
         bot_st = str(payload.get("status") or "active")
         upd: Dict[str, Any] = {
@@ -896,8 +1042,22 @@ async def handle_bot_callback(
             "status": "active" if bot_st == "in_progress" else bot_st,
             "updated_at": now,
         }
-        if bot_st == "failed":
+        if detail_msg:
+            upd["bot_error"] = detail_msg
+            upd["failure_reason"] = detail_msg
+        if failure_code:
+            upd["failure_code"] = failure_code
+        if bot_st in ("failed", "aborted", "unavailable"):
             upd["is_live"] = False
+            if sid:
+                refund_failed_attempt_if_eligible(
+                    db,
+                    tid,
+                    uname,
+                    sid,
+                    reason=detail_msg or f"Bot status reported {bot_st}.",
+                    failure_code=failure_code or bot_st,
+                )
         db.live_exams.update_one(
             {"tenant_id": tid, "username": uname, "session_id": sid},
             {"$set": upd},
@@ -1036,7 +1196,9 @@ async def handle_bot_callback(
             if temp_aud is not None and temp_aud.exists():
                 temp_aud.unlink(missing_ok=True)
         bot_status_final = str(payload.get("status") or "completed")
-        is_technical_exit = bot_status_final in ("failed", "no_show", "aborted")
+        is_technical_exit = bot_status_final in ("failed", "no_show", "aborted", "unavailable")
+        resolved_code = failure_code or (bot_status_final if is_technical_exit else "")
+        resolved_reason = detail_msg or (f"Bot exited with status: {bot_status_final}" if is_technical_exit else "")
         end_exam_session(
             db=db,
             tenant_id=tid,
@@ -1045,19 +1207,37 @@ async def handle_bot_callback(
             completed=(not is_technical_exit),
             termination_reason="",
         )
+        if sid and bot_status_final in ("failed", "aborted", "unavailable") and not answers:
+            refund_failed_attempt_if_eligible(
+                db,
+                tid,
+                uname,
+                sid,
+                reason=resolved_reason,
+                failure_code=resolved_code,
+            )
+        if sid and is_technical_exit:
+            db.exam_sessions.update_one(
+                {"tenant_id": tid, "username": uname, "session_id": sid},
+                {"$set": {"failure_reason": resolved_reason, "failure_code": resolved_code, "updated_at": now}},
+            )
+        live_final_upd: Dict[str, Any] = {"bot_status": bot_status_final, "updated_at": now}
+        if is_technical_exit:
+            live_final_upd["bot_error"] = resolved_reason
+            live_final_upd["failure_reason"] = resolved_reason
+            live_final_upd["failure_code"] = resolved_code
         db.live_exams.update_one(
             {"tenant_id": tid, "username": uname, "session_id": sid},
-            {"$set": {"bot_status": bot_status_final, "updated_at": now}},
+            {"$set": live_final_upd},
         )
-        detail_msg = str(payload.get("reason") or payload.get("error") or "").strip()
-        if is_technical_exit and detail_msg:
+        if is_technical_exit and resolved_reason:
             db.session_logs.insert_one(
                 {
                     "tenant_id": tid,
                     "username": uname,
                     "session_id": sid,
                     "action": f"bot_{bot_status_final}",
-                    "details": detail_msg,
+                    "details": resolved_reason,
                     "timestamp": now,
                 }
             )

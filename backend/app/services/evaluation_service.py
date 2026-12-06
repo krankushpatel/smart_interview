@@ -15,6 +15,7 @@ from fastapi import HTTPException, status
 from app.config import settings
 from app.db import get_db
 from app.realtime.admin_ws_manager import admin_ws_manager
+from app.realtime.screen_manager import screen_manager
 from app.services.media_utils import finalize_recording_file
 from app.evaluation import ai_client
 from app.evaluation.ai_evaluation import (
@@ -35,6 +36,7 @@ from app.services.settings_resolver import get_org_exam_settings
 
 logger = logging.getLogger("interview_new.evaluation_service")
 EVAL_TOTAL_TIMEOUT_S = int(os.getenv("EVAL_TOTAL_TIMEOUT_S", "420"))
+EVAL_HEARTBEAT_STALE_S = max(30, int(os.getenv("EVAL_HEARTBEAT_STALE_S", "90")))
 
 
 def _round_half_up(x: float) -> int:
@@ -209,6 +211,8 @@ def _derive_decision_and_grade(
 ) -> Tuple[str, str]:
     if ai_scored_count == 0 and failed_count > 0:
         return "Needs Review", "Pending"
+    if failed_count > ai_scored_count:
+        return "Needs Review", "Incomplete"
     if adjusted_score >= excellent_threshold:
         return "Selected", "Excellent"
     if adjusted_score >= pass_threshold:
@@ -422,6 +426,9 @@ async def _evaluate_session_core(
         "needs_human_review": bool(review_reasons),
         "review_reasons": review_reasons,
         "failed_question_ids": [q["id"] for q in failed],
+        "ai_scored_count": ai_scored_count,
+        "failed_count": len(failed),
+        "evaluation_incomplete": bool(failed and (ai_scored_count == 0 or len(failed) > ai_scored_count)),
         "scoring_engine_version": SCORING_ENGINE_VERSION,
     }
 
@@ -492,17 +499,27 @@ async def run_session_ai_evaluation(
     if not force and existing:
         if existing.get("status") == "done" and existing.get("done"):
             return existing
-        if existing.get("status") == "processing" and _age_seconds(existing.get("started_at")) < EVAL_TOTAL_TIMEOUT_S:
-            return existing
+        if existing.get("status") == "processing":
+            last_hb = existing.get("heartbeat_at") or existing.get("started_at")
+            if _age_seconds(last_hb) < EVAL_HEARTBEAT_STALE_S and _age_seconds(existing.get("started_at")) < EVAL_TOTAL_TIMEOUT_S:
+                return existing
+            logger.warning(
+                "[evaluate] Reclaiming stale processing evaluation lock tenant=%s user=%s session=%s",
+                tenant_id,
+                username,
+                session_id,
+            )
 
     ai_client.set_usage_session(session_id, username)
+    now_iso = datetime.now(timezone.utc).isoformat()
     start_update: Dict[str, Any] = {
         "tenant_id": tenant_id,
         "username": username,
         "session_id": session_id,
         "status": "processing",
         "done": False,
-        "started_at": datetime.now(timezone.utc).isoformat(),
+        "started_at": now_iso,
+        "heartbeat_at": now_iso,
         "error": None,
     }
     update_ops: Dict[str, Any] = {"$set": start_update}
@@ -510,6 +527,20 @@ async def run_session_ai_evaluation(
         update_ops["$unset"] = {"question_results": ""}
     await asyncio.to_thread(db.evaluations.update_one, query, update_ops, True)
 
+    async def _heartbeat_loop() -> None:
+        interval_s = min(20.0, max(5.0, EVAL_HEARTBEAT_STALE_S / 3.0))
+        while True:
+            await asyncio.sleep(interval_s)
+            try:
+                await asyncio.to_thread(
+                    db.evaluations.update_one,
+                    query,
+                    {"$set": {"heartbeat_at": datetime.now(timezone.utc).isoformat()}},
+                )
+            except Exception:
+                pass
+
+    hb_task = asyncio.create_task(_heartbeat_loop())
     try:
         final = await asyncio.wait_for(
             _evaluate_session_core(
@@ -546,6 +577,13 @@ async def run_session_ai_evaluation(
         )
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"AI evaluation failed: {err}")
     finally:
+        hb_task.cancel()
+        try:
+            await hb_task
+        except asyncio.CancelledError:
+            pass
+        except Exception:
+            pass
         ai_client.log_interview_usage(session_id, note="session evaluation finished")
 
 
@@ -655,14 +693,30 @@ async def re_evaluate_attempt(
 def force_terminate_live_exam(db: Any, tenant_id: str, username: str) -> None:
     """Terminate an active live exam session and mark student as terminated."""
     now = datetime.now(timezone.utc).isoformat()
+    reason = "Terminated by Admin during live tracking"
+    active_rows = list(
+        db.live_exams.find({"tenant_id": tenant_id, "username": username, "is_live": True}, {"_id": 0, "session_id": 1})
+    )
     res = db.live_exams.update_many(
         {"tenant_id": tenant_id, "username": username, "is_live": True},
-        {"$set": {"is_live": False, "status": "terminated", "terminated_at": now}},
+        {"$set": {"is_live": False, "status": "terminated", "terminated_at": now, "updated_at": now}},
+    )
+    for row in active_rows:
+        sid = row.get("session_id")
+        if sid:
+            db.exam_sessions.update_one(
+                {"tenant_id": tenant_id, "username": username, "session_id": sid},
+                {"$set": {"status": "terminated", "ended_at": now, "termination_reason": reason}},
+            )
+    db.exam_sessions.update_many(
+        {"tenant_id": tenant_id, "username": username, "status": "started"},
+        {"$set": {"status": "terminated", "ended_at": now, "termination_reason": reason}},
     )
     db.users.update_one(
         {"tenant_id": tenant_id, "username": username, "role": "student"},
-        {"$set": {"is_terminated": True, "termination_reason": "Terminated by Admin during live tracking", "terminated_at": now}},
+        {"$set": {"is_terminated": True, "termination_reason": reason, "terminated_at": now}},
     )
+    screen_manager.clear_user_frames(tenant_id, username)
     if res.matched_count == 0:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Active live exam not found for this student.")
     admin_ws_manager.schedule_broadcast(db, tenant_id)

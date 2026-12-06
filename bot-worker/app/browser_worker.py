@@ -6,6 +6,7 @@ import base64
 import io
 import json
 import logging
+import threading
 import time
 import uuid
 from collections import deque
@@ -21,6 +22,41 @@ log = logging.getLogger("bot_worker.browser_worker")
 _INJECTED_DIR = Path(__file__).resolve().parent / "injected"
 _FACE_API_BUNDLE = ROOT_DIR / "frontend" / "src" / "assets" / "face-lib" / "face-api.min.js"
 _FACE_MODELS_DIR = ROOT_DIR / "frontend" / "src" / "assets" / "face-models"
+
+_LAUNCH_SEM_LOCK = threading.Lock()
+_LAUNCH_SEMS: Dict[int, threading.Semaphore] = {}
+
+
+def _get_launch_semaphore(concurrency: int) -> threading.Semaphore:
+    """Serialize cold Chromium launches across concurrent worker threads to avoid CPU spikes."""
+    slots = max(1, min(10, int(concurrency or 2)))
+    with _LAUNCH_SEM_LOCK:
+        sem = _LAUNCH_SEMS.get(slots)
+        if sem is None:
+            sem = threading.Semaphore(slots)
+            _LAUNCH_SEMS[slots] = sem
+        return sem
+
+
+def _crop_and_encode_jpeg(b64_data: str, bbox: tuple[int, int, int, int], scale: float = 1.0) -> Optional[str]:
+    """Decode, crop, upscale if needed, and re-encode JPEG off the asyncio event loop."""
+    from PIL import Image
+
+    im = Image.open(io.BytesIO(base64.b64decode(b64_data)))
+    bx1, by1, bx2, by2 = bbox
+    sx1, sy1 = max(0, int(bx1 * scale)), max(0, int(by1 * scale))
+    sx2, sy2 = min(im.width, int(bx2 * scale)), min(im.height, int(by2 * scale))
+    if sx2 - sx1 <= 40 or sy2 - sy1 <= 40:
+        return None
+    cropped = im.crop((sx1, sy1, sx2, sy2))
+    if cropped.width < 240:
+        target_w = 320
+        target_h = max(48, int(round(cropped.height * (target_w / cropped.width))))
+        resample = getattr(getattr(Image, "Resampling", Image), "LANCZOS", Image.BICUBIC)
+        cropped = cropped.resize((target_w, target_h), resample)
+    buf = io.BytesIO()
+    cropped.save(buf, format="JPEG", quality=80)
+    return f"data:image/jpeg;base64,{base64.b64encode(buf.getvalue()).decode('ascii')}"
 
 
 def _read_model_asset(filename: str) -> Optional[tuple[bytes, str]]:
@@ -56,6 +92,9 @@ class BrowserWorker:
         self._browser: Optional[Browser] = None
         self._context: Optional[BrowserContext] = None
         self.page: Optional[Page] = None
+        self._aux_browser: Optional[Browser] = None
+        self._aux_context: Optional[BrowserContext] = None
+        self._aux_lock: Optional[asyncio.Lock] = None
 
         self._camera_callback_registered = False
         self._video_chunk_callback_registered = False
@@ -98,6 +137,40 @@ class BrowserWorker:
             "--disable-renderer-backgrounding",
         ]
 
+    def _candidate_browser_channels(self) -> list[Optional[str]]:
+        channels: list[Optional[str]] = []
+        if self.config.browser_channel and self.config.browser_channel != "chromium":
+            channels.append(self.config.browser_channel)
+        for fb in ("chrome", "msedge", None):
+            if fb not in channels:
+                channels.append(fb)
+        return channels
+
+    async def _ensure_aux_context(self) -> Optional[BrowserContext]:
+        """Lazily launch a headless helper context for internal canvas/face-api work so no about:blank tabs appear in the visible window."""
+        if self._aux_context is not None:
+            return self._aux_context
+        if self._pw is None:
+            return None
+        if self._aux_lock is None:
+            self._aux_lock = asyncio.Lock()
+        async with self._aux_lock:
+            if self._aux_context is not None:
+                return self._aux_context
+            aux_args = ["--no-sandbox", "--disable-dev-shm-usage", "--mute-audio"]
+            for ch in self._candidate_browser_channels():
+                try:
+                    kw: Dict[str, Any] = {"headless": True, "args": aux_args}
+                    if ch:
+                        kw["channel"] = ch
+                    self._aux_browser = await self._pw.chromium.launch(**kw)
+                    self._aux_context = await self._aux_browser.new_context(viewport={"width": 1280, "height": 720})
+                    return self._aux_context
+                except Exception as exc:
+                    log.debug("[BrowserWorker] Headless aux launch failed for channel=%s: %s", ch, exc)
+                    continue
+            return None
+
     async def start(self) -> Page:
         if self.page:
             return self.page
@@ -111,35 +184,46 @@ class BrowserWorker:
         intercom_path = _INJECTED_DIR / "intercom_bridge.js"
         intercom_js = intercom_path.read_text(encoding="utf-8") if intercom_path.exists() else ""
 
-        channels = []
-        if self.config.browser_channel and self.config.browser_channel != "chromium":
-            channels.append(self.config.browser_channel)
-        for fb in ("chrome", "msedge", None):
-            if fb not in channels:
-                channels.append(fb)
+        channels = self._candidate_browser_channels()
 
         last_err: Optional[Exception] = None
-        for ch in channels:
-            try:
-                kw: Dict[str, Any] = {"headless": self.config.headless, "args": args}
-                if ch:
-                    kw["channel"] = ch
-                self._browser = await self._pw.chromium.launch(**kw)
-                self._context = await self._browser.new_context(
-                    viewport={"width": 1280, "height": 720},
-                    permissions=["camera", "microphone"],
-                    user_agent=(
-                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-                    ),
-                )
-                break
-            except Exception as exc:
-                last_err = exc
+        launch_sem = _get_launch_semaphore(self.config.browser_launch_concurrency)
+        await asyncio.to_thread(launch_sem.acquire)
+        try:
+            ctx_kwargs: Dict[str, Any] = {
+                "viewport": {"width": 1280, "height": 720},
+                "permissions": ["camera", "microphone"],
+                "user_agent": (
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+                ),
+            }
+            state_raw = (self.config.storage_state_path or "").strip()
+            if state_raw:
+                state_path = Path(state_raw)
+                if state_path.is_file():
+                    ctx_kwargs["storage_state"] = str(state_path)
+
+            for ch in channels:
+                try:
+                    kw: Dict[str, Any] = {"headless": self.config.headless, "args": args}
+                    if ch:
+                        kw["channel"] = ch
+                    self._browser = await self._pw.chromium.launch(**kw)
+                    self._context = await self._browser.new_context(**ctx_kwargs)
+                    break
+                except Exception as exc:
+                    last_err = exc
+        finally:
+            launch_sem.release()
 
         if not self._context:
             await self.stop()
             raise RuntimeError(f"Could not launch browser: {last_err}")
+
+        await self._context.add_init_script(
+            "try { Object.defineProperty(navigator, 'webdriver', { get: () => undefined }); } catch {}"
+        )
 
         cascade_path = _INJECTED_DIR / "facefinder.bin"
         if cascade_path.exists():
@@ -148,6 +232,12 @@ class BrowserWorker:
         pico_path = _INJECTED_DIR / "pico.js"
         if pico_path.exists():
             await self._context.add_init_script(pico_path.read_text(encoding="utf-8"))
+
+        thresholds_js = json.dumps({
+            "arrival": float(getattr(self.config, "face_match_threshold_arrival", 0.42) or 0.42),
+            "continuous": float(getattr(self.config, "face_match_threshold_continuous", 0.44) or 0.44),
+        })
+        await self._context.add_init_script(f"window.__FACE_MATCH_THRESHOLDS__ = {thresholds_js};")
 
         if self._expected_descriptor:
             await self._context.add_init_script(
@@ -224,7 +314,7 @@ class BrowserWorker:
             if (
                 frame_data
                 and not self._verifying_identity
-                and (now_m - self._last_verify_ts) >= 3.0
+                and (now_m - self._last_verify_ts) >= self.config.identity_verify_interval_sec
             ):
                 self._last_verify_ts = now_m
                 self._verify_task = asyncio.create_task(self._verify_camera_frame_identity(frame_data))
@@ -281,6 +371,10 @@ class BrowserWorker:
             await self.start()
         assert self.page is not None
         await self.page.goto(url, wait_until=wait_until, timeout=timeout_ms)
+        try:
+            await self.page.bring_to_front()
+        except Exception:
+            pass
 
     async def update_display(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         if not self.page:
@@ -297,6 +391,30 @@ class BrowserWorker:
             except Exception:
                 continue
         return last
+
+    async def is_screen_share_active(self) -> bool:
+        """Return True iff getDisplayMedia created a live Question Card screen-share track."""
+        if not self.page:
+            return False
+        for frame in self.page.frames:
+            try:
+                st = await frame.evaluate(
+                    "() => window.__AI_INTERVIEWER_DISPLAY__ ? window.__AI_INTERVIEWER_DISPLAY__.getState() : null"
+                )
+                if isinstance(st, dict) and st.get("displayShareActive"):
+                    return True
+            except Exception:
+                continue
+        return False
+
+    async def wait_for_screen_share(self, timeout_sec: float = 3.5) -> bool:
+        """Poll briefly for Chromium getDisplayMedia capture activation after UI Share clicks."""
+        deadline = time.monotonic() + max(0.3, timeout_sec)
+        while time.monotonic() < deadline:
+            if await self.is_screen_share_active():
+                return True
+            await asyncio.sleep(0.25)
+        return await self.is_screen_share_active()
 
     async def show_welcome(self, candidate_name: str, total_questions: int, topic: str = "Technical Interview") -> Dict[str, Any]:
         return await self.update_display({
@@ -318,13 +436,14 @@ class BrowserWorker:
         time_limit_sec: int = 300,
         topic: str = "Technical Assessment",
     ) -> Dict[str, Any]:
+        clean_q = (question_text or "").replace("\r\n", "\n").strip()
         return await self.update_display({
             "mode": "question",
             "brandTitle": self.config.brand_title,
             "candidateName": candidate_name,
             "questionIndex": q_index,
             "totalQuestions": total_questions,
-            "questionText": question_text,
+            "questionText": clean_q,
             "timeLimitSec": time_limit_sec,
             "resetTimer": True,
             "topic": topic,
@@ -511,11 +630,14 @@ class BrowserWorker:
     async def start_screen_recording(self, save_path: Path) -> None:
         if not self._context or self._screen_rec_active:
             return
+        aux_ctx = await self._ensure_aux_context()
+        if not aux_ctx:
+            return
         try:
             save_path.parent.mkdir(parents=True, exist_ok=True)
             save_path.write_bytes(b"")
             self._active_screen_target = save_path
-            rec_page = await self._context.new_page()
+            rec_page = await aux_ctx.new_page()
             self._screen_rec_page = rec_page
 
             async def _on_screen_chunk(chunk_b64: str) -> None:
@@ -558,7 +680,7 @@ class BrowserWorker:
                 const stream = canvas.captureStream(5);
                 const mimes = ['video/webm;codecs=vp8', 'video/webm;codecs=vp9', 'video/webm'];
                 const mime = mimes.find((m) => MediaRecorder.isTypeSupported(m)) || '';
-                const rec = mime ? new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 600000 }) : new MediaRecorder(stream);
+                const rec = mime ? new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 1200000 }) : new MediaRecorder(stream);
                 const pendingWrites = [];
                 rec.ondataavailable = (ev) => {
                     if (ev.data && ev.data.size > 0) {
@@ -802,7 +924,7 @@ class BrowserWorker:
 
                 res = await self._cdp_session.send(
                     "Page.captureScreenshot",
-                    {"format": "jpeg", "quality": 55, "clip": {"x": 0, "y": 0, "width": 1280, "height": 720, "scale": scale}},
+                    {"format": "jpeg", "quality": 78, "clip": {"x": 0, "y": 0, "width": 1280, "height": 720, "scale": scale}},
                 )
                 b64 = res.get("data")
                 if b64:
@@ -810,21 +932,9 @@ class BrowserWorker:
                     cam_url = full_url
                     if cached_bbox:
                         try:
-                            from PIL import Image
-                            im = Image.open(io.BytesIO(base64.b64decode(b64)))
-                            bx1, by1, bx2, by2 = cached_bbox
-                            sx1, sy1 = max(0, int(bx1 * scale)), max(0, int(by1 * scale))
-                            sx2, sy2 = min(im.width, int(bx2 * scale)), min(im.height, int(by2 * scale))
-                            if sx2 - sx1 > 40 and sy2 - sy1 > 40:
-                                cropped = im.crop((sx1, sy1, sx2, sy2))
-                                if cropped.width < 240:
-                                    target_w = 320
-                                    target_h = max(48, int(round(cropped.height * (target_w / cropped.width))))
-                                    resample = getattr(getattr(Image, "Resampling", Image), "LANCZOS", Image.BICUBIC)
-                                    cropped = cropped.resize((target_w, target_h), resample)
-                                buf = io.BytesIO()
-                                cropped.save(buf, format="JPEG", quality=80)
-                                cam_url = f"data:image/jpeg;base64,{base64.b64encode(buf.getvalue()).decode('ascii')}"
+                            cropped_url = await asyncio.to_thread(_crop_and_encode_jpeg, b64, cached_bbox, scale)
+                            if cropped_url:
+                                cam_url = cropped_url
                         except Exception:
                             pass
 
@@ -844,13 +954,13 @@ class BrowserWorker:
                     if self._on_frame_cb:
                         await self._on_frame_cb("" if direct_fresh else cam_url, full_url)
 
-                    if not direct_fresh and not self._verifying_identity and (now_m - self._last_verify_ts) >= 3.0:
+                    if not direct_fresh and not self._verifying_identity and (now_m - self._last_verify_ts) >= self.config.identity_verify_interval_sec:
                         self._last_verify_ts = now_m
                         self._verify_task = asyncio.create_task(self._verify_camera_frame_identity(cam_url))
             except Exception as exc:
                 if "closed" in str(exc).lower() or "destroyed" in str(exc).lower():
                     break
-            await asyncio.sleep(0.15)
+            await asyncio.sleep(self.config.screencast_interval_sec)
 
     async def stop_screencast_stream(self) -> None:
         self._screencast_active = False
@@ -880,8 +990,11 @@ class BrowserWorker:
             return True
         if not self._context or not _FACE_API_BUNDLE.exists() or not _FACE_MODELS_DIR.exists():
             return False
+        aux_ctx = await self._ensure_aux_context()
+        if not aux_ctx:
+            return False
         try:
-            self._verify_page = await self._context.new_page()
+            self._verify_page = await aux_ctx.new_page()
 
             async def _fulfill(route):
                 fname = route.request.url.split("/")[-1].split("?")[0]
@@ -898,11 +1011,6 @@ class BrowserWorker:
                 await window.faceapi.nets.tinyFaceDetector.loadFromUri('https://ai-bot-models.local');
                 await window.faceapi.nets.faceLandmark68Net.loadFromUri('https://ai-bot-models.local');
                 await window.faceapi.nets.faceRecognitionNet.loadFromUri('https://ai-bot-models.local');
-                try {
-                    if (window.faceapi.nets.ssdMobilenetv1) {
-                        await window.faceapi.nets.ssdMobilenetv1.loadFromUri('https://ai-bot-models.local');
-                    }
-                } catch {}
             }""")
             self._verify_page_ready = True
             return True
@@ -916,9 +1024,10 @@ class BrowserWorker:
         try:
             if not await self._ensure_verify_page() or not self._verify_page:
                 return
+            threshold = float(getattr(self.config, "face_match_threshold_continuous", 0.44) or 0.44)
             try:
                 res = await self._verify_page.evaluate(
-                """async ({ imgUrl, expected }) => {
+                """async ({ imgUrl, expected, threshold }) => {
                     return new Promise((resolve) => {
                         const img = new Image();
                         img.onload = async () => {
@@ -938,9 +1047,6 @@ class BrowserWorker:
                                         const regions = [
                                             [0.20, 0.05, 0.60, 0.90],
                                             [0.65, 0.00, 0.35, 0.45],
-                                            [0.72, 0.00, 0.28, 1.00],
-                                            [0.25, 0.00, 0.75, 0.28],
-                                            [0.65, 0.55, 0.35, 0.45],
                                         ];
                                         const c = document.createElement('canvas');
                                         const ctx = c.getContext('2d');
@@ -997,14 +1103,14 @@ class BrowserWorker:
                                     let s = 0; for (let i = 0; i < 128; i++) { const d = live[i] - t[i]; s += d*d; }
                                     const dist = Math.sqrt(s); if (dist < minDist) minDist = dist;
                                 }
-                                resolve({ faceCount: 1, hasFace: true, multipleFaces: false, distance: Number(minDist.toFixed(4)), match: minDist < 0.55 });
+                                resolve({ faceCount: 1, hasFace: true, multipleFaces: false, distance: Number(minDist.toFixed(4)), match: minDist < Number(threshold || 0.44) });
                             } catch { resolve(null); }
                         };
                         img.onerror = () => resolve(null);
                         img.src = imgUrl;
                     });
                 }""",
-                    {"imgUrl": frame_data, "expected": self._expected_descriptor or []},
+                    {"imgUrl": frame_data, "expected": self._expected_descriptor or [], "threshold": threshold},
                 )
             except Exception as exc:
                 log.debug("Frame identity evaluate skipped/interrupted: %s", exc)
@@ -1125,15 +1231,20 @@ class BrowserWorker:
     async def stop(self) -> None:
         screen_rec_page = self._screen_rec_page
         verify_page = self._verify_page
+        aux_ctx = self._aux_context
+        aux_browser = self._aux_browser
         page = self.page
         ctx = self._context
         browser = self._browser
         pw = self._pw
 
         self._screen_rec_active = False
+        self._verify_page_ready = False
         self._intercom_frame = None
         self._screen_rec_page = None
         self._verify_page = None
+        self._aux_context = None
+        self._aux_browser = None
         self.page = None
         self._context = None
         self._browser = None
@@ -1149,7 +1260,16 @@ class BrowserWorker:
             except Exception:
                 pass
         await self.stop_screencast_stream()
-        for obj, method in ((screen_rec_page, "close"), (verify_page, "close"), (page, "close"), (ctx, "close"), (browser, "close"), (pw, "stop")):
+        for obj, method in (
+            (screen_rec_page, "close"),
+            (verify_page, "close"),
+            (aux_ctx, "close"),
+            (aux_browser, "close"),
+            (page, "close"),
+            (ctx, "close"),
+            (browser, "close"),
+            (pw, "stop"),
+        ):
             if obj is not None:
                 try:
                     await getattr(obj, method)()

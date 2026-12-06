@@ -7,7 +7,9 @@ from typing import Any, Dict, Optional
 
 from fastapi import HTTPException, status
 
+from app.auth.dependencies import is_tenant_active
 from app.realtime.admin_ws_manager import admin_ws_manager
+from app.realtime.screen_manager import screen_manager
 from app.services.settings_resolver import resolve_effective_student_settings
 from app.services.timetable_service import resolve_student_timetable
 
@@ -21,8 +23,14 @@ def start_exam_session(
     meeting_url: str = "",
     meeting_id: str = "",
     room_key: str = "",
+    is_auto_created: bool = False,
 ) -> Dict[str, Any]:
     """Verify eligibility, increment attempts_taken, and register active live_exams + exam_sessions rows."""
+    if not is_tenant_active(db, tenant_id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Organization is currently inactive. Interviews cannot be started.",
+        )
     user = db.users.find_one({"tenant_id": tenant_id, "username": username, "role": "student"}, {"_id": 0})
     if not user:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Student not found.")
@@ -45,13 +53,30 @@ def start_exam_session(
         )
 
     now = datetime.now(timezone.utc).isoformat()
-    new_attempt = attempts_taken + 1
+    claimed_user = db.users.find_one_and_update(
+        {
+            "tenant_id": tenant_id,
+            "username": username,
+            "role": "student",
+            "is_terminated": {"$ne": True},
+            "attempts_taken": {"$lt": max_attempts},
+        },
+        {"$inc": {"attempts_taken": 1}, "$set": {"updated_at": now}},
+    )
+    if not claimed_user:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"All exam attempts used ({attempts_taken}/{max_attempts}).",
+        )
+    new_attempt = int(claimed_user.get("attempts_taken", attempts_taken)) + 1
     session_id = f"sess_{uuid.uuid4().hex[:12]}"
 
-    db.users.update_one(
-        {"tenant_id": tenant_id, "username": username, "role": "student"},
-        {"$set": {"attempts_taken": new_attempt, "updated_at": now}},
+    # Close any prior unfinished portal/meeting sessions so late callbacks or tabs cannot clash
+    db.exam_sessions.update_many(
+        {"tenant_id": tenant_id, "username": username, "status": "started"},
+        {"$set": {"status": "abandoned", "ended_at": now, "termination_reason": "Superseded by new session"}},
     )
+    screen_manager.clear_user_frames(tenant_id, username)
 
     session_doc = {
         "tenant_id": tenant_id,
@@ -63,6 +88,8 @@ def start_exam_session(
         "meeting_url": meeting_url,
         "meeting_id": meeting_id,
         "room_key": room_key,
+        "is_auto_created": is_auto_created,
+        "attempt_refunded": False,
         "voice_embedding": user.get("voice_embedding") or [],
         "started_at": now,
     }
@@ -79,6 +106,7 @@ def start_exam_session(
         "meeting_url": meeting_url,
         "meeting_id": meeting_id,
         "room_key": room_key,
+        "is_auto_created": is_auto_created,
         "question_index": 1,
         "answered_count": 0,
         "total_questions": max(1, total_questions),
@@ -93,7 +121,14 @@ def start_exam_session(
         {"tenant_id": tenant_id, "username": username},
         {
             "$set": live_doc,
-            "$unset": {"terminated_at": "", "termination_reason": "", "bot_status": ""},
+            "$unset": {
+                "terminated_at": "",
+                "termination_reason": "",
+                "bot_status": "",
+                "bot_error": "",
+                "failure_reason": "",
+                "failure_code": "",
+            },
         },
         upsert=True,
     )
@@ -133,8 +168,13 @@ def submit_question_answer(
     """Persist a single question's response to db.submissions and update live_exams progress."""
     session = db.exam_sessions.find_one(
         {"tenant_id": tenant_id, "username": username, "session_id": session_id},
-        {"_id": 0, "attempt_number": 1},
+        {"_id": 0, "attempt_number": 1, "status": 1},
     )
+    if session and session.get("status") in ("completed", "terminated", "abandoned", "ended"):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Exam session has already {session.get('status')}.",
+        )
     user = db.users.find_one({"tenant_id": tenant_id, "username": username}, {"_id": 0, "name": 1}) or {}
     now = datetime.now(timezone.utc).isoformat()
 
@@ -165,6 +205,9 @@ def submit_question_answer(
     return {"saved": True, "submitted_at": now}
 
 
+_FINAL_SESSION_STATUSES = frozenset({"completed", "terminated", "abandoned", "ended"})
+
+
 def end_exam_session(
     db: Any,
     tenant_id: str,
@@ -172,19 +215,63 @@ def end_exam_session(
     session_id: str,
     completed: bool = True,
     termination_reason: str = "",
+    *,
+    log_detail: str = "",
+    notify_admin: bool = True,
 ) -> Dict[str, Any]:
     """Finalize exam_sessions, close live_exams entry, and mark termination if applicable."""
     now = datetime.now(timezone.utc).isoformat()
+    existing = db.exam_sessions.find_one(
+        {"tenant_id": tenant_id, "username": username, "session_id": session_id},
+        {"_id": 0, "status": 1, "ended_at": 1},
+    )
+    if existing and existing.get("status") in _FINAL_SESSION_STATUSES:
+        cur_status = str(existing["status"])
+        db.live_exams.update_many(
+            {"tenant_id": tenant_id, "username": username, "session_id": session_id, "is_live": True},
+            {"$set": {"is_live": False, "status": cur_status, "updated_at": now}},
+        )
+        screen_manager.clear_user_frames(tenant_id, username)
+        if notify_admin:
+            admin_ws_manager.schedule_broadcast(db, tenant_id)
+        return {"status": cur_status, "ended_at": existing.get("ended_at") or now, "already_ended": True}
+
     final_status = "completed" if completed else ("terminated" if termination_reason else "abandoned")
 
-    db.exam_sessions.update_one(
-        {"tenant_id": tenant_id, "username": username, "session_id": session_id},
-        {"$set": {"status": final_status, "ended_at": now, "termination_reason": termination_reason}},
-    )
+    if existing is not None:
+        claimed = db.exam_sessions.find_one_and_update(
+            {
+                "tenant_id": tenant_id,
+                "username": username,
+                "session_id": session_id,
+                "status": existing.get("status"),
+            },
+            {"$set": {"status": final_status, "ended_at": now, "termination_reason": termination_reason}},
+        )
+        if not claimed:
+            latest = db.exam_sessions.find_one(
+                {"tenant_id": tenant_id, "username": username, "session_id": session_id},
+                {"_id": 0, "status": 1, "ended_at": 1},
+            ) or {}
+            cur_status = str(latest.get("status") or final_status)
+            db.live_exams.update_many(
+                {"tenant_id": tenant_id, "username": username, "session_id": session_id, "is_live": True},
+                {"$set": {"is_live": False, "status": cur_status, "updated_at": now}},
+            )
+            screen_manager.clear_user_frames(tenant_id, username)
+            if notify_admin:
+                admin_ws_manager.schedule_broadcast(db, tenant_id)
+            return {"status": cur_status, "ended_at": latest.get("ended_at") or now, "already_ended": True}
+    else:
+        db.exam_sessions.update_one(
+            {"tenant_id": tenant_id, "username": username, "session_id": session_id},
+            {"$set": {"status": final_status, "ended_at": now, "termination_reason": termination_reason}},
+        )
     db.live_exams.update_many(
         {"tenant_id": tenant_id, "username": username, "session_id": session_id},
         {"$set": {"is_live": False, "status": final_status, "updated_at": now}},
     )
+    screen_manager.clear_user_frames(tenant_id, username)
     if termination_reason:
         db.users.update_one(
             {"tenant_id": tenant_id, "username": username, "role": "student"},
@@ -197,9 +284,229 @@ def end_exam_session(
             "username": username,
             "session_id": session_id,
             "action": f"exam_{final_status}",
-            "details": termination_reason or "Candidate finished exam submission.",
+            "details": log_detail or termination_reason or (
+                "Candidate finished exam submission."
+                if final_status == "completed"
+                else "Candidate left or disconnected from exam before submitting."
+            ),
             "timestamp": now,
         }
     )
-    admin_ws_manager.schedule_broadcast(db, tenant_id)
+    if notify_admin:
+        admin_ws_manager.schedule_broadcast(db, tenant_id)
     return {"status": final_status, "ended_at": now}
+
+
+def touch_live_exam_heartbeat(
+    db: Any,
+    tenant_id: str,
+    username: str,
+    session_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Refresh updated_at on an active live_exams row so active candidates are never reaped as stale."""
+    now = datetime.now(timezone.utc).isoformat()
+    query: Dict[str, Any] = {"tenant_id": tenant_id, "username": username, "is_live": True}
+    clean_sid = (session_id or "").strip()
+    if clean_sid:
+        query["session_id"] = clean_sid
+    res = db.live_exams.update_one(query, {"$set": {"updated_at": now}})
+    if res.matched_count > 0:
+        return {"active": True, "updated_at": now}
+    if clean_sid:
+        sess = db.exam_sessions.find_one(
+            {"tenant_id": tenant_id, "username": username, "session_id": clean_sid},
+            {"_id": 0, "status": 1, "termination_reason": 1},
+        )
+        if sess:
+            return {
+                "active": False,
+                "status": sess.get("status") or "ended",
+                "termination_reason": sess.get("termination_reason") or "",
+            }
+    return {"active": False, "status": "ended"}
+
+
+def abandon_active_portal_sessions(
+    db: Any,
+    tenant_id: str,
+    username: str,
+    *,
+    reason: str = "Candidate logged out during exam.",
+    notify_admin: bool = True,
+) -> int:
+    """Close any active web_portal live_exams entries for a student who explicitly logged out/quit."""
+    rows = list(
+        db.live_exams.find(
+            {"tenant_id": tenant_id, "username": username, "is_live": True},
+            {"_id": 0, "session_id": 1, "mode": 1},
+        )
+    )
+    closed = 0
+    for row in rows:
+        mode = str(row.get("mode") or "web_portal").strip().lower()
+        if mode != "web_portal":
+            continue
+        sid = str(row.get("session_id") or "").strip()
+        if sid:
+            end_exam_session(
+                db,
+                tenant_id,
+                username,
+                sid,
+                completed=False,
+                termination_reason="",
+                log_detail=reason,
+                notify_admin=False,
+            )
+        else:
+            now = datetime.now(timezone.utc).isoformat()
+            db.live_exams.update_one(
+                {"tenant_id": tenant_id, "username": username, "is_live": True},
+                {"$set": {"is_live": False, "status": "abandoned", "updated_at": now}},
+            )
+            screen_manager.clear_user_frames(tenant_id, username)
+        closed += 1
+    if notify_admin and closed > 0:
+        admin_ws_manager.schedule_broadcast(db, tenant_id)
+    return closed
+
+
+def _age_seconds(raw_ts: Any, now_utc: datetime) -> Optional[float]:
+    raw = str(raw_ts or "").strip()
+    if not raw:
+        return None
+    try:
+        dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return max(0.0, (now_utc - dt.astimezone(timezone.utc)).total_seconds())
+    except Exception:
+        return None
+
+
+def cleanup_stale_live_exams(
+    db: Any,
+    tenant_id: Optional[str] = None,
+    *,
+    portal_stale_seconds: int = 90,
+    meeting_stale_hours: int = 3,
+    notify_admin: bool = True,
+) -> int:
+    """Auto-close phantom/abandoned live_exams entries whose candidate disconnected or timed out."""
+    query: Dict[str, Any] = {"is_live": True}
+    if tenant_id:
+        query["tenant_id"] = tenant_id.strip().lower()
+
+    rows = list(db.live_exams.find(query, {"_id": 0}))
+    if not rows:
+        return 0
+
+    now_utc = datetime.now(timezone.utc)
+    now_iso = now_utc.isoformat()
+    active_keys = screen_manager.active_portal_keys()
+    closed = 0
+    touched_tenants: set[str] = set()
+
+    for row in rows:
+        tid = str(row.get("tenant_id") or "").strip().lower()
+        uname = str(row.get("username") or "").strip()
+        sid = str(row.get("session_id") or "").strip()
+        mode = str(row.get("mode") or "web_portal").strip().lower()
+        age_sec = _age_seconds(row.get("updated_at") or row.get("started_at"), now_utc)
+        room_key = f"{tid or 'default'}::{uname.lower()}"
+
+        should_close = False
+        close_note = ""
+        if mode == "web_portal":
+            if room_key not in active_keys and age_sec is not None and age_sec >= portal_stale_seconds:
+                should_close = True
+                close_note = "Auto-closed disconnected web_portal session (candidate inactive/closed tab)."
+        else:
+            bot_st = str(row.get("bot_status") or "").strip().lower()
+            if bot_st in ("failed", "aborted", "no_show", "unavailable"):
+                should_close = True
+                close_note = f"Auto-closed meeting session with terminal bot status ({bot_st})."
+            elif age_sec is not None and age_sec >= meeting_stale_hours * 3600:
+                should_close = True
+                close_note = "Auto-closed expired meeting session."
+
+        if not should_close:
+            continue
+
+        if sid:
+            end_exam_session(
+                db,
+                tid,
+                uname,
+                sid,
+                completed=False,
+                termination_reason="",
+                log_detail=close_note,
+                notify_admin=False,
+            )
+        else:
+            db.live_exams.update_one(
+                {"tenant_id": tid, "username": uname, "is_live": True},
+                {"$set": {"is_live": False, "status": "abandoned", "updated_at": now_iso}},
+            )
+            screen_manager.clear_user_frames(tid, uname)
+        closed += 1
+        touched_tenants.add(tid)
+
+    if notify_admin and closed > 0:
+        for tid in touched_tenants:
+            admin_ws_manager.schedule_broadcast(db, tid)
+    return closed
+
+
+def refund_failed_attempt_if_eligible(
+    db: Any,
+    tenant_id: str,
+    username: str,
+    session_id: str,
+    *,
+    reason: str = "",
+    failure_code: str = "",
+) -> bool:
+    """Atomically refund attempts_taken at most once when a session fails before any answer is saved."""
+    sid = (session_id or "").strip()
+    if not sid:
+        return False
+    if db.submissions.count_documents({"tenant_id": tenant_id, "username": username, "session_id": sid}) > 0:
+        return False
+
+    now = datetime.now(timezone.utc).isoformat()
+    claimed = db.exam_sessions.find_one_and_update(
+        {
+            "tenant_id": tenant_id,
+            "username": username,
+            "session_id": sid,
+            "attempt_refunded": {"$ne": True},
+        },
+        {
+            "$set": {
+                "attempt_refunded": True,
+                "failure_reason": reason.strip(),
+                "failure_code": failure_code.strip(),
+                "updated_at": now,
+            }
+        },
+    )
+    if not claimed:
+        return False
+
+    db.users.update_one(
+        {"tenant_id": tenant_id, "username": username, "role": "student", "attempts_taken": {"$gt": 0}},
+        {"$inc": {"attempts_taken": -1}},
+    )
+    db.session_logs.insert_one(
+        {
+            "tenant_id": tenant_id,
+            "username": username,
+            "session_id": sid,
+            "action": "attempt_refunded",
+            "details": reason.strip() or "Pre-interview bot entry failure; candidate attempt refunded.",
+            "timestamp": now,
+        }
+    )
+    return True

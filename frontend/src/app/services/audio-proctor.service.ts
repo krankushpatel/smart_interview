@@ -101,7 +101,7 @@ export class AudioProctorService {
 
       const sampleRate = Math.round(this.audioCtx.sampleRate || 16000);
       this.sourceNode = this.audioCtx.createMediaStreamSource(this.micStream);
-      this.procNode = this.audioCtx.createScriptProcessor(2048, 1, 1);
+      this.procNode = this.audioCtx.createScriptProcessor(4096, 1, 1);
       this.gainNode = this.audioCtx.createGain();
       this.gainNode.gain.value = 0;
 
@@ -141,7 +141,7 @@ export class AudioProctorService {
 
       this.procNode.onaudioprocess = (ev) => {
         if (!this.active || myGen !== this.gen) return;
-        if (this.ws?.readyState === WebSocket.OPEN) {
+        if (this.ws?.readyState === WebSocket.OPEN && this.ws.bufferedAmount < 131072) {
           const pcm = floatTo16BitPCM(ev.inputBuffer.getChannelData(0));
           try { this.ws.send(pcm); } catch {}
         }

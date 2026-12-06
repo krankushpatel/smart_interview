@@ -45,11 +45,12 @@
   let detectedFacesCount = 1;
   let faceMissingSince = 0;
   let lastFaceCheckTime = 0;
-  const FACE_CHECK_INTERVAL_MS = 1400;
+  const FACE_CHECK_INTERVAL_MS = 2200;
 
   // --- SMART-TRIGGERED IDENTITY & MULTI-FACE VERIFICATION (face-api.js) ---
   let faceApiModelsLoaded = false;
   let faceApiModelsLoading = false;
+  let ssdModelLoading = false;
   let identityCheckRunning = false;
   let identityStatus = "pending"; // pending | verified | mismatch | multiple_faces
   let identityDistance = null;
@@ -59,7 +60,10 @@
   let lastIdentityCheckTime = 0;
   let lastMultiFaceEmitTime = 0;
   let lastFaceApiVerifiedAt = 0;
-  const IDENTITY_HEARTBEAT_MS = 3500;
+  let lastSsdFallbackTime = 0;
+  let consecutiveTinyMisses = 0;
+  const IDENTITY_HEARTBEAT_MS = 10000;
+  const SSD_FALLBACK_COOLDOWN_MS = 15000;
 
   function emitIdentityResult(payload) {
     try {
@@ -116,11 +120,6 @@
       await window.faceapi.nets.tinyFaceDetector.loadFromUri(uri);
       await window.faceapi.nets.faceLandmark68Net.loadFromUri(uri);
       await window.faceapi.nets.faceRecognitionNet.loadFromUri(uri);
-      try {
-        if (window.faceapi.nets.ssdMobilenetv1) {
-          await window.faceapi.nets.ssdMobilenetv1.loadFromUri(uri);
-        }
-      } catch (_) {}
       faceApiModelsLoaded = true;
       console.log("[CandidateVideoTap] face-api.js models loaded for identity verification.");
       return true;
@@ -132,7 +131,32 @@
     }
   }
 
-  async function runIdentityCheckIfNeeded(forceCheck = false) {
+  async function ensureSsdModelLoaded() {
+    if (typeof window.faceapi === "undefined" || !window.faceapi.nets.ssdMobilenetv1) return false;
+    if (window.faceapi.nets.ssdMobilenetv1.isLoaded) return true;
+    if (ssdModelLoading) return false;
+    ssdModelLoading = true;
+    try {
+      await window.faceapi.nets.ssdMobilenetv1.loadFromUri("/__ai_bot_models__");
+      return Boolean(window.faceapi.nets.ssdMobilenetv1.isLoaded);
+    } catch (_) {
+      return false;
+    } finally {
+      ssdModelLoading = false;
+    }
+  }
+
+  function resolveFaceThreshold(context) {
+    const cfg = (typeof window !== "undefined" && window.__FACE_MATCH_THRESHOLDS__) || {};
+    const arrival = Number(cfg.arrival);
+    const continuous = Number(cfg.continuous);
+    if (context === "arrival") {
+      return Number.isFinite(arrival) && arrival > 0 ? arrival : 0.42;
+    }
+    return Number.isFinite(continuous) && continuous > 0 ? continuous : 0.44;
+  }
+
+  async function runIdentityCheckIfNeeded(forceCheck = false, presenceOnly = false) {
     const expected = window.__EXPECTED_FACE_DESCRIPTOR__;
     const hasExpected = Array.isArray(expected) && expected.length > 0;
     if (identityCheckRunning || !canvas || !hasActiveCandidateStream || !canvasPixelsValid) return;
@@ -141,30 +165,48 @@
     const isArrival = !identityVerifiedOnce;
     const isSeatSwap = needsReverifyAfterMissing;
     const isHeartbeat = (now - lastIdentityCheckTime) >= IDENTITY_HEARTBEAT_MS;
+    const wantDescriptor = Boolean(hasExpected && (isArrival || isSeatSwap || isHeartbeat || forceCheck));
 
-    if (!forceCheck && !isArrival && !isSeatSwap && !isHeartbeat) return;
+    if (!forceCheck && !isArrival && !isSeatSwap && !isHeartbeat && !presenceOnly) return;
+    if (presenceOnly && !wantDescriptor && (now - lastFaceApiVerifiedAt < 3500)) return;
 
     identityCheckRunning = true;
-    lastIdentityCheckTime = now;
+    if (wantDescriptor) {
+      lastIdentityCheckTime = now;
+    }
     try {
       const ready = await ensureFaceApiModels();
       if (!ready) return;
 
-      const opts = new window.faceapi.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.30 });
-      const rawDets = await window.faceapi
-        .detectAllFaces(canvas, opts)
-        .withFaceLandmarks()
-        .withFaceDescriptors();
+      const opts = new window.faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.30 });
+      const rawDets = wantDescriptor
+        ? await window.faceapi.detectAllFaces(canvas, opts).withFaceLandmarks().withFaceDescriptors()
+        : await window.faceapi.detectAllFaces(canvas, opts);
 
-      let dets = (rawDets || []).filter(d => d && d.detection && d.detection.score >= 0.30 && d.detection.box.width >= 16);
+      let dets = (rawDets || []).filter(d => {
+        const det = d && (d.detection || d);
+        return det && det.score >= 0.30 && det.box && det.box.width >= 16;
+      });
 
-      if (dets.length === 0 && window.faceapi.nets.ssdMobilenetv1 && window.faceapi.nets.ssdMobilenetv1.isLoaded) {
-        const ssdOpts = new window.faceapi.SsdMobilenetv1Options({ minConfidence: 0.32 });
-        const ssdRaw = await window.faceapi
-          .detectAllFaces(canvas, ssdOpts)
-          .withFaceLandmarks()
-          .withFaceDescriptors();
-        dets = (ssdRaw || []).filter(d => d && d.detection && d.detection.score >= 0.32 && d.detection.box.width >= 16);
+      if (dets.length === 0) {
+        consecutiveTinyMisses += 1;
+        const allowSsd =
+          !isCanvasBlank()
+          && (isArrival || consecutiveTinyMisses >= 3)
+          && (now - lastSsdFallbackTime >= SSD_FALLBACK_COOLDOWN_MS);
+        if (allowSsd && await ensureSsdModelLoaded()) {
+          lastSsdFallbackTime = now;
+          const ssdOpts = new window.faceapi.SsdMobilenetv1Options({ minConfidence: 0.32 });
+          const ssdRaw = wantDescriptor
+            ? await window.faceapi.detectAllFaces(canvas, ssdOpts).withFaceLandmarks().withFaceDescriptors()
+            : await window.faceapi.detectAllFaces(canvas, ssdOpts);
+          dets = (ssdRaw || []).filter(d => {
+            const det = d && (d.detection || d);
+            return det && det.score >= 0.32 && det.box && det.box.width >= 16;
+          });
+        }
+      } else {
+        consecutiveTinyMisses = 0;
       }
 
       if (dets.length === 0) {
@@ -194,7 +236,7 @@
         return;
       }
 
-      if (!hasExpected || !dets[0].descriptor) return;
+      if (!wantDescriptor || !dets[0].descriptor) return;
 
       const raw = dets[0].descriptor;
       let norm = 0;
@@ -216,7 +258,7 @@
         if (d < dist) dist = d;
       }
       const context = isArrival ? "arrival" : (isSeatSwap ? "seat_swap" : "continuous");
-      const threshold = context === "arrival" ? 0.54 : 0.55;
+      const threshold = resolveFaceThreshold(context);
       const match = dist < threshold;
 
       identityDistance = Number(dist.toFixed(4));
@@ -322,8 +364,8 @@
         faceMissingSince = 0;
         runIdentityCheckIfNeeded(validFaces.length > 1);
       } else {
-        // Pico can miss non-frontal/low-light faces; run face-api heartbeat before marking missing
-        runIdentityCheckIfNeeded();
+        // Pico can miss non-frontal/low-light faces; run lightweight TinyFace presence fallback before marking missing
+        runIdentityCheckIfNeeded(false, true);
         if (now - lastFaceApiVerifiedAt <= 7500) {
           hasDetectedFace = true;
           faceMissingSince = 0;
@@ -727,7 +769,7 @@
     ensureCanvas();
     renderTimer = setInterval(renderFrame, 1000 / FPS);
 
-    // Broadcast live camera frame every 1200ms to Admin Live View
+    // Broadcast live camera frame every 1000ms (1 FPS) to Admin Live View
     if (!liveBroadcastTimer) {
       liveBroadcastTimer = setInterval(() => {
         try {
@@ -742,7 +784,7 @@
             fn(jpeg);
           }
         } catch (e) {}
-      }, 400);
+      }, 1000);
     }
   }
 

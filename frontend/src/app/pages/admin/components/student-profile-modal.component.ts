@@ -1,6 +1,7 @@
 import { Component, EventEmitter, HostListener, Input, OnChanges, Output, inject } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { AdminService, CategoryOption, DifficultyCounts, QuestionAvailability, StudentProfileResponse, StudentRow } from '../../../services/admin.service';
+import { AuthService } from '../../../services/auth.service';
 import { PdfGeneratorService } from '../../../services/pdf-generator.service';
 import { environment } from '../../../../environments/environment';
 import { ConfirmDeleteModalComponent } from './confirm-delete-modal.component';
@@ -43,7 +44,7 @@ import { AttemptPreviewModalComponent } from './attempt-preview-modal.component'
               [attr.title]="data.profile.face_photo_path ? 'Click to view full photo' : null"
               (click)="openPhotoZoom()"
             >
-              <img *ngIf="data.profile.face_photo_path" [src]="apiUrl + data.profile.face_photo_path" alt="Face" />
+              <img *ngIf="data.profile.face_photo_path" [src]="auth.mediaUrl(data.profile.face_photo_path)" alt="Face" />
               <span *ngIf="!data.profile.face_photo_path">{{ (data.profile.name || data.profile.username).charAt(0).toUpperCase() }}</span>
             </div>
             <div class="ph-info">
@@ -196,7 +197,7 @@ import { AttemptPreviewModalComponent } from './attempt-preview-modal.component'
         <button type="button" class="wa-close-btn" (click)="photoZoomOpen = false" aria-label="Close photo">✕</button>
       </div>
       <div class="wa-photo-stage" (click)="$event.stopPropagation()">
-        <img [src]="apiUrl + data!.profile.face_photo_path" [alt]="data?.profile?.name || 'Student Face'" />
+        <img [src]="auth.mediaUrl(data!.profile.face_photo_path)" [alt]="data?.profile?.name || 'Student Face'" />
       </div>
     </div>
   `,
@@ -243,6 +244,7 @@ export class StudentProfileModalComponent implements OnChanges {
   @Output() editRequested = new EventEmitter<StudentRow>();
 
   private adminService = inject(AdminService);
+  readonly auth = inject(AuthService);
   private pdfGenerator = inject(PdfGeneratorService);
   apiUrl = environment.apiUrl;
 

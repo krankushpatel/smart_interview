@@ -1,10 +1,12 @@
 """Runtime platform settings: MongoDB overrides + .env API key management for Super Admin."""
 from __future__ import annotations
 
+import copy
 import os
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Literal
+from fastapi import HTTPException, status
 from pydantic import BaseModel, Field
 
 from app.config import ROOT_DIR, settings
@@ -14,7 +16,7 @@ from app.db import get_db
 class CustomProviderItem(BaseModel):
     id: str = Field(..., min_length=1, max_length=60)
     display_name: str = Field(..., min_length=2, max_length=80)
-    api_key: str = Field(..., min_length=4, max_length=300)
+    api_key: str = Field(default="", max_length=300)
     model_name: str = Field(..., min_length=2, max_length=120)
     fallback_model: str = Field(default="", max_length=120)
     base_url: str = Field(default="", max_length=240)
@@ -46,6 +48,7 @@ class PlatformSettingsPayload(BaseModel):
         ge=10,
         le=1800,
     )
+    zoom_bot_join_as_host: bool = False
 
     # Security & Demo
     single_session_per_user: bool = Field(default=settings.single_session_per_user)
@@ -75,9 +78,90 @@ class PlatformSettingsPayload(BaseModel):
     google_meet_client_id: str = Field(default="", max_length=200)
     google_meet_client_secret: str = Field(default="", max_length=200)
     google_meet_refresh_token: str = Field(default="", max_length=400)
+    teams_tenant_id: str = Field(default="", max_length=120)
+    teams_client_id: str = Field(default="", max_length=120)
+    teams_client_secret: str = Field(default="", max_length=250)
+    teams_organizer_user_id: str = Field(default="", max_length=180)
 
     # Dynamic custom AI providers added from UI
     custom_providers: List[CustomProviderItem] = Field(default_factory=list)
+    clear_secrets: List[str] = Field(default_factory=list)
+
+
+SECRET_SETTINGS_KEYS = frozenset({
+    "gemini_api_key",
+    "openrouter_api_key",
+    "deepgram_api_key",
+    "smtp_password",
+    "ngrok_authtoken",
+    "zoom_client_secret",
+    "zoom_video_sdk_secret",
+    "google_meet_client_secret",
+    "google_meet_refresh_token",
+    "teams_client_secret",
+})
+_MASKED_SENTINELS = frozenset({"***", "********", "••••••••", "__MASKED__"})
+
+
+def _is_masked_or_blank(val: Any) -> bool:
+    s = str(val or "").strip()
+    return (not s) or (s in _MASKED_SENTINELS) or (set(s) <= {"*", "•"})
+
+
+def mask_platform_settings(eff: Dict[str, Any]) -> Dict[str, Any]:
+    """Return a deep copy of settings with all raw secrets stripped for browser UI responses."""
+    out = copy.deepcopy(eff)
+    out.pop("clear_secrets", None)
+    for k in SECRET_SETTINGS_KEYS:
+        if k in out:
+            out[k] = ""
+    if isinstance(out.get("custom_providers"), list):
+        masked_cps = []
+        for cp in out["custom_providers"]:
+            if isinstance(cp, dict):
+                cp_copy = dict(cp)
+                cp_copy["has_api_key"] = bool(str(cp_copy.get("api_key") or "").strip())
+                cp_copy["api_key"] = ""
+                masked_cps.append(cp_copy)
+        out["custom_providers"] = masked_cps
+    return out
+
+
+def build_secrets_status(eff: Dict[str, Any]) -> Dict[str, Any]:
+    """Return boolean configuration status flags without exposing raw secret characters."""
+    return {
+        "gemini_api_key": bool(eff.get("gemini_api_key")),
+        "openrouter_api_key": bool(eff.get("openrouter_api_key")),
+        "deepgram_api_key": bool(eff.get("deepgram_api_key")),
+        "smtp_password": bool(eff.get("smtp_password")),
+        "ngrok_authtoken": bool(eff.get("ngrok_authtoken")),
+        "zoom_client_secret": bool(eff.get("zoom_client_secret")),
+        "zoom_video_sdk_secret": bool(eff.get("zoom_video_sdk_secret")),
+        "google_meet_client_secret": bool(eff.get("google_meet_client_secret")),
+        "google_meet_refresh_token": bool(eff.get("google_meet_refresh_token")),
+        "teams_client_secret": bool(eff.get("teams_client_secret")),
+        "smtp_configured": bool(eff.get("smtp_user") and eff.get("smtp_password")),
+        "zoom_configured": bool(eff.get("zoom_account_id") and eff.get("zoom_client_id") and eff.get("zoom_client_secret")),
+        "zoom_video_sdk_configured": bool(
+            (eff.get("zoom_video_sdk_key") and eff.get("zoom_video_sdk_secret"))
+            or (eff.get("zoom_client_id") and eff.get("zoom_client_secret"))
+        ),
+        "google_meet_configured": bool(
+            eff.get("google_meet_client_id") and eff.get("google_meet_client_secret") and eff.get("google_meet_refresh_token")
+        ),
+        "teams_configured": bool(
+            eff.get("teams_tenant_id")
+            and eff.get("teams_client_id")
+            and eff.get("teams_client_secret")
+            and eff.get("teams_organizer_user_id")
+        ),
+        "ngrok_configured": bool(eff.get("public_base_url") or eff.get("ngrok_domain")),
+        "custom_provider_keys": {
+            str(cp.get("id")): bool(str(cp.get("api_key") or "").strip())
+            for cp in (eff.get("custom_providers") or [])
+            if isinstance(cp, dict) and cp.get("id")
+        },
+    }
 
 
 API_KEY_ENV_MAP = {
@@ -102,6 +186,10 @@ API_KEY_ENV_MAP = {
     "google_meet_client_id": "GOOGLE_MEET_CLIENT_ID",
     "google_meet_client_secret": "GOOGLE_MEET_CLIENT_SECRET",
     "google_meet_refresh_token": "GOOGLE_MEET_REFRESH_TOKEN",
+    "teams_tenant_id": "TEAMS_TENANT_ID",
+    "teams_client_id": "TEAMS_CLIENT_ID",
+    "teams_client_secret": "TEAMS_CLIENT_SECRET",
+    "teams_organizer_user_id": "TEAMS_ORGANIZER_USER_ID",
 }
 
 
@@ -169,11 +257,21 @@ def _env_int(key: str, default: int, lo: int, hi: int) -> int:
     return default
 
 
+def _env_bool(key: str, default: bool) -> bool:
+    raw = os.getenv(key, "").strip().lower()
+    if raw in ("true", "1", "yes"):
+        return True
+    if raw in ("false", "0", "no"):
+        return False
+    return default
+
+
 def get_env_defaults() -> Dict[str, Any]:
     return PlatformSettingsPayload(
         stt_provider="whisper" if settings.stt_provider == "whisper" else "deepgram",
         deepgram_model="nova-2" if settings.deepgram_model == "nova-2" else "nova-3",
         bot_max_concurrent=_env_int("BOT_MAX_CONCURRENT", 5, 1, 50),
+        zoom_bot_join_as_host=_env_bool("ZOOM_BOT_JOIN_AS_HOST", False),
         **_read_env_keys(),
     ).model_dump()
 
@@ -207,7 +305,10 @@ def get_public_base_url() -> str:
 
 
 def save_platform_settings(payload: PlatformSettingsPayload, updated_by: str) -> Dict[str, Any]:
+    existing_eff = get_effective_settings()
     data = payload.model_dump()
+    clear_set = {str(s).strip() for s in (data.pop("clear_secrets", None) or []) if str(s).strip()}
+
     if not (data.get("public_base_url") or "").strip() and (data.get("ngrok_domain") or "").strip():
         dom = data["ngrok_domain"].strip().replace("https://", "").replace("http://", "").strip("/")
         if dom:
@@ -215,9 +316,47 @@ def save_platform_settings(payload: PlatformSettingsPayload, updated_by: str) ->
     elif (data.get("public_base_url") or "").strip():
         data["public_base_url"] = data["public_base_url"].strip().rstrip("/")
 
+    # Preserve existing secrets when browser submits blank/masked values unless explicitly cleared
+    for sk in SECRET_SETTINGS_KEYS:
+        if sk in clear_set:
+            data[sk] = ""
+        elif _is_masked_or_blank(data.get(sk)):
+            data[sk] = str(existing_eff.get(sk, "") or "")
+        else:
+            data[sk] = str(data.get(sk) or "").strip()
+
+    existing_custom_keys = {
+        str(cp.get("id")): str(cp.get("api_key") or "").strip()
+        for cp in (existing_eff.get("custom_providers") or [])
+        if isinstance(cp, dict) and cp.get("id")
+    }
+    resolved_custom: List[Dict[str, Any]] = []
+    for cp in (data.get("custom_providers") or []):
+        cp_id = str(cp.get("id") or "").strip()
+        raw_key = str(cp.get("api_key") or "").strip()
+        if f"custom:{cp_id}" in clear_set:
+            resolved_key = ""
+        elif _is_masked_or_blank(raw_key):
+            resolved_key = existing_custom_keys.get(cp_id, "")
+        else:
+            resolved_key = raw_key
+        if len(resolved_key) < 4:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"Custom provider '{cp.get('display_name') or cp_id}' requires an API key of at least 4 characters.",
+            )
+        cp["api_key"] = resolved_key
+        resolved_custom.append(cp)
+    data["custom_providers"] = resolved_custom
+
     api_updates = {k: str(data.pop(k, "") or "") for k in list(API_KEY_ENV_MAP.keys())}
     _write_env_keys(api_updates)
-    _write_raw_env({"BOT_MAX_CONCURRENT": str(int(data.get("bot_max_concurrent") or 5))})
+    _write_raw_env(
+        {
+            "BOT_MAX_CONCURRENT": str(int(data.get("bot_max_concurrent") or 5)),
+            "ZOOM_BOT_JOIN_AS_HOST": "true" if data.get("zoom_bot_join_as_host") else "false",
+        }
+    )
 
     db = get_db()
     db.platform_settings.update_one(

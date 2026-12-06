@@ -1,4 +1,4 @@
-import { ChangeDetectorRef, Component, ElementRef, EventEmitter, Input, NgZone, OnDestroy, OnInit, Output, ViewChild, inject } from '@angular/core';
+import { ChangeDetectorRef, Component, ElementRef, EventEmitter, HostListener, Input, NgZone, OnDestroy, OnInit, Output, ViewChild, inject } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { Subscription } from 'rxjs';
@@ -31,7 +31,7 @@ export class ExamRunnerComponent implements OnInit, OnDestroy {
 
   @ViewChild('examVideo') examVideoRef?: ElementRef<HTMLVideoElement>;
 
-  private auth = inject(AuthService);
+  readonly auth = inject(AuthService);
   private faceId = inject(FaceIdService);
   private studentService = inject(StudentService);
   readonly proctor = inject(ProctorEngineService);
@@ -61,6 +61,7 @@ export class ExamRunnerComponent implements OnInit, OnDestroy {
   recentAlerts: string[] = [];
   proctorNotice = '';
   submitting = false;
+  submittingAction: 'skip' | 'submit' | null = null;
   finished = false;
   terminatedReason = '';
   listening = false;
@@ -94,9 +95,22 @@ export class ExamRunnerComponent implements OnInit, OnDestroy {
   private noticeSub?: Subscription;
   private wsCam: WebSocket | null = null;
   private wsCamTimer: any = null;
+  private wsCamRetryTimer: any = null;
+  private wsCamRetry = 0;
   private wsScreen: WebSocket | null = null;
   private wsScreenTimer: any = null;
+  private wsScreenRetryTimer: any = null;
+  private wsScreenRetry = 0;
   private screenRelayVideo: HTMLVideoElement | null = null;
+  private bootSuppressTimer: any = null;
+  private heartbeatRef: any = null;
+  private sessionEndedOnServer = false;
+  private destroyed = false;
+
+  @HostListener('window:pagehide')
+  onWindowPageHide(): void {
+    this.abandonIfUnfinishedKeepalive();
+  }
 
   get summaryLines(): string[] {
     const raw = this.evalData?.final_result?.summary || '';
@@ -198,9 +212,11 @@ export class ExamRunnerComponent implements OnInit, OnDestroy {
   }
 
   async ngOnInit(): Promise<void> {
+    this.destroyed = false;
     this.examStartedAt = Date.now();
     this.timeLeft = this.questionSeconds;
     this.proctor.setExamUiLocked(true);
+    this.proctor.setFocusCheckSuppressed(true);
     this.fullscreenRequired = !this.proctor.isMobileDevice();
     this.isFullscreenLocked = !!document.fullscreenElement;
     this.fullscreenLockEverEntered = this.isFullscreenLocked;
@@ -299,31 +315,89 @@ export class ExamRunnerComponent implements OnInit, OnDestroy {
         this.cdr.detectChanges();
       },
     });
+    if (this.fullscreenRequired && !document.fullscreenElement) {
+      try {
+        await this.proctor.enterStrictFullscreen();
+      } catch {}
+    }
+    this.bootSuppressTimer = setTimeout(() => {
+      this.proctor.setFocusCheckSuppressed(false);
+    }, 1800);
     if (!this.fullscreenRequired || this.isFullscreenLocked) {
       this.timerStartedOnce = true;
       this.startTimer();
     }
+    this.startHeartbeat();
+  }
+
+  private startHeartbeat(): void {
+    this.stopHeartbeat();
+    if (!this.sessionId) return;
+    this.heartbeatRef = setInterval(async () => {
+      if (this.destroyed || this.finished || this.terminatedReason || !this.sessionId) return;
+      try {
+        const res = await this.studentService.heartbeat(this.sessionId);
+        if (res && res.active === false && !this.finished && !this.terminatedReason) {
+          this.sessionEndedOnServer = true;
+          this.ngZone.run(() => {
+            this.terminateExamWithReason(res.termination_reason || 'Exam session was ended.');
+          });
+        }
+      } catch {}
+    }, 20000);
+  }
+
+  private stopHeartbeat(): void {
+    if (this.heartbeatRef) {
+      clearInterval(this.heartbeatRef);
+      this.heartbeatRef = null;
+    }
+  }
+
+  private abandonIfUnfinishedKeepalive(): void {
+    if (this.sessionEndedOnServer || this.finished || !this.sessionId) return;
+    this.sessionEndedOnServer = true;
+    this.studentService.abandonExamKeepalive(this.sessionId, this.auth.getToken());
+  }
+
+  private async abandonIfUnfinishedAsync(terminationReason = ''): Promise<void> {
+    if (this.sessionEndedOnServer || this.finished || !this.sessionId) return;
+    this.sessionEndedOnServer = true;
+    try {
+      await this.studentService.endExam({
+        session_id: this.sessionId,
+        completed: false,
+        termination_reason: terminationReason,
+      });
+    } catch {}
   }
 
   async lockFullscreenNow(): Promise<void> {
     this.focusLostBlocked = false;
-    const locked = await this.proctor.enterStrictFullscreen();
-    this.isFullscreenLocked = locked;
-    if (locked) {
-      this.fullscreenLockEverEntered = true;
-      if (!this.timerStartedOnce) {
-        this.timerStartedOnce = true;
-        this.startTimer();
+    this.proctor.setFocusCheckSuppressed(true);
+    try {
+      const locked = await this.proctor.enterStrictFullscreen();
+      this.isFullscreenLocked = locked;
+      if (locked) {
+        this.fullscreenLockEverEntered = true;
+        if (!this.timerStartedOnce) {
+          this.timerStartedOnce = true;
+          this.startTimer();
+        }
       }
+      this.cdr.detectChanges();
+    } finally {
+      setTimeout(() => this.proctor.setFocusCheckSuppressed(false), 600);
     }
-    this.cdr.detectChanges();
   }
 
   ngOnDestroy(): void {
+    this.abandonIfUnfinishedKeepalive();
     this.cleanup();
   }
 
   async logout(): Promise<void> {
+    await this.abandonIfUnfinishedAsync();
     this.cleanup();
     await this.auth.logout(true);
   }
@@ -559,6 +633,7 @@ export class ExamRunnerComponent implements OnInit, OnDestroy {
   private async persistAnswerAndAdvance(answerPayload: string): Promise<void> {
     if (this.submitting || this.finished) return;
     this.submitting = true;
+    this.submittingAction = answerPayload === '[Skipped by student]' ? 'skip' : 'submit';
     this.submitError = '';
     this.stopDictation();
     this.stopTimer();
@@ -577,6 +652,7 @@ export class ExamRunnerComponent implements OnInit, OnDestroy {
       if (this.isLastQuestion) {
         await this.stopAndUploadRecordings();
         const endRes = await this.studentService.endExam({ session_id: this.sessionId, completed: true });
+        this.sessionEndedOnServer = true;
         this.finished = true;
         this.imageLightboxOpen = false;
         this.cleanup();
@@ -599,6 +675,7 @@ export class ExamRunnerComponent implements OnInit, OnDestroy {
       }
     } finally {
       this.submitting = false;
+      this.submittingAction = null;
     }
   }
 
@@ -641,11 +718,33 @@ export class ExamRunnerComponent implements OnInit, OnDestroy {
     const uname = encodeURIComponent(username.trim());
     const token = this.auth.getToken();
     const qs = token ? `?token=${encodeURIComponent(token)}` : '';
+    if (this.wsCamTimer) {
+      clearInterval(this.wsCamTimer);
+      this.wsCamTimer = null;
+    }
     try {
-      this.wsCam = new WebSocket(`${environment.wsUrl}/ws/stream-camera/${tid}/${uname}${qs}`);
+      const ws = new WebSocket(`${environment.wsUrl}/ws/stream-camera/${tid}/${uname}${qs}`);
+      this.wsCam = ws;
+      ws.onopen = () => {
+        this.wsCamRetry = 0;
+      };
+      ws.onclose = () => {
+        if (!this.destroyed && !this.finished && !this.terminatedReason && this.wsCam === ws) {
+          this.wsCamRetry = Math.min(8, this.wsCamRetry + 1);
+          const delay = Math.min(10000, this.wsCamRetry * 1500);
+          this.wsCamRetryTimer = setTimeout(() => this.startWsCameraRelay(tenantId, username), delay);
+        }
+      };
       this.wsCamTimer = setInterval(() => {
         const video = this.examVideoRef?.nativeElement;
-        if (!video || !video.videoWidth || this.wsCam?.readyState !== WebSocket.OPEN) return;
+        if (
+          !video ||
+          !video.videoWidth ||
+          this.wsCam?.readyState !== WebSocket.OPEN ||
+          this.wsCam.bufferedAmount >= 262144
+        ) {
+          return;
+        }
         const snap = this.faceId.captureSnapshot(video, 320, 0.55);
         if (snap) this.wsCam.send(snap);
       }, 1500);
@@ -788,17 +887,41 @@ export class ExamRunnerComponent implements OnInit, OnDestroy {
     const uname = encodeURIComponent(username.trim());
     const token = this.auth.getToken();
     const qs = token ? `?token=${encodeURIComponent(token)}` : '';
+    if (this.wsScreenTimer) {
+      clearInterval(this.wsScreenTimer);
+      this.wsScreenTimer = null;
+    }
     try {
-      const v = document.createElement('video');
-      v.muted = true;
-      v.playsInline = true;
-      v.srcObject = this.screenStream;
-      void v.play().catch(() => {});
-      this.screenRelayVideo = v;
+      if (!this.screenRelayVideo) {
+        const v = document.createElement('video');
+        v.muted = true;
+        v.playsInline = true;
+        v.srcObject = this.screenStream;
+        void v.play().catch(() => {});
+        this.screenRelayVideo = v;
+      }
 
-      this.wsScreen = new WebSocket(`${environment.wsUrl}/ws/stream-screen/${tid}/${uname}${qs}`);
+      const ws = new WebSocket(`${environment.wsUrl}/ws/stream-screen/${tid}/${uname}${qs}`);
+      this.wsScreen = ws;
+      ws.onopen = () => {
+        this.wsScreenRetry = 0;
+      };
+      ws.onclose = () => {
+        if (!this.destroyed && !this.finished && !this.terminatedReason && this.screenSharedLive && this.wsScreen === ws) {
+          this.wsScreenRetry = Math.min(8, this.wsScreenRetry + 1);
+          const delay = Math.min(10000, this.wsScreenRetry * 1500);
+          this.wsScreenRetryTimer = setTimeout(() => this.startWsScreenRelay(tenantId, username), delay);
+        }
+      };
       this.wsScreenTimer = setInterval(() => {
-        if (!this.screenRelayVideo || !this.screenRelayVideo.videoWidth || this.wsScreen?.readyState !== WebSocket.OPEN) return;
+        if (
+          !this.screenRelayVideo ||
+          !this.screenRelayVideo.videoWidth ||
+          this.wsScreen?.readyState !== WebSocket.OPEN ||
+          this.wsScreen.bufferedAmount >= 262144
+        ) {
+          return;
+        }
         const snap = this.faceId.captureSnapshot(this.screenRelayVideo, 640, 0.5);
         if (snap) this.wsScreen.send(snap);
       }, 2000);
@@ -830,6 +953,7 @@ export class ExamRunnerComponent implements OnInit, OnDestroy {
     this.proctor.stop();
     this.audioProctor.stopMonitoring();
     this.terminatedReason = reason;
+    void this.abandonIfUnfinishedAsync(reason);
     void this.stopAndUploadRecordings().finally(() => this.cleanup());
   }
 
@@ -853,6 +977,20 @@ export class ExamRunnerComponent implements OnInit, OnDestroy {
   }
 
   private cleanup(): void {
+    this.destroyed = true;
+    this.stopHeartbeat();
+    if (this.bootSuppressTimer) {
+      clearTimeout(this.bootSuppressTimer);
+      this.bootSuppressTimer = null;
+    }
+    if (this.wsCamRetryTimer) {
+      clearTimeout(this.wsCamRetryTimer);
+      this.wsCamRetryTimer = null;
+    }
+    if (this.wsScreenRetryTimer) {
+      clearTimeout(this.wsScreenRetryTimer);
+      this.wsScreenRetryTimer = null;
+    }
     this.stopTimer();
     this.stopEvalPoll();
     this.stopDictation();

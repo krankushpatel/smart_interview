@@ -43,8 +43,11 @@ def save_timetable(
     end_dt = _parse_iso_utc(end_time, "end_time")
     now_utc = datetime.now(timezone.utc)
 
-    # Allow 2-minute tolerance for clock skew / submission latency
-    if start_dt < now_utc - timedelta(minutes=2):
+    # Allow 2-minute tolerance for clock skew / submission latency, and allow editing already-started active schedules
+    existing_sched = db.timetables.find_one({"tenant_id": tenant_id, "target_id": target_id}, {"_id": 0, "start_time": 1})
+    existing_start_dt = _parse_iso_utc(existing_sched["start_time"], "existing_start_time") if existing_sched and existing_sched.get("start_time") else None
+    keeping_started_window = bool(existing_start_dt is not None and start_dt >= existing_start_dt)
+    if not keeping_started_window and start_dt < now_utc - timedelta(minutes=2):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Start date & time cannot be in the past.",
@@ -101,11 +104,32 @@ def save_timetable(
         {"$set": doc, "$setOnInsert": {"created_at": now_iso}},
         upsert=True,
     )
-    # If target_id is a group, update last_scheduled_at on db.batches
-    db.batches.update_one(
+    # If target_id is a group, update last_scheduled_at on db.batches and clear stale member overrides
+    batch_res = db.batches.update_one(
         {"tenant_id": tenant_id, "group_id": target_id},
         {"$set": {"last_scheduled_at": now_iso, "updated_at": now_iso}},
     )
+    is_group_target = bool(getattr(batch_res, "matched_count", 0)) or target_id.startswith("grp_")
+    if is_group_target and bool(is_active):
+        members = list(
+            db.users.find(
+                {"tenant_id": tenant_id, "group_id": target_id, "role": "student"},
+                {"_id": 0, "username": 1},
+            )
+        )
+        member_usernames = [str(m.get("username") or "").strip() for m in members if m and m.get("username")]
+        if member_usernames:
+            if hasattr(db.timetables, "delete_many"):
+                db.timetables.delete_many({"tenant_id": tenant_id, "target_id": {"$in": member_usernames}})
+            elif hasattr(db.timetables, "delete_one"):
+                for uname in member_usernames:
+                    db.timetables.delete_one({"tenant_id": tenant_id, "target_id": uname})
+            else:
+                for uname in member_usernames:
+                    db.timetables.update_one(
+                        {"tenant_id": tenant_id, "target_id": uname},
+                        {"$set": {"is_active": False}},
+                    )
     return doc
 
 
@@ -131,21 +155,49 @@ def resolve_student_timetable(
 
     schedule = None
     source: Optional[str] = None
+    now_utc = datetime.now(timezone.utc)
 
-    if username:
-        schedule = db.timetables.find_one({"tenant_id": tenant_id, "target_id": username}, {"_id": 0})
-        if schedule:
-            source = "student"
+    def _safe_dt(raw: Any) -> Optional[datetime]:
+        if not raw:
+            return None
+        try:
+            return _parse_iso_utc(str(raw), "timestamp")
+        except Exception:
+            return None
 
-    if not schedule and group_id:
-        schedule = db.timetables.find_one({"tenant_id": tenant_id, "target_id": group_id}, {"_id": 0})
-        if schedule:
+    def _is_active_not_expired(doc: Optional[Dict[str, Any]]) -> bool:
+        if not doc or not doc.get("is_active", True):
+            return False
+        end_dt = _safe_dt(doc.get("end_time"))
+        return bool(end_dt and now_utc <= end_dt)
+
+    stu_sched = db.timetables.find_one({"tenant_id": tenant_id, "target_id": username}, {"_id": 0}) if username else None
+    grp_sched = db.timetables.find_one({"tenant_id": tenant_id, "target_id": group_id}, {"_id": 0}) if group_id else None
+    glb_sched = db.timetables.find_one({"tenant_id": tenant_id, "target_id": "global"}, {"_id": 0})
+
+    if stu_sched:
+        stu_end_dt = _safe_dt(stu_sched.get("end_time"))
+        stu_expired_or_inactive = (not stu_sched.get("is_active", True)) or (stu_end_dt is not None and now_utc > stu_end_dt)
+        stu_ts = _safe_dt(stu_sched.get("updated_at") or stu_sched.get("created_at"))
+        grp_ts = _safe_dt(grp_sched.get("updated_at") or grp_sched.get("created_at")) if grp_sched else None
+
+        if _is_active_not_expired(grp_sched) and (
+            stu_expired_or_inactive or (grp_ts is not None and stu_ts is not None and grp_ts > stu_ts)
+        ):
+            schedule = grp_sched
             source = "group"
-
-    if not schedule:
-        schedule = db.timetables.find_one({"tenant_id": tenant_id, "target_id": "global"}, {"_id": 0})
-        if schedule:
+        elif stu_expired_or_inactive and _is_active_not_expired(glb_sched):
+            schedule = glb_sched
             source = "global"
+        else:
+            schedule = stu_sched
+            source = "student"
+    elif grp_sched:
+        schedule = grp_sched
+        source = "group"
+    elif glb_sched:
+        schedule = glb_sched
+        source = "global"
 
     if not schedule:
         return {

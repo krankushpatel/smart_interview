@@ -577,7 +577,8 @@ class SessionAudioMonitor:
             if len(distinct_now) >= 2 and total_conf_words >= 3:
                 if self._can_emit("multiple_speakers_detected", now):
                     detail = f"Multiple speakers detected in live speech (speakers {distinct_now})"
-                    events.append(self._record_event(db, "multiple_speakers_detected", detail))
+                    ev = await asyncio.to_thread(self._record_event, db, "multiple_speakers_detected", detail)
+                    events.append(ev)
                     return events
 
             # Case 2: Rapid turn-taking / >= 2 speakers in recent 15s window (with substantive words per speaker)
@@ -589,7 +590,8 @@ class SessionAudioMonitor:
                     if (gap <= 10.0 or len(recent_distinct) >= 2) and speaker_word_counts[new_spk] >= 2:
                         if self._can_emit("multiple_speakers_detected", now):
                             detail = f"Multiple speakers alternating (speakers {recent_distinct})"
-                            events.append(self._record_event(db, "multiple_speakers_detected", detail))
+                            ev = await asyncio.to_thread(self._record_event, db, "multiple_speakers_detected", detail)
+                            events.append(ev)
                 self._last_dg_speaker = new_spk
                 self._last_dg_switch_ts = now
 
@@ -708,25 +710,49 @@ class SessionAudioMonitor:
                 return "Second distinct speaker voice detected during active answer"
         return None
 
+    def _prepare_pcm_chunk_sync(self, db: Any, pcm_bytes: bytes, source_sr: int) -> Tuple[bool, Optional[bytes]]:
+        self.ensure_baseline_loaded(db)
+        return self._analyze_pcm_frames_sync(pcm_bytes, source_sr)
+
+    def _anchor_session_baseline_sync(self, db: Any, emb: List[float]) -> None:
+        live = db.live_exams.find_one(
+            {"tenant_id": self.tenant_id, "username": self.username, "session_id": self.session_id},
+            {"_id": 0, "identity_status": 1},
+        ) or {}
+        if live.get("identity_status") != "mismatch":
+            self.set_baseline_embedding(emb, source="session_anchor")
+            db.exam_sessions.update_one(
+                {"tenant_id": self.tenant_id, "username": self.username, "session_id": self.session_id},
+                {"$set": {"voice_embedding": [round(float(v), 6) for v in self.baseline_embedding]}},
+            )
+            log.info("[SpeakerMonitor] Auto-anchored session baseline for %s/%s", self.tenant_id, self.username)
+
+    def _mark_voice_verified_sync(self, db: Any) -> None:
+        db.live_exams.update_one(
+            {"tenant_id": self.tenant_id, "username": self.username, "session_id": self.session_id},
+            {"$set": {"voice_status": "verified"}},
+        )
+
     async def process_pcm_chunk(self, db: Any, pcm_bytes: bytes, source_sr: int = SAMPLE_RATE) -> List[Dict[str, Any]]:
         """Process raw Int16 mono PCM stream for overlap, multi-speaker clusters, and enrolled voice verification."""
         if not pcm_bytes:
             return []
 
         async with self._lock:
-            self.ensure_baseline_loaded(db)
-            overlap_triggered, chunk_for_embed = self._analyze_pcm_frames_sync(pcm_bytes, source_sr)
+            overlap_triggered, chunk_for_embed = await asyncio.to_thread(
+                self._prepare_pcm_chunk_sync, db, pcm_bytes, source_sr
+            )
             now = time.monotonic()
             events: List[Dict[str, Any]] = []
 
             if overlap_triggered and self._can_emit("multiple_speakers_detected", now):
-                events.append(
-                    self._record_event(
-                        db,
-                        "multiple_speakers_detected",
-                        "Overlapping voices detected in microphone audio",
-                    )
+                ev = await asyncio.to_thread(
+                    self._record_event,
+                    db,
+                    "multiple_speakers_detected",
+                    "Overlapping voices detected in microphone audio",
                 )
+                events.append(ev)
 
         if chunk_for_embed is None:
             return events
@@ -739,42 +765,30 @@ class SessionAudioMonitor:
             now = time.monotonic()
             # Fallback auto-anchor only if pre-exam Voice Check wasn't saved and Face ID is not mismatched
             if self.baseline_embedding is None and self.session_id:
-                live = db.live_exams.find_one(
-                    {"tenant_id": self.tenant_id, "username": self.username, "session_id": self.session_id},
-                    {"_id": 0, "identity_status": 1},
-                ) or {}
-                if live.get("identity_status") != "mismatch":
-                    self.set_baseline_embedding(emb, source="session_anchor")
-                    db.exam_sessions.update_one(
-                        {"tenant_id": self.tenant_id, "username": self.username, "session_id": self.session_id},
-                        {"$set": {"voice_embedding": [round(float(v), 6) for v in self.baseline_embedding]}},
-                    )
-                    log.info("[SpeakerMonitor] Auto-anchored session baseline for %s/%s", self.tenant_id, self.username)
+                await asyncio.to_thread(self._anchor_session_baseline_sync, db, emb)
 
-            # Check enrolled candidate voiceprint match (catches Person A -> Person B swap!)
+            # Check enrolled candidate voiceprint match (require >= 2 consecutive mismatch chunks to suppress transient noise)
             if self.baseline_embedding is not None:
                 sim = cosine_similarity(self.baseline_embedding, emb)
                 if sim < VOICE_MATCH_THRESHOLD:
                     self._consecutive_voice_mismatch += 1
-                    severe = sim < VOICE_STRONG_MISMATCH_THRESHOLD and self._consecutive_voice_mismatch >= 1
                     confirmed = self._consecutive_voice_mismatch >= 2
-                    if confirmed or severe:
+                    if confirmed:
                         self._consecutive_voice_mismatch = 0
                         if self._can_emit("voice_mismatch", now):
                             detail = f"Speaker voice does not match registered candidate (similarity={sim:.2f}, threshold={VOICE_MATCH_THRESHOLD:.2f})"
-                            events.append(self._record_event(db, "voice_mismatch", detail))
+                            ev = await asyncio.to_thread(self._record_event, db, "voice_mismatch", detail)
+                            events.append(ev)
                 else:
                     self._consecutive_voice_mismatch = 0
                     if self.session_id:
-                        db.live_exams.update_one(
-                            {"tenant_id": self.tenant_id, "username": self.username, "session_id": self.session_id},
-                            {"$set": {"voice_status": "verified"}},
-                        )
+                        await asyncio.to_thread(self._mark_voice_verified_sync, db)
 
             # Check intra-session speaker clusters (catches 2-3 calm sequential speakers)
             multi_reason = self._update_clusters_and_check_multi(emb, now)
             if multi_reason and self._can_emit("multiple_speakers_detected", now):
-                events.append(self._record_event(db, "multiple_speakers_detected", multi_reason))
+                ev = await asyncio.to_thread(self._record_event, db, "multiple_speakers_detected", multi_reason)
+                events.append(ev)
 
         return events
 

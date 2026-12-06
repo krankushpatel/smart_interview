@@ -3,15 +3,32 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
+from typing import Any, Dict, Optional
 
 import httpx
 
 from .config import BotWorkerSettings, bot_settings
 
 log = logging.getLogger("bot_worker.transcriber")
+
+_WHISPER_LOCK = threading.Lock()
+_WHISPER_MODELS: Dict[str, Any] = {}
+
+
+def _get_shared_whisper_model(model_name: str) -> Any:
+    """Load and cache one shared faster-whisper model per model size across all worker threads."""
+    key = (model_name or "base").strip() or "base"
+    with _WHISPER_LOCK:
+        model = _WHISPER_MODELS.get(key)
+        if model is None:
+            from faster_whisper import WhisperModel  # type: ignore
+
+            model = WhisperModel(key, device="cpu", compute_type="int8")
+            _WHISPER_MODELS[key] = model
+        return model
 
 
 @dataclass
@@ -25,7 +42,6 @@ class TranscriptionResult:
 class AudioTranscriber:
     def __init__(self, config: Optional[BotWorkerSettings] = None) -> None:
         self.config = config or bot_settings
-        self._whisper_model = None
 
     async def transcribe_file(self, audio_path: Path) -> TranscriptionResult:
         if not audio_path or not audio_path.exists() or audio_path.stat().st_size < 400:
@@ -71,11 +87,8 @@ class AudioTranscriber:
             return TranscriptionResult(text="", provider="deepgram", error=str(exc))
 
     def _run_whisper_sync(self, audio_path: Path) -> str:
-        from faster_whisper import WhisperModel  # type: ignore
-
-        if self._whisper_model is None:
-            self._whisper_model = WhisperModel(self.config.whisper_model or "base", device="cpu", compute_type="int8")
-        segments, _ = self._whisper_model.transcribe(str(audio_path), vad_filter=True)
+        model = _get_shared_whisper_model(self.config.whisper_model or "base")
+        segments, _ = model.transcribe(str(audio_path), vad_filter=True)
         return " ".join(seg.text.strip() for seg in segments if seg.text.strip()).strip()
 
     async def _transcribe_local_whisper(self, audio_path: Path) -> TranscriptionResult:

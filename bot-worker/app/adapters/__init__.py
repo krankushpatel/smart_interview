@@ -14,15 +14,54 @@ log = logging.getLogger("bot_worker.adapters.meet_teams")
 class GoogleMeetAdapter(BasePlatformAdapter):
     platform_name = "google_meet"
 
+    async def _is_in_waiting_room(self) -> bool:
+        return await self._any_body_phrase(
+            (
+                "asking to be let in",
+                "you'll join the call when someone lets you in",
+                "someone will let you in soon",
+                "ready to join?",
+            )
+        )
+
+    async def _check_join_blocked(self) -> bool:
+        cur_url = ""
+        try:
+            cur_url = (self.page.url or "").lower()
+        except Exception:
+            cur_url = ""
+        if any(tok in cur_url for tok in ("accounts.google.com", "/v3/signin", "/signin")):
+            self._set_join_error(
+                "auth_required",
+                "Google Meet redirected to Google Sign-In (guest access disabled by organizer).",
+            )
+            return True
+        fatal_phrases = (
+            ("you can't join this video call", "join_blocked", "Google Meet blocked the bot from joining this video call."),
+            ("asking to be let in isn't available", "auth_required", "Google Meet disabled guest knocking; signed-in account required."),
+            ("no one responded to your request", "admit_denied", "No host admitted the bot into the Google Meet call."),
+            ("your request to join was denied", "admit_denied", "Host denied the bot's request to join Google Meet."),
+            ("check your meeting code", "invalid_meeting", "Google Meet reported an invalid meeting code."),
+            ("this call has ended", "meeting_ended", "Google Meet call has already ended."),
+            ("sign in to join", "auth_required", "Google Meet requires a signed-in Google account."),
+            ("verify it's you", "captcha_blocked", "Google requested account verification."),
+            ("not a robot", "captcha_blocked", "Google triggered a CAPTCHA / anti-bot verification check."),
+        )
+        return await self._match_blocker_phrases(fatal_phrases)
+
     async def join(self, meeting_url: str, bot_name: Optional[str] = None, lobby_timeout_sec: int = 180) -> bool:
         self.bot_name = bot_name or self.worker.config.bot_name
+        self.last_join_error = ""
+        self.last_join_error_code = ""
         await self.worker.open_url(meeting_url)
-        await asyncio.sleep(2.5)
+        await asyncio.sleep(1.5)
+        if await self._check_join_blocked():
+            return False
         await self._click_first(['button:has-text("Got it")', 'button:has-text("Dismiss")'], timeout_ms=1500)
 
         deadline = asyncio.get_running_loop().time() + 20.0
         while asyncio.get_running_loop().time() < deadline:
-            if self._is_aborted():
+            if self._is_aborted() or await self._check_join_blocked():
                 return False
             if await self._fill_first(['input[aria-label="Your name"]', 'input[placeholder*="Your name" i]', 'input[type="text"]'], self.bot_name, timeout_ms=800):
                 break
@@ -30,7 +69,7 @@ class GoogleMeetAdapter(BasePlatformAdapter):
                 break
             await asyncio.sleep(0.4)
 
-        if self._is_aborted():
+        if self._is_aborted() or await self._check_join_blocked():
             return False
 
         await self._click_first(['button:has-text("Join now")', 'button:has-text("Ask to join")', 'button:has-text("Join anyway")', 'button[jsname="Qx7uuf"]'], timeout_ms=5000)
@@ -43,7 +82,18 @@ class GoogleMeetAdapter(BasePlatformAdapter):
         return True
 
     async def is_in_call(self) -> bool:
-        return await self._any_visible(['button[aria-label*="Leave call" i]', 'button[aria-label*="Chat" i]', 'button[aria-label*="messages" i]', 'button[aria-label*="Show everyone" i]', 'button[data-testid="leave-call"]'], timeout_ms=700)
+        if await self._is_in_waiting_room():
+            return False
+        return await self._any_visible(
+            [
+                'button[aria-label*="Leave call" i]',
+                'button[aria-label*="In-call messages" i]',
+                'button[aria-label*="Show everyone" i]',
+                'button[aria-label*="Present now" i]',
+                'button[data-testid="leave-call"]',
+            ],
+            timeout_ms=700,
+        )
 
     async def is_chat_open(self) -> bool:
         try:
@@ -99,11 +149,24 @@ class GoogleMeetAdapter(BasePlatformAdapter):
         )
 
     async def start_screen_share(self) -> bool:
-        if not await self._click_first(['button[aria-label*="Present now" i]', 'button[aria-label*="Share screen" i]'], timeout_ms=2000):
+        if await self.worker.is_screen_share_active():
+            return True
+        if not await self._click_first(['button[aria-label*="Present now" i]', 'button[aria-label*="Share screen" i]'], timeout_ms=2500):
             return False
-        await asyncio.sleep(0.6)
-        await self._click_first(['[role="menuitem"]:has-text("entire screen")', 'span:has-text("Your entire screen")'], timeout_ms=1500)
-        return True
+        await asyncio.sleep(0.5)
+        if await self.worker.wait_for_screen_share(timeout_sec=1.5):
+            return True
+        await self._click_first(
+            [
+                '[role="menuitem"]:has-text("entire screen")',
+                'span:has-text("Your entire screen")',
+                'span:has-text("Entire screen")',
+                '[role="menuitem"]:has-text("window")',
+                '[role="menuitem"]:has-text("tab")',
+            ],
+            timeout_ms=1800,
+        )
+        return await self.worker.wait_for_screen_share(timeout_sec=3.0)
 
     async def get_participant_count(self) -> Optional[int]:
         if await self.has_everyone_else_left():
@@ -137,17 +200,79 @@ class GoogleMeetAdapter(BasePlatformAdapter):
 class TeamsWebAdapter(BasePlatformAdapter):
     platform_name = "teams"
 
+    async def _is_in_lobby(self) -> bool:
+        return await self._any_body_phrase(
+            (
+                "someone in the meeting should let you in",
+                "wait until someone lets you in",
+                "we've let people in the meeting know",
+                "wait for someone to admit you",
+                "in the lobby",
+            )
+        )
+
+    async def _check_join_blocked(self) -> bool:
+        cur_url = ""
+        try:
+            cur_url = (self.page.url or "").lower()
+        except Exception:
+            cur_url = ""
+        if any(tok in cur_url for tok in ("login.microsoftonline.com", "login.live.com")):
+            self._set_join_error(
+                "auth_required",
+                "Microsoft Teams redirected to Microsoft Sign-In (guest access disabled).",
+            )
+            return True
+        fatal_phrases = (
+            ("anonymous users can't join", "auth_required", "Microsoft Teams meeting does not allow anonymous guest participants."),
+            ("you'll need to sign in", "auth_required", "Microsoft Teams requires sign-in to join this meeting."),
+            ("sign in to join", "auth_required", "Microsoft Teams requires an authenticated Microsoft account."),
+            ("sorry, we couldn't connect you", "connection_failed", "Microsoft Teams could not connect the bot to the meeting."),
+            ("this meeting has ended", "meeting_ended", "Microsoft Teams meeting has already ended."),
+            ("meeting link is invalid", "invalid_meeting", "Microsoft Teams meeting link is invalid."),
+            ("check your link", "invalid_meeting", "Microsoft Teams reported an invalid meeting link."),
+        )
+        return await self._match_blocker_phrases(fatal_phrases)
+
     async def join(self, meeting_url: str, bot_name: Optional[str] = None, lobby_timeout_sec: int = 180) -> bool:
         self.bot_name = bot_name or self.worker.config.bot_name
+        self.last_join_error = ""
+        self.last_join_error_code = ""
         await self.worker.open_url(meeting_url)
-        await asyncio.sleep(2.5)
-        await self._click_first(['button[data-tid="joinOnWeb"]', 'button:has-text("Continue on this browser")', 'button:has-text("Join on the web instead")'], timeout_ms=6000)
-        if self._is_aborted():
+        await asyncio.sleep(1.5)
+        if await self._check_join_blocked():
             return False
-        await asyncio.sleep(2.0)
-        await self._click_first(['button:has-text("Accept")'], timeout_ms=1000)
-        await self._fill_first(['input[data-tid="prejoin-display-name-input"]', 'input[placeholder*="Type your name" i]', 'input[type="text"]'], self.bot_name, timeout_ms=12000)
-        if self._is_aborted():
+
+        await self._click_first(
+            [
+                'button[data-tid="joinOnWeb"]',
+                'button:has-text("Join on this browser")',
+                'button:has-text("Continue on this browser")',
+                'button:has-text("Join on the web instead")',
+            ],
+            timeout_ms=6000,
+        )
+        if self._is_aborted() or await self._check_join_blocked():
+            return False
+
+        await self._click_first(['button:has-text("Accept")'], timeout_ms=1200)
+        name_sels = [
+            'input[data-tid="prejoin-display-name-input"]',
+            'input[aria-label*="Type your name" i]',
+            'input[placeholder*="Type your name" i]',
+            'input[type="text"]',
+        ]
+        deadline = asyncio.get_running_loop().time() + 18.0
+        while asyncio.get_running_loop().time() < deadline:
+            if self._is_aborted() or await self._check_join_blocked():
+                return False
+            if await self._fill_first(name_sels, self.bot_name, timeout_ms=1000):
+                break
+            if await self._any_visible(['button[data-tid="prejoin-join-button"]', 'button:has-text("Join now")'], timeout_ms=400):
+                break
+            await asyncio.sleep(0.5)
+
+        if self._is_aborted() or await self._check_join_blocked():
             return False
         await self._click_first(['label:has-text("Computer audio")', 'input[data-tid="prejoin-audio-computer-radio"]'], timeout_ms=1200)
         await self._click_first(['button[data-tid="prejoin-join-button"]', 'button:has-text("Join now")'], timeout_ms=5000)
@@ -159,7 +284,28 @@ class TeamsWebAdapter(BasePlatformAdapter):
         return True
 
     async def is_in_call(self) -> bool:
-        return await self._any_visible(['#hangup-button', 'button[data-tid="hangup-main-btn"]', '#chat-button', 'button[data-tid="chat-button"]', 'button[data-testid="leave-call"]'], timeout_ms=700)
+        if await self._is_in_lobby():
+            return False
+        if await self._any_visible(
+            [
+                'input[data-tid="prejoin-display-name-input"]',
+                'button[data-tid="prejoin-join-button"]',
+                'button[data-tid="joinOnWeb"]',
+            ],
+            timeout_ms=250,
+        ):
+            return False
+        return await self._any_visible(
+            [
+                '#chat-button',
+                'button[data-tid="chat-button"]',
+                '#roster-button',
+                'button[data-tid="roster-button"]',
+                '#share-button',
+                'button[data-tid="share-button"]',
+            ],
+            timeout_ms=700,
+        )
 
     async def open_chat(self) -> bool:
         if await self._any_visible(['div[contenteditable="true"][data-tid="ckeditor"]', 'div[contenteditable="true"][role="textbox"]', '[data-testid="chat-input"]'], timeout_ms=600):
@@ -194,7 +340,25 @@ class TeamsWebAdapter(BasePlatformAdapter):
             return []
 
     async def start_screen_share(self) -> bool:
-        return await self._click_first(['#share-button', 'button[data-tid="share-button"]', 'button[aria-label*="Share" i]'], timeout_ms=2000)
+        if await self.worker.is_screen_share_active():
+            return True
+        if not await self._click_first(['#share-button', 'button[data-tid="share-button"]', 'button[aria-label*="Share" i]'], timeout_ms=2500):
+            return False
+        await asyncio.sleep(0.6)
+        if await self.worker.wait_for_screen_share(timeout_sec=1.5):
+            return True
+        await self._click_first(
+            [
+                'button[data-tid="share-screen"]',
+                'button[aria-label*="Share screen" i]',
+                '[role="menuitem"]:has-text("Screen")',
+                'button:has-text("Screen")',
+                'button:has-text("Desktop")',
+                'button:has-text("Entire screen")',
+            ],
+            timeout_ms=2200,
+        )
+        return await self.worker.wait_for_screen_share(timeout_sec=3.0)
 
     async def has_everyone_else_left(self) -> bool:
         return await self._any_visible(
@@ -240,6 +404,6 @@ def create_adapter_for_url(meeting_url: str, worker, provider_hint: Optional[str
     url = (meeting_url or "").lower()
     if hint == "google_meet" or "meet.google.com" in url:
         return GoogleMeetAdapter(worker)
-    if hint == "teams" or "teams.microsoft.com" in url or "teams.live.com" in url:
+    if hint == "teams" or any(d in url for d in ("teams.microsoft.com", "teams.live.com", "teams.cloud.microsoft")):
         return TeamsWebAdapter(worker)
     return ZoomWebAdapter(worker)

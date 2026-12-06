@@ -1,4 +1,4 @@
-import { Component, EventEmitter, Input, Output } from '@angular/core';
+import { Component, EventEmitter, Input, OnChanges, Output, SimpleChanges } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { LiveViewModalComponent } from './live-view-modal.component';
 
@@ -36,7 +36,7 @@ import { LiveViewModalComponent } from './live-view-modal.component';
       </div>
 
       <div class="live-grid" *ngIf="displayedExams.length > 0">
-        <div class="live-card" *ngFor="let ex of displayedExams" (click)="selectedExam = ex">
+        <div class="live-card" *ngFor="let ex of displayedExams; trackBy: trackByExam" (click)="selectedExam = ex">
           <div class="live-top">
             <div>
               <strong>{{ ex.student_name || ex.username }}</strong>
@@ -105,12 +105,25 @@ import { LiveViewModalComponent } from './live-view-modal.component';
     .empty-state { padding: 26px; text-align: center; color: var(--text-muted); border: 1px dashed var(--border-color); border-radius: 10px; }
   `],
 })
-export class AdminLiveTrackingComponent {
+export class AdminLiveTrackingComponent implements OnChanges {
   @Input() liveExams: any[] = [];
   @Output() changed = new EventEmitter<void>();
 
   showAlertsOnly = false;
   selectedExam: any = null;
+
+  trackByExam = (_index: number, ex: any): string =>
+    `${String(ex?.tenant_id || 'default').trim().toLowerCase()}::${String(ex?.username || '').trim()}`;
+
+  ngOnChanges(_changes: SimpleChanges): void {
+    if (this.selectedExam) {
+      const selKey = this.trackByExam(0, this.selectedExam);
+      const updated = (this.liveExams || []).find((e) => this.trackByExam(0, e) === selKey);
+      if (updated) {
+        this.selectedExam = updated;
+      }
+    }
+  }
 
   get totalAnswered(): number {
     return this.liveExams.reduce((sum, e) => sum + (Number(e.answered_count) || 0), 0);

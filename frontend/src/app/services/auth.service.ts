@@ -15,6 +15,7 @@ export interface LoginResponse {
   session_id: string;
   email?: string;
   access_token: string;
+  media_token?: string;
   token_type: string;
 }
 
@@ -29,10 +30,12 @@ interface JwtPayload {
 @Injectable({ providedIn: 'root' })
 export class AuthService {
   private readonly TOKEN_KEY = 'access_token';
+  private readonly MEDIA_TOKEN_KEY = 'media_token';
   private readonly USERNAME_KEY = 'username';
   private readonly NAME_KEY = 'name';
   private readonly EMAIL_KEY = 'email';
   private readonly TENANT_KEY = 'tenant_id';
+  private mediaTokenPromise: Promise<string | null> | null = null;
 
   private injector = inject(Injector);
 
@@ -48,6 +51,9 @@ export class AuthService {
     );
 
     sessionStorage.setItem(this.TOKEN_KEY, res.access_token);
+    if (res.media_token) {
+      sessionStorage.setItem(this.MEDIA_TOKEN_KEY, res.media_token);
+    }
     sessionStorage.setItem(this.USERNAME_KEY, res.username);
     sessionStorage.setItem(this.NAME_KEY, res.name);
     sessionStorage.setItem(this.TENANT_KEY, res.tenant_id);
@@ -60,6 +66,9 @@ export class AuthService {
     if (!token) return false;
     try {
       await lastValueFrom(this.http.get(`${environment.apiUrl}/auth/me`));
+      if (!this.getMediaToken()) {
+        await this.ensureMediaToken();
+      }
       return true;
     } catch {
       this.clearLocalSession();
@@ -96,6 +105,51 @@ export class AuthService {
 
   getToken(): string | null {
     return sessionStorage.getItem(this.TOKEN_KEY);
+  }
+
+  getMediaToken(): string | null {
+    return sessionStorage.getItem(this.MEDIA_TOKEN_KEY);
+  }
+
+  async ensureMediaToken(): Promise<string | null> {
+    const cached = this.getMediaToken();
+    if (cached) return cached;
+    if (!this.getToken()) return null;
+    if (!this.mediaTokenPromise) {
+      this.mediaTokenPromise = lastValueFrom(
+        this.http.get<{ media_token?: string }>(`${environment.apiUrl}/auth/media-token`).pipe(timeout(4000))
+      )
+        .then((res) => {
+          const tok = res?.media_token || null;
+          if (tok) sessionStorage.setItem(this.MEDIA_TOKEN_KEY, tok);
+          return tok;
+        })
+        .catch(() => null)
+        .finally(() => {
+          this.mediaTokenPromise = null;
+        });
+    }
+    return this.mediaTokenPromise;
+  }
+
+  mediaUrl(rawPath?: string | null): string {
+    const raw = String(rawPath || '').trim();
+    if (!raw) return '';
+    if (raw.startsWith('data:') || raw.startsWith('blob:')) return raw;
+    let url = '';
+    if (raw.startsWith('http://') || raw.startsWith('https://')) {
+      url = raw;
+    } else if (raw.startsWith('/uploads/')) {
+      url = `${environment.apiUrl}${raw}`;
+    } else if (raw.startsWith('/')) {
+      url = `${environment.apiUrl}${raw}`;
+    } else {
+      url = `${environment.apiUrl}/uploads/${raw.replace(/^\/+/, '')}`;
+    }
+    if (!url.includes('/uploads/')) return url;
+    const mt = this.getMediaToken();
+    if (!mt || url.includes('mt=')) return url;
+    return `${url}${url.includes('?') ? '&' : '?'}mt=${encodeURIComponent(mt)}`;
   }
 
   getUsername(): string | null {

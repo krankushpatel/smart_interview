@@ -31,13 +31,14 @@ import { AdminQuestionsComponent } from './admin-questions.component';
   template: `
     <div class="panel">
       <div class="subtab-bar">
-        <button type="button" class="subtab" [class.active]="subTab === 'individual'" (click)="subTab = 'individual'; selectedGroup = null; actionErr = ''">
+        <button type="button" class="subtab" [class.active]="subTab === 'individual'" (click)="subTab = 'individual'; selectedGroup = null; actionErr = ''; actionMsg = ''">
           Individual ({{ individualStudents.length }})
         </button>
-        <button type="button" class="subtab" [class.active]="subTab === 'groups'" (click)="subTab = 'groups'; actionErr = ''">
+        <button type="button" class="subtab" [class.active]="subTab === 'groups'" (click)="subTab = 'groups'; actionErr = ''; actionMsg = ''">
           Groups ({{ groups.length }})
         </button>
       </div>
+      <div class="msg-ok" *ngIf="actionMsg">{{ actionMsg }}</div>
       <div class="msg-err" *ngIf="actionErr">{{ actionErr }}</div>
 
       <!-- INDIVIDUAL TAB -->
@@ -76,7 +77,7 @@ import { AdminQuestionsComponent } from './admin-questions.component';
             <div class="item-actions" (click)="$event.stopPropagation()">
               <button type="button" class="btn-sm" (click)="openEditStudent(s)">Edit</button>
               <button type="button" class="btn-sm" (click)="openSchedule(s.username, s.name, 'student')">Schedule</button>
-              <button type="button" class="btn-sm" (click)="resetAttempts(s.username)">Reset</button>
+              <button type="button" class="btn-sm" (click)="askResetAttempts(s)">Reset</button>
               <button type="button" class="btn-sm danger" (click)="askDeleteStudent(s)">Delete</button>
             </div>
           </div>
@@ -249,6 +250,8 @@ import { AdminQuestionsComponent } from './admin-questions.component';
       [open]="confirmOpen"
       [title]="confirmTitle"
       [message]="confirmMessage"
+      [confirmLabel]="confirmLabel"
+      [busyLabel]="confirmBusyLabel"
       [checkboxLabel]="confirmCheckboxLabel"
       [(checked)]="confirmChecked"
       [busy]="confirmBusy"
@@ -307,6 +310,7 @@ import { AdminQuestionsComponent } from './admin-questions.component';
     .modal-box { width: 100%; max-width: 460px; background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: 14px; padding: 22px; h3 { margin: 0 0 14px; } }
     .field { margin-bottom: 12px; label { display: block; font-size: 0.84rem; font-weight: 600; color: var(--text-secondary); margin-bottom: 5px; } input { width: 100%; box-sizing: border-box; padding: 9px 11px; border-radius: 8px; border: 1px solid var(--border-color); background: var(--bg-primary); color: var(--text-primary); } }
     .modal-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 14px; }
+    .msg-ok { margin-bottom: 12px; padding: 10px 12px; border-radius: 8px; background: rgba(16,185,129,0.14); color: #10b981; font-size: 0.86rem; }
     .msg-err { margin-bottom: 12px; padding: 10px 12px; border-radius: 8px; background: rgba(239,68,68,0.14); color: var(--danger); font-size: 0.86rem; }
   `],
 })
@@ -348,9 +352,12 @@ export class AdminStudentsComponent implements OnInit {
   confirmOpen = false;
   confirmTitle = '';
   confirmMessage = '';
+  confirmLabel = 'Delete';
+  confirmBusyLabel = 'Deleting...';
   confirmCheckboxLabel: string | null = null;
   confirmChecked = false;
   confirmBusy = false;
+  actionMsg = '';
   actionErr = '';
   private pendingDeleteAction: (() => Promise<void>) | null = null;
 
@@ -503,6 +510,8 @@ export class AdminStudentsComponent implements OnInit {
   askDeleteGroup(group: GroupRow): void {
     this.confirmTitle = 'Delete Group';
     this.confirmMessage = `Delete group "${group.name}"? By default, member students will move to Individual.`;
+    this.confirmLabel = 'Delete';
+    this.confirmBusyLabel = 'Deleting...';
     this.confirmCheckboxLabel = 'Also delete all students from this group?';
     this.confirmChecked = false;
     this.pendingDeleteAction = async () => {
@@ -518,6 +527,8 @@ export class AdminStudentsComponent implements OnInit {
   askDeleteStudent(student: StudentRow): void {
     this.confirmTitle = 'Delete Student';
     this.confirmMessage = `Permanently delete "${student.name}" (${student.username})? This action cannot be undone.`;
+    this.confirmLabel = 'Delete';
+    this.confirmBusyLabel = 'Deleting...';
     this.confirmCheckboxLabel = null;
     this.confirmChecked = false;
     this.pendingDeleteAction = async () => {
@@ -527,16 +538,33 @@ export class AdminStudentsComponent implements OnInit {
     this.confirmOpen = true;
   }
 
+  askResetAttempts(student: StudentRow): void {
+    this.confirmTitle = 'Reset Exam Attempts?';
+    this.confirmMessage = `Reset attempts counter and clear any termination lock for "${student.name}" (${student.username})? Existing scores/recordings remain untouched.`;
+    this.confirmLabel = 'Yes, Reset';
+    this.confirmBusyLabel = 'Resetting...';
+    this.confirmCheckboxLabel = null;
+    this.confirmChecked = false;
+    this.pendingDeleteAction = async () => {
+      await this.adminService.resetStudent(student.username);
+      this.actionMsg = `Exam attempts reset for ${student.name} (${student.username}).`;
+      await this.reloadAll();
+      this.changed.emit();
+    };
+    this.confirmOpen = true;
+  }
+
   async executeConfirmedDelete(): Promise<void> {
     if (!this.pendingDeleteAction) return;
     this.confirmBusy = true;
     this.actionErr = '';
+    this.actionMsg = '';
     try {
       await this.pendingDeleteAction();
       this.confirmOpen = false;
     } catch (e: any) {
       this.confirmOpen = false;
-      this.actionErr = e?.error?.detail || 'Delete action failed.';
+      this.actionErr = e?.error?.detail || 'Action failed.';
     } finally {
       this.confirmBusy = false;
       this.pendingDeleteAction = null;

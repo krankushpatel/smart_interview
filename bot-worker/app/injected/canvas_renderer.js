@@ -12,7 +12,7 @@
 
   const WIDTH = 1280;
   const HEIGHT = 720;
-  const FPS = 15;
+  const FPS = 10;
 
   const state = {
     mode: "welcome", // "welcome" | "question" | "transition" | "completed"
@@ -44,6 +44,28 @@
   let talkActive = false;
   let renderTimer = null;
   let frameCount = 0;
+  let displayShareRequests = 0;
+  const activeDisplayTracks = new Set();
+
+  function registerDisplayTrack(track) {
+    if (!track) return;
+    activeDisplayTracks.add(track);
+    const cleanup = () => {
+      activeDisplayTracks.delete(track);
+    };
+    try {
+      if (typeof track.addEventListener === "function") {
+        track.addEventListener("ended", cleanup, { once: true });
+      }
+      if (typeof track.stop === "function") {
+        const origStop = track.stop.bind(track);
+        track.stop = () => {
+          cleanup();
+          return origStop();
+        };
+      }
+    } catch (e) {}
+  }
 
   function ensureCanvas() {
     if (canvas && ctx) return true;
@@ -147,7 +169,7 @@
     return talkActive;
   }
 
-  function getCanvasVideoTrack() {
+  function getCanvasVideoTrack(surface = "camera") {
     ensureCanvas();
     if (!canvas) return null;
     // Draw at least one frame before capturing
@@ -161,18 +183,27 @@
     track.__isAiInterviewerBot = true;
     const cloned = track.clone();
     cloned.__isAiInterviewerBot = true;
-    // Spoof track settings so WebRTC clients recognize 1280x720@15fps cleanly
+    const isDisplay = surface === "display";
+    try {
+      cloned.contentHint = isDisplay ? "text" : "detail";
+    } catch (e) {}
+    // Spoof track settings so WebRTC clients preserve sharp 1280x720 spatial text quality
     const origGetSettings = cloned.getSettings ? cloned.getSettings.bind(cloned) : () => ({});
     cloned.getSettings = () => ({
       ...origGetSettings(),
       width: WIDTH,
       height: HEIGHT,
       frameRate: FPS,
-      deviceId: "ai-interviewer-virtual-cam",
+      ...(isDisplay
+        ? { displaySurface: "monitor", logicalSurface: true, cursor: "never" }
+        : { deviceId: "ai-interviewer-virtual-cam" }),
     });
+    if (typeof cloned.applyConstraints === "function") {
+      cloned.applyConstraints = async () => {};
+    }
     try {
       Object.defineProperty(cloned, "label", {
-        value: "AI Interviewer Display Camera",
+        value: isDisplay ? "AI Interviewer Question Screen" : "AI Interviewer Display Camera",
         writable: false,
         configurable: true,
       });
@@ -291,12 +322,12 @@
     ctx.fillStyle = "#f8fafc";
     ctx.textAlign = "left";
     ctx.textBaseline = "middle";
-    ctx.fillText(state.brandTitle, PAD_X + 28, PAD_Y + 18);
+    ctx.fillText(String(state.brandTitle || "AI Interview Panel").slice(0, 38), PAD_X + 28, PAD_Y + 18);
 
     // Candidate Name Pill
     ctx.font = "600 16px 'Segoe UI', Roboto, Arial, sans-serif";
-    const candLabel = `Candidate: ${state.candidateName}`;
-    ctx.fillStyle = "#94a3b8";
+    const candLabel = `Candidate: ${String(state.candidateName || "Candidate").slice(0, 34)}`;
+    ctx.fillStyle = "#cbd5e1";
     ctx.fillText(candLabel, PAD_X + 28, PAD_Y + 46);
 
     // Right-side Topic + Question Progress Badges
@@ -346,9 +377,9 @@
     const cardH = 446;
 
     drawRoundedRect(ctx, cardX, cardY, cardW, cardH, 24);
-    ctx.fillStyle = "rgba(15, 23, 42, 0.88)";
+    ctx.fillStyle = "rgba(15, 23, 42, 0.96)";
     ctx.fill();
-    ctx.strokeStyle = "rgba(148, 163, 184, 0.22)";
+    ctx.strokeStyle = "rgba(148, 163, 184, 0.32)";
     ctx.lineWidth = 2;
     ctx.stroke();
 
@@ -435,6 +466,42 @@
 
       curX -= 10;
     }
+
+    // Subtle 1px liveness heartbeat so Chromium captureStream continuously emits keep-alive frames
+    ctx.fillStyle = frameCount % 2 === 0 ? "#0f172a" : "#101a30";
+    ctx.fillRect(WIDTH - 2, HEIGHT - 2, 1, 1);
+  }
+
+  function fitQuestionLines(c, qText, textMaxW, textAreaHeight) {
+    const sizes = [
+      { fontSize: 40, lineHeight: 54 },
+      { fontSize: 36, lineHeight: 49 },
+      { fontSize: 32, lineHeight: 44 },
+      { fontSize: 28, lineHeight: 38 },
+      { fontSize: 24, lineHeight: 33 },
+      { fontSize: 20, lineHeight: 28 },
+    ];
+    for (const sz of sizes) {
+      c.font = `700 ${sz.fontSize}px 'Segoe UI', Roboto, Arial, sans-serif`;
+      const wrapped = wrapLines(c, qText, textMaxW);
+      if (wrapped.length * sz.lineHeight <= textAreaHeight) {
+        return { ...sz, lines: wrapped, truncated: false };
+      }
+    }
+    const smallest = sizes[sizes.length - 1];
+    c.font = `700 ${smallest.fontSize}px 'Segoe UI', Roboto, Arial, sans-serif`;
+    const allLines = wrapLines(c, qText, textMaxW);
+    const maxLines = Math.max(1, Math.floor(textAreaHeight / smallest.lineHeight));
+    const clipped = allLines.slice(0, maxLines);
+    const truncated = allLines.length > maxLines;
+    if (truncated && clipped.length > 0) {
+      let last = clipped[clipped.length - 1];
+      while (last.length > 0 && c.measureText(last + "...").width > textMaxW) {
+        last = last.slice(0, -1).trimEnd();
+      }
+      clipped[clipped.length - 1] = last + "...";
+    }
+    return { ...smallest, lines: clipped, truncated };
   }
 
   function renderQuestionCardBody(cardX, cardY, cardW, cardH) {
@@ -442,23 +509,12 @@
     const textMaxW = cardW - innerPad * 2;
     const qText = state.questionText || "";
 
-    // Choose font size dynamically based on question length
-    let fontSize = 38;
-    let lineHeight = 52;
-    if (qText.length > 180) {
-      fontSize = 28;
-      lineHeight = 40;
-    } else if (qText.length > 110) {
-      fontSize = 32;
-      lineHeight = 45;
-    }
+    const textAreaTop = cardY + 38;
+    const textAreaHeight = cardH - 148;
+    const fitted = fitQuestionLines(ctx, qText, textMaxW, textAreaHeight);
+    const { fontSize, lineHeight, lines, truncated } = fitted;
 
     ctx.font = `700 ${fontSize}px 'Segoe UI', Roboto, Arial, sans-serif`;
-    const lines = wrapLines(ctx, qText, textMaxW).slice(0, 6);
-
-    // Center text vertically in upper 70% of card
-    const textAreaTop = cardY + 46;
-    const textAreaHeight = cardH - 165;
     const totalTextH = lines.length * lineHeight;
     let startY = textAreaTop + Math.max(0, (textAreaHeight - totalTextH) / 2) + lineHeight / 2;
 
@@ -482,11 +538,17 @@
     const barY = cardY + cardH - 72;
     const barW = cardW - innerPad * 2 - 190;
 
-    // Timer Label
+    // Timer Label + Overflow Hint if prompt exceeded smallest fit
     ctx.font = "600 15px 'Segoe UI', Roboto, Arial, sans-serif";
-    ctx.fillStyle = "#94a3b8";
+    ctx.fillStyle = "#cbd5e1";
     ctx.textAlign = "left";
     ctx.fillText("TIME REMAINING FOR THIS QUESTION", cardX + innerPad, barY - 22);
+    if (truncated) {
+      ctx.font = "600 14px 'Segoe UI', Roboto, Arial, sans-serif";
+      ctx.fillStyle = "#38bdf8";
+      ctx.textAlign = "right";
+      ctx.fillText("Full question also posted in meeting chat", cardX + innerPad + barW, barY - 22);
+    }
 
     // Progress bar track
     drawRoundedRect(ctx, cardX + innerPad, barY, barW, 14, 7);
@@ -635,6 +697,8 @@
         host.includes("myaccount.google") ||
         host.includes("identity.google") ||
         host.includes("passkeys.google") ||
+        host.includes("login.microsoftonline") ||
+        host.includes("login.live.com") ||
         path.includes("/signin") ||
         path.includes("/challenge") ||
         path.includes("/v3/signin") ||
@@ -645,15 +709,19 @@
         return false;
       }
 
+      const matchesDomain = (domain) => host === domain || host.endsWith("." + domain);
+
       // Intercept only on known meeting platforms or local test servers (empty host for mock set_content)
       if (
         host === "" ||
         host === "about:blank" ||
-        host.includes("meet.google.com") ||
-        host.includes("zoom.us") ||
-        host.includes("teams.microsoft.com") ||
-        host.includes("teams.live.com") ||
-        host.includes("localhost") ||
+        matchesDomain("meet.google.com") ||
+        matchesDomain("zoom.us") ||
+        matchesDomain("teams.microsoft.com") ||
+        matchesDomain("teams.live.com") ||
+        matchesDomain("teams.cloud.microsoft") ||
+        host === "localhost" ||
+        host.endsWith(".localhost") ||
         host === "127.0.0.1"
       ) {
         return true;
@@ -713,7 +781,7 @@
       }
       const tracks = [];
       if (constraints.video) {
-        const vt = getCanvasVideoTrack();
+        const vt = getCanvasVideoTrack("camera");
         if (vt) tracks.push(vt);
       }
       if (constraints.audio) {
@@ -721,7 +789,7 @@
         if (at) tracks.push(at);
       }
       if (tracks.length === 0) {
-        const vt = getCanvasVideoTrack();
+        const vt = getCanvasVideoTrack("camera");
         if (vt) tracks.push(vt);
       }
       const ms = new MediaStream(tracks);
@@ -733,9 +801,13 @@
       if (!isMeetingPlatform() && origGetDisplayMedia) {
         return await origGetDisplayMedia(options);
       }
+      displayShareRequests += 1;
       const tracks = [];
-      const vt = getCanvasVideoTrack();
-      if (vt) tracks.push(vt);
+      const vt = getCanvasVideoTrack("display");
+      if (vt) {
+        registerDisplayTrack(vt);
+        tracks.push(vt);
+      }
       const ms = new MediaStream(tracks);
       ms.__isAiInterviewerBot = true;
       return ms;
@@ -805,7 +877,16 @@
       return setTalkActive(active);
     },
     getState() {
-      return { ...state, remainingSec: getRemainingSec(), frameCount, hasMic: Boolean(micDest), talkActive };
+      const liveDisplay = Array.from(activeDisplayTracks).some((t) => !t.readyState || t.readyState === "live");
+      return {
+        ...state,
+        remainingSec: getRemainingSec(),
+        frameCount,
+        hasMic: Boolean(micDest),
+        talkActive,
+        displayShareRequests,
+        displayShareActive: liveDisplay,
+      };
     },
     snapshotDataUrl() {
       ensureCanvas();

@@ -3,16 +3,23 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import json
 import logging
 import os
 import random
 import re
+import threading
 import time
 from collections import OrderedDict
 from contextvars import ContextVar
 from functools import partial
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
+
+try:
+    import httpx
+except Exception:  # pragma: no cover
+    httpx = None  # type: ignore[assignment]
 
 from app.services.platform_settings import get_effective_settings
 
@@ -26,7 +33,7 @@ MAX_ATTEMPTS_PER_PROVIDER = max(1, int(os.getenv("LLM_MAX_ATTEMPTS_PER_PROVIDER"
 BACKOFF_BASE_S = float(os.getenv("LLM_BACKOFF_BASE_S", "1.0"))
 BACKOFF_CAP_S = float(os.getenv("LLM_BACKOFF_CAP_S", "20.0"))
 BACKOFF_JITTER_S = float(os.getenv("LLM_BACKOFF_JITTER_S", "0.75"))
-RETRYABLE_STATUS_CODES = frozenset({429, 503})
+RETRYABLE_STATUS_CODES = frozenset({408, 429, 500, 502, 503, 504})
 
 _CIRCUIT_FAILURE_THRESHOLD = max(1, int(os.getenv("LLM_CIRCUIT_FAILURE_THRESHOLD", "3")))
 _CIRCUIT_COOLDOWN_S = float(os.getenv("LLM_CIRCUIT_COOLDOWN_S", "60"))
@@ -48,33 +55,55 @@ class _ProviderUnavailable(LLMError):
     """Internal: provider missing key or SDK."""
 
 
-_chain_failures = 0
-_circuit_opened_at: Optional[float] = None
+_circuit_lock = threading.Lock()
+_provider_circuits: Dict[str, Dict[str, Any]] = {}
 
 
-def _circuit_is_open() -> bool:
-    return (
-        _circuit_opened_at is not None
-        and (time.monotonic() - _circuit_opened_at) < _CIRCUIT_COOLDOWN_S
-    )
+def _reset_circuit_breakers() -> None:
+    """Clear all per-provider circuit states (used in tests and key rotations)."""
+    with _circuit_lock:
+        _provider_circuits.clear()
 
 
-def _note_chain_success() -> None:
-    global _chain_failures, _circuit_opened_at
-    _chain_failures = 0
-    _circuit_opened_at = None
+def _spec_breaker_key(spec: Dict[str, str]) -> str:
+    raw_key = (spec.get("api_key") or "").strip()
+    key_hash = hashlib.sha256(raw_key.encode("utf-8")).hexdigest()[:8] if raw_key else "nokey"
+    return f"{spec.get('label', 'provider')}:{spec.get('model', 'model')}:{key_hash}"
 
 
-def _note_chain_failure() -> None:
-    global _chain_failures, _circuit_opened_at
-    _chain_failures += 1
-    if _chain_failures >= _CIRCUIT_FAILURE_THRESHOLD:
-        _circuit_opened_at = time.monotonic()
-        logger.error(
-            "LLM circuit OPEN after %d consecutive failures (cooldown %.0fs)",
-            _chain_failures,
-            _CIRCUIT_COOLDOWN_S,
-        )
+def _circuit_is_open(breaker_key: str) -> bool:
+    with _circuit_lock:
+        entry = _provider_circuits.get(breaker_key)
+        if not entry:
+            return False
+        opened_at = entry.get("opened_at")
+        if opened_at is None:
+            return False
+        if (time.monotonic() - opened_at) < _CIRCUIT_COOLDOWN_S:
+            return True
+        # Cooldown elapsed: allow half-open probe cleanly
+        entry["opened_at"] = None
+        entry["failures"] = max(0, _CIRCUIT_FAILURE_THRESHOLD - 1)
+        return False
+
+
+def _note_provider_success(breaker_key: str) -> None:
+    with _circuit_lock:
+        _provider_circuits.pop(breaker_key, None)
+
+
+def _note_provider_failure(breaker_key: str) -> None:
+    with _circuit_lock:
+        entry = _provider_circuits.setdefault(breaker_key, {"failures": 0, "opened_at": None})
+        entry["failures"] = int(entry.get("failures", 0)) + 1
+        if entry["failures"] >= _CIRCUIT_FAILURE_THRESHOLD:
+            entry["opened_at"] = time.monotonic()
+            logger.error(
+                "LLM provider circuit OPEN for %s after %d consecutive failures (cooldown %.0fs)",
+                breaker_key,
+                entry["failures"],
+                _CIRCUIT_COOLDOWN_S,
+            )
 
 
 def _status_code(exc: BaseException) -> Optional[int]:
@@ -91,7 +120,11 @@ def _status_code(exc: BaseException) -> Optional[int]:
 
 
 def _is_retryable(exc: BaseException) -> bool:
-    if isinstance(exc, (asyncio.TimeoutError, TimeoutError, LLMInvalidResponseError)):
+    if isinstance(exc, (asyncio.TimeoutError, TimeoutError, ConnectionError, LLMInvalidResponseError)):
+        return True
+    if httpx is not None and isinstance(
+        exc, (httpx.TimeoutException, httpx.ConnectError, httpx.RemoteProtocolError)
+    ):
         return True
     return _status_code(exc) in RETRYABLE_STATUS_CODES
 
@@ -484,22 +517,25 @@ async def _openai_call_plain(
 async def _run_provider_chain(entries: List[Tuple[str, Callable[[], Awaitable[Any]]]]) -> Any:
     if not entries:
         raise LLMProviderError("No AI evaluation providers are configured.")
-    if _circuit_is_open():
-        raise LLMProviderError(
-            f"LLM circuit breaker open after {_chain_failures} consecutive chain failures; retrying shortly"
-        )
 
     errors: List[str] = []
     for name, fn in entries:
+        breaker_key = getattr(fn, "_breaker_key", None) or name
+        if _circuit_is_open(breaker_key):
+            errors.append(f"{name}: circuit open (cooldown)")
+            continue
+        provider_failed = False
         for attempt in range(MAX_ATTEMPTS_PER_PROVIDER):
             try:
                 result = await fn()
-                _note_chain_success()
+                _note_provider_success(breaker_key)
                 return result
             except _ProviderUnavailable as exc:
                 errors.append(f"{name}: {exc}")
+                provider_failed = False
                 break
             except Exception as exc:
+                provider_failed = True
                 err_msg = f"{type(exc).__name__}: {str(exc)}"
                 errors.append(f"{name} attempt {attempt + 1}: {err_msg[:200]}")
                 logger.warning("[ai_client] %s attempt %d failed: %s", name, attempt + 1, err_msg[:200])
@@ -507,8 +543,9 @@ async def _run_provider_chain(entries: List[Tuple[str, Callable[[], Awaitable[An
                     await _jittered_backoff(attempt)
                     continue
                 break
+        if provider_failed:
+            _note_provider_failure(breaker_key)
 
-    _note_chain_failure()
     raise LLMProviderError("All LLM providers failed: " + " | ".join(errors))
 
 
@@ -558,34 +595,32 @@ async def call_with_tool(
     entries: List[Tuple[str, Callable[[], Awaitable[Any]]]] = []
     for spec in _runtime_provider_specs():
         if spec["kind"] == "gemini":
-            entries.append((
-                f"gemini:{spec['model']}",
-                partial(
-                    _gemini_call_with_tool,
-                    api_key=spec["api_key"],
-                    model=spec["model"],
-                    system=system,
-                    user_prompt=user_prompt,
-                    tool=tool,
-                    max_tokens=max_tokens,
-                    image_b64_list=image_b64_list,
-                ),
-            ))
+            fn = partial(
+                _gemini_call_with_tool,
+                api_key=spec["api_key"],
+                model=spec["model"],
+                system=system,
+                user_prompt=user_prompt,
+                tool=tool,
+                max_tokens=max_tokens,
+                image_b64_list=image_b64_list,
+            )
+            label = f"gemini:{spec['model']}"
         else:
-            entries.append((
-                f"{spec['label']}:{spec['model']}",
-                partial(
-                    _openai_call_with_tool,
-                    provider_label=spec["label"],
-                    api_key=spec["api_key"],
-                    base_url=spec["base_url"],
-                    model=spec["model"],
-                    system=system,
-                    user_prompt=user_prompt,
-                    tool=tool,
-                    max_tokens=max_tokens,
-                ),
-            ))
+            fn = partial(
+                _openai_call_with_tool,
+                provider_label=spec["label"],
+                api_key=spec["api_key"],
+                base_url=spec["base_url"],
+                model=spec["model"],
+                system=system,
+                user_prompt=user_prompt,
+                tool=tool,
+                max_tokens=max_tokens,
+            )
+            label = f"{spec['label']}:{spec['model']}"
+        setattr(fn, "_breaker_key", _spec_breaker_key(spec))
+        entries.append((label, fn))
     return await _run_provider_chain(entries)
 
 
@@ -594,31 +629,29 @@ async def call_plain_text(system: str, user_prompt: str, max_tokens: int = 1000)
     entries: List[Tuple[str, Callable[[], Awaitable[Any]]]] = []
     for spec in _runtime_provider_specs():
         if spec["kind"] == "gemini":
-            entries.append((
-                f"gemini:{spec['model']}",
-                partial(
-                    _gemini_call_plain,
-                    api_key=spec["api_key"],
-                    model=spec["model"],
-                    system=system,
-                    user_prompt=user_prompt,
-                    max_tokens=max_tokens,
-                ),
-            ))
+            fn = partial(
+                _gemini_call_plain,
+                api_key=spec["api_key"],
+                model=spec["model"],
+                system=system,
+                user_prompt=user_prompt,
+                max_tokens=max_tokens,
+            )
+            label = f"gemini:{spec['model']}"
         else:
-            entries.append((
-                f"{spec['label']}:{spec['model']}",
-                partial(
-                    _openai_call_plain,
-                    provider_label=spec["label"],
-                    api_key=spec["api_key"],
-                    base_url=spec["base_url"],
-                    model=spec["model"],
-                    system=system,
-                    user_prompt=user_prompt,
-                    max_tokens=max_tokens,
-                ),
-            ))
+            fn = partial(
+                _openai_call_plain,
+                provider_label=spec["label"],
+                api_key=spec["api_key"],
+                base_url=spec["base_url"],
+                model=spec["model"],
+                system=system,
+                user_prompt=user_prompt,
+                max_tokens=max_tokens,
+            )
+            label = f"{spec['label']}:{spec['model']}"
+        setattr(fn, "_breaker_key", _spec_breaker_key(spec))
+        entries.append((label, fn))
     return await _run_provider_chain(entries)
 
 

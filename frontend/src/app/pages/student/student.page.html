@@ -165,8 +165,10 @@
     <div class="head-row">
       <div>
         <h2>🎤 Voice &amp; Microphone Check</h2>
-        <p class="sub">Read the sentence below clearly to test your mic and enroll your live voiceprint:</p>
+        <p class="sub" *ngIf="!isMobileDevice">Read the complete sentence below clearly to verify your speech and enroll your live voiceprint:</p>
+        <p class="sub" *ngIf="isMobileDevice">Speak the sentence below clearly (at least 3-4 key words including "ready" and "test" verified on mobile):</p>
       </div>
+      <span class="status-pill" *ngIf="sttModeLabel">{{ sttModeLabel }}</span>
     </div>
 
     <div class="quote-box">
@@ -177,32 +179,46 @@
       <div class="mic-bar-fill" [style.width.%]="micLevel"></div>
     </div>
 
-    <div class="mic-tips" *ngIf="!micPassed">
+    <div class="mic-tips" *ngIf="!micPassed && !micVerifying">
       <ul>
-        <li>Speak at a normal steady pace — say your name clearly</li>
-        <li>Avoid background chatter or TV audio while verifying</li>
+        <li>Speak clearly at a normal steady pace — include your name and "ready for the test"</li>
+        <li>Avoid background noise or slow/disconnected internet during verification</li>
       </ul>
     </div>
 
     <div class="heard-box" *ngIf="micTranscript">Heard: <em>"{{ micTranscript }}"</em></div>
-    <div class="status-note pending" *ngIf="micTesting && !micPassed && !micTranscript">
-      🔴 Listening… please speak the full sentence clearly.
+    <div class="status-note pending" *ngIf="micTesting && !micPassed && !micVerifying && !micTranscript">
+      🔴 Listening… please read the sentence clearly.
     </div>
+    <div class="status-note pending" *ngIf="micVerifying">
+      ⏳ {{ voiceEnrollNote || 'Verifying spoken sentence and voiceprint with server...' }}
+    </div>
+    <div class="msg-err" *ngIf="micMismatchMsg && !micPassed && !micVerifying">{{ micMismatchMsg }}</div>
     <div class="msg-err" *ngIf="mediaErr">{{ mediaErr }}</div>
     <div class="msg-ok" *ngIf="micPassed">
-      ✅ Microphone &amp; voice verified! {{ voiceEnrollNote }}
+      ✅ Microphone &amp; sentence verified! {{ voiceEnrollNote }}
     </div>
 
     <div class="actions spread">
-      <button type="button" class="btn-secondary" (click)="stopMedia(); step = 'instructions'">← Back</button>
+      <button type="button" class="btn-secondary" (click)="cancelMicCheck()">← Back</button>
       <div class="actions-right">
-        <button type="button" class="btn-secondary" *ngIf="!micTesting && !micPassed" (click)="startMicCheck()">
-          🎙️ Start Voice Check
+        <button
+          type="button"
+          class="btn-secondary"
+          *ngIf="!micTesting && !micPassed && !micVerifying"
+          (click)="startMicCheck()"
+        >
+          {{ (micTranscript || mediaErr) ? '🎙️ Retry Voice Check' : '🎙️ Start Voice Check' }}
         </button>
-        <button type="button" class="btn-secondary" *ngIf="micTesting && micFallbackReady" (click)="completeMicManually()">
-          Confirm Voice Works
+        <button
+          type="button"
+          class="btn-secondary"
+          *ngIf="micTesting && !micPassed && !micVerifying"
+          (click)="startMicCheck()"
+        >
+          🔄 Clear &amp; Restart
         </button>
-        <button type="button" class="btn-primary" [disabled]="!micPassed" (click)="goToCameraCheck()">
+        <button type="button" class="btn-primary" [disabled]="!micPassed || micVerifying" (click)="goToCameraCheck()">
           Proceed to Camera Check →
         </button>
       </div>

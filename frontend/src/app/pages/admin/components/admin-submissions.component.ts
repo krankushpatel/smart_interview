@@ -1,7 +1,8 @@
-import { Component, Input } from '@angular/core';
+import { Component, Input, inject } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { VideoModalComponent } from './video-modal.component';
+import { AuthService } from '../../../services/auth.service';
 import { environment } from '../../../../environments/environment';
 
 @Component({
@@ -82,6 +83,7 @@ import { environment } from '../../../../environments/environment';
 })
 export class AdminSubmissionsComponent {
   @Input() submissions: any[] = [];
+  private auth = inject(AuthService);
   search = '';
   filterStudent = '';
   filterCategory = '';
@@ -113,6 +115,6 @@ export class AdminSubmissionsComponent {
   }
 
   playVideo(filePath: string): void {
-    this.videoUrl = filePath.startsWith('http') ? filePath : `${environment.apiUrl}/uploads/${filePath}`;
+    this.videoUrl = this.auth.mediaUrl(filePath);
   }
 }

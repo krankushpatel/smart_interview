@@ -37,6 +37,50 @@ class BasePlatformAdapter(ABC):
         self._sent_texts: list[tuple[str, float]] = []
         self._abort_check: Optional[Callable[[], bool]] = None
         self.last_join_error: str = ""
+        self.last_join_error_code: str = ""
+
+    def _set_join_error(self, code: str, message: str) -> None:
+        self.last_join_error_code = code
+        self.last_join_error = message
+
+    def _all_frames(self) -> List[FrameOrPage]:
+        return [self.page]
+
+    async def _any_body_phrase(
+        self,
+        needles: Sequence[str],
+        *,
+        frames: Optional[Sequence[FrameOrPage]] = None,
+    ) -> bool:
+        targets = frames if frames is not None else self._all_frames()
+        low_needles = [n.lower() for n in needles if n]
+        for frame in targets:
+            try:
+                body = (await frame.evaluate("() => (document.body ? document.body.innerText : '')") or "").lower()
+            except Exception:
+                continue
+            if any(n in body for n in low_needles):
+                return True
+        return False
+
+    async def _match_blocker_phrases(
+        self,
+        rules: Sequence[tuple[str, str, str]],
+        *,
+        frames: Optional[Sequence[FrameOrPage]] = None,
+    ) -> bool:
+        targets = frames if frames is not None else self._all_frames()
+        for frame in targets:
+            try:
+                body = (await frame.evaluate("() => (document.body ? document.body.innerText : '')") or "").lower()
+            except Exception:
+                continue
+            for needle, code, msg in rules:
+                if needle.lower() in body:
+                    self._set_join_error(code, msg)
+                    log.warning("[%s] %s (%s)", self.platform_name, msg, code)
+                    return True
+        return False
 
     def set_abort_check(self, fn: Callable[[], bool]) -> None:
         self._abort_check = fn
@@ -126,10 +170,14 @@ class BasePlatformAdapter(ABC):
                         continue;
                     }
                     const pressed = el.getAttribute('aria-pressed');
-                    const looksOff = /\\bstart\\s*(my\\s*)?video\\b|turn on camera|camera is off|video is off|start camera|camera off/i.test(label)
-                        || (pressed === 'false' && /camera|video/i.test(label));
-                    const looksOn = (/\\bstop\\s*(my\\s*)?video\\b|turn off camera|camera is on|video is on|stop camera|camera on/i.test(label) && !/\\bstart\\b|off/i.test(label))
-                        || (pressed === 'true' && /camera|video/i.test(label));
+                    const turnOnAction = /\\b(?:start|enable)\\s+(?:my\\s+)?(?:video|camera)\\b|\\bturn\\s+on\\s+(?:my\\s+)?(?:camera|video)\\b|\\bturn\\s+(?:my\\s+)?(?:camera|video)\\s+on\\b/i.test(label);
+                    const turnOffAction = /\\b(?:stop|disable)\\s+(?:my\\s+)?(?:video|camera)\\b|\\bturn\\s+off\\s+(?:my\\s+)?(?:camera|video)\\b|\\bturn\\s+(?:my\\s+)?(?:camera|video)\\s+off\\b/i.test(label);
+                    const offMatch = turnOnAction || (!turnOffAction && /\\b(?:camera|video)(?:\\s+is)?\\s+off\\b/i.test(label));
+                    const onMatch = turnOffAction || (!turnOnAction && /\\b(?:camera|video)(?:\\s+is)?\\s+on\\b/i.test(label));
+                    const looksOff = (offMatch && !onMatch)
+                        || (!onMatch && pressed === 'false' && /camera|video/i.test(label));
+                    const looksOn = (onMatch && !offMatch)
+                        || (!offMatch && pressed === 'true' && /camera|video/i.test(label));
 
                     if (wantOn && looksOff) {
                         el.click();
@@ -181,10 +229,14 @@ class BasePlatformAdapter(ABC):
                         continue;
                     }
                     const pressed = el.getAttribute('aria-pressed');
-                    const looksMuted = /\\bunmute\\b|turn on microphone|mic is off|microphone off|muted/i.test(label)
-                        || (pressed === 'true' && /mute|mic/i.test(label) && !/\\bunmute\\b/.test(label));
-                    const looksUnmuted = (/\\bmute\\b|turn off microphone|mic is on|microphone on/i.test(label) && !/\\bunmute\\b|muted/i.test(label))
-                        || (pressed === 'false' && /mic|audio/i.test(label));
+                    const unmuteAction = /\\bunmute\\b|\\bturn\\s+on\\s+(?:my\\s+)?(?:mic|microphone|audio)\\b|\\bturn\\s+(?:my\\s+)?(?:mic|microphone|audio)\\s+on\\b/i.test(label);
+                    const muteAction = /\\bmute\\b|\\bturn\\s+off\\s+(?:my\\s+)?(?:mic|microphone|audio)\\b|\\bturn\\s+(?:my\\s+)?(?:mic|microphone|audio)\\s+off\\b/i.test(label);
+                    const mutedMatch = unmuteAction || (!muteAction && /\\b(?:mic|microphone|audio)(?:\\s+is)?\\s+off\\b|\\bmicrophone\\s+muted\\b|\\bmuted\\b/i.test(label));
+                    const unmutedMatch = muteAction || (!unmuteAction && /\\b(?:mic|microphone|audio)(?:\\s+is)?\\s+on\\b/i.test(label));
+                    const looksMuted = (mutedMatch && !unmutedMatch)
+                        || (!unmutedMatch && pressed === 'true' && /mute|mic/i.test(label));
+                    const looksUnmuted = (unmutedMatch && !mutedMatch)
+                        || (!mutedMatch && pressed === 'false' && /mic|audio|mute/i.test(label));
 
                     if (!wantMuted && looksMuted) {
                         el.click();
@@ -325,17 +377,63 @@ class BasePlatformAdapter(ABC):
                 continue
         return False
 
+    async def _fast_any_visible(
+        self,
+        selectors: Sequence[str],
+        *,
+        frame: Optional[FrameOrPage] = None,
+        timeout_ms: int = 350,
+    ) -> bool:
+        """Check pure CSS selectors in a single JS round-trip, falling back to Playwright locators for mocks or :has-text."""
+        target = frame or self._active_frame()
+        css_sels = [s for s in selectors if ":has-text(" not in s and ":text(" not in s]
+        pw_sels = [s for s in selectors if ":has-text(" in s or ":text(" in s]
+        if css_sels:
+            try:
+                ev = await target.evaluate(
+                    """(sels) => {
+                        for (const sel of sels) {
+                            try {
+                                const els = document.querySelectorAll(sel);
+                                for (const el of els) {
+                                    const st = getComputedStyle(el);
+                                    const r = el.getBoundingClientRect();
+                                    if (st && st.visibility !== 'hidden' && st.display !== 'none' && r && r.width > 0 && r.height > 0) {
+                                        return true;
+                                    }
+                                }
+                            } catch {}
+                        }
+                        return false;
+                    }""",
+                    css_sels,
+                )
+                if ev is True:
+                    return True
+                if ev is False:
+                    if not pw_sels:
+                        return False
+                    return await self._any_visible(pw_sels, frame=target, timeout_ms=timeout_ms)
+            except Exception:
+                pass
+        return await self._any_visible(selectors, frame=target, timeout_ms=timeout_ms)
+
     async def _wait_for_call_entry(self, timeout_sec: int = 180, poll_interval: float = 2.0) -> bool:
         deadline = time.time() + timeout_sec
         while time.time() < deadline:
             if self._is_aborted():
-                self.last_join_error = "Aborted while waiting to enter meeting."
+                self._set_join_error("aborted", "Aborted while waiting to enter meeting.")
                 return False
             if await self.is_in_call():
                 return True
             if await self._check_join_blocked():
                 return False
             await asyncio.sleep(poll_interval)
+        if not self.last_join_error:
+            self._set_join_error(
+                "lobby_timeout",
+                f"Bot timed out waiting to be admitted into {self.platform_name} meeting ({timeout_sec}s).",
+            )
         return False
 
     def _record_sent_message(self, text: str) -> None:

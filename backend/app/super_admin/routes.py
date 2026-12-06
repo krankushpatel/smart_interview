@@ -1,9 +1,10 @@
 """Super Admin routes: Demo Requests management + Company/Institution Tenant creation."""
+import html
 import os
 import re
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Literal
+from typing import Any, Dict, List, Literal, Optional
 
 from bson import ObjectId
 import httpx
@@ -14,9 +15,18 @@ from app.auth.dependencies import require_super_admin
 from app.auth.password import hash_password
 from app.config import ROOT_DIR, settings
 from app.db import get_db
+from app.services.email_service import is_smtp_configured, send_email_async
+from app.services.exam_session_service import end_exam_session
+from app.services.meeting_service import (
+    exchange_google_meet_access_token,
+    exchange_teams_access_token,
+    stop_bot_worker_session,
+)
 from app.services.platform_settings import (
     PlatformSettingsPayload,
+    build_secrets_status,
     get_effective_settings,
+    mask_platform_settings,
     save_platform_settings,
 )
 
@@ -28,7 +38,21 @@ EMAIL_RE = re.compile(r"^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$")
 
 
 class UpdateDemoStatusRequest(BaseModel):
-    status: Literal["pending", "contacted", "converted", "archived"]
+    status: Literal["pending", "contacted", "converted", "rejected", "archived"]
+
+
+class ReplyDemoRequest(BaseModel):
+    subject: str = Field(..., min_length=2, max_length=200)
+    message: str = Field(..., min_length=2, max_length=5000)
+    mark_contacted: bool = True
+
+    @field_validator("subject", "message")
+    @classmethod
+    def clean_required_text(cls, v: str) -> str:
+        cleaned = (v or "").strip()
+        if len(cleaned) < 2:
+            raise ValueError("Field must contain at least 2 non-whitespace characters")
+        return cleaned
 
 
 class CreateTenantRequest(BaseModel):
@@ -66,20 +90,116 @@ class CreateTenantRequest(BaseModel):
         return cleaned
 
 
+class UpdateTenantRequest(BaseModel):
+    org_name: Optional[str] = Field(default=None, min_length=2, max_length=120)
+    org_type: Optional[Literal["company", "college", "institute", "other"]] = None
+    max_concurrent_bots: Optional[int] = Field(default=None, ge=1, le=50)
+    is_active: Optional[bool] = None
+    admin_username: Optional[str] = Field(default=None, min_length=2, max_length=64)
+    admin_name: Optional[str] = Field(default=None, min_length=2, max_length=100)
+    admin_email: Optional[str] = Field(default=None, min_length=5, max_length=160)
+    admin_password: Optional[str] = Field(default=None, max_length=128)
+
+    @field_validator("org_name", "admin_name")
+    @classmethod
+    def clean_optional_name(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        cleaned = v.strip()
+        if len(cleaned) < 2:
+            raise ValueError("Name must be at least 2 characters")
+        return cleaned
+
+    @field_validator("admin_username")
+    @classmethod
+    def validate_optional_username(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        cleaned = v.strip()
+        if not USERNAME_RE.match(cleaned):
+            raise ValueError("Admin username contains invalid characters")
+        return cleaned
+
+    @field_validator("admin_email")
+    @classmethod
+    def validate_optional_email(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        cleaned = v.strip().lower()
+        if not EMAIL_RE.match(cleaned):
+            raise ValueError("Invalid admin email address")
+        return cleaned
+
+    @field_validator("admin_password")
+    @classmethod
+    def validate_optional_password(cls, v: Optional[str]) -> Optional[str]:
+        if v is None or v == "":
+            return None
+        if len(v) < 6:
+            raise ValueError("Admin password must be at least 6 characters")
+        return v
+
+
+def _iso(val: Any) -> str:
+    return val.isoformat() if isinstance(val, datetime) else str(val or "")
+
+
+@router.get("/bots/summary")
+async def get_bots_summary():
+    """Return active live bot sessions vs total allotted bots across active organizations."""
+    db = get_db()
+    eff = get_effective_settings()
+    pool_max = int(eff.get("bot_max_concurrent") or 5)
+
+    active_orgs = 0
+    total_allotted = 0
+    for doc in db.tenants.find({}, {"_id": 0, "is_active": 1, "max_concurrent_bots": 1}):
+        if doc.get("is_active", True) is not False:
+            active_orgs += 1
+            total_allotted += int(doc.get("max_concurrent_bots") or 0)
+
+    worker_online = False
+    active_bots = 0
+    try:
+        async with httpx.AsyncClient(timeout=2.0) as client:
+            resp = await client.get(f"{settings.bot_worker_url}/pool/status")
+        if resp.status_code == 200:
+            data = resp.json() or {}
+            worker_online = True
+            active_bots = int(data.get("active_sessions") or 0)
+            pool_max = int(data.get("max_concurrent") or pool_max)
+    except Exception:
+        worker_online = False
+
+    if not worker_online:
+        active_bots = db.live_exams.count_documents({"is_live": True, "mode": {"$ne": "web_portal"}})
+
+    return {
+        "success": True,
+        "active_bots": active_bots,
+        "total_allotted_bots": total_allotted,
+        "pool_max_concurrent": pool_max,
+        "active_organizations": active_orgs,
+        "worker_online": worker_online,
+    }
+
+
 @router.get("/demo-requests")
 async def list_demo_requests():
     """List all Book a Demo requests newest-first."""
     db = get_db()
     rows = []
     for doc in db.demo_requests.find({}).sort("created_at", -1):
-        created = doc.get("created_at")
         rows.append({
             "id": str(doc["_id"]),
             "name": doc.get("name", ""),
             "email": doc.get("email", ""),
             "description": doc.get("description", ""),
             "status": doc.get("status", "pending"),
-            "created_at": created.isoformat() if isinstance(created, datetime) else str(created or ""),
+            "created_at": _iso(doc.get("created_at")),
+            "updated_at": _iso(doc.get("updated_at")),
+            "last_replied_at": _iso(doc.get("last_replied_at")),
+            "replies": doc.get("replies") or [],
         })
     return {"success": True, "requests": rows}
 
@@ -93,22 +213,139 @@ async def update_demo_request_status(request_id: str, body: UpdateDemoStatusRequ
     except Exception:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid request ID")
 
-    res = db.demo_requests.update_one({"_id": oid}, {"$set": {"status": body.status}})
+    res = db.demo_requests.update_one(
+        {"_id": oid},
+        {"$set": {"status": body.status, "updated_at": datetime.now(timezone.utc)}},
+    )
     if res.matched_count == 0:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Demo request not found")
     return {"success": True, "status": body.status}
+
+
+@router.post("/demo-requests/{request_id}/reply")
+async def reply_to_demo_request(
+    request_id: str,
+    body: ReplyDemoRequest,
+    admin: dict = Depends(require_super_admin),
+):
+    """Send an email reply directly to a Book a Demo requester via centralized SMTP."""
+    db = get_db()
+    try:
+        oid = ObjectId(request_id)
+    except Exception:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid request ID")
+
+    doc = db.demo_requests.find_one({"_id": oid})
+    if not doc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Demo request not found")
+
+    to_email = (doc.get("email") or "").strip()
+    if not to_email or not EMAIL_RE.match(to_email):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Requester does not have a valid email address")
+
+    if not is_smtp_configured():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Centralized SMTP is not configured. Configure SMTP settings in the Settings tab first.",
+        )
+
+    eff = get_effective_settings()
+    app_name = (eff.get("app_name") or settings.app_name or "AI Interview Platform").strip()
+    reply_to = (eff.get("demo_notify_email") or eff.get("from_email") or eff.get("smtp_user") or "").strip()
+    escaped_msg = html.escape(body.message).replace("\r\n", "\n").replace("\n", "<br/>")
+    html_body = f"""<!doctype html>
+<html>
+<head><meta charset="utf-8"></head>
+<body style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;background:#f8fafc;margin:0;padding:20px;color:#1e293b;">
+  <div style="max-width:600px;margin:0 auto;background:#ffffff;border-radius:12px;overflow:hidden;border:1px solid #e2e8f0;box-shadow:0 4px 16px rgba(0,0,0,0.06);">
+    <div style="background:#2563eb;color:#ffffff;padding:20px 24px;">
+      <div style="font-size:12px;letter-spacing:0.06em;text-transform:uppercase;opacity:0.9;">{html.escape(app_name)}</div>
+      <h1 style="margin:6px 0 0;font-size:18px;font-weight:700;">{html.escape(body.subject)}</h1>
+    </div>
+    <div style="padding:24px;font-size:14px;line-height:1.65;color:#1e293b;">
+      {escaped_msg}
+    </div>
+    <div style="background:#f8fafc;border-top:1px solid #e2e8f0;padding:14px 24px;font-size:12px;color:#64748b;">
+      Sent by {html.escape(app_name)} Team
+    </div>
+  </div>
+</body>
+</html>"""
+
+    sent = await send_email_async(
+        to_email,
+        body.subject,
+        body.message,
+        html_body=html_body,
+        sender_display=app_name,
+        reply_to=reply_to,
+    )
+    if not sent:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Failed to send email via SMTP. Check your SMTP credentials and try again.",
+        )
+
+    now = datetime.now(timezone.utc)
+    now_iso = now.isoformat()
+    reply_entry: Dict[str, Any] = {
+        "subject": body.subject,
+        "message": body.message,
+        "sent_at": now_iso,
+        "sent_by": admin.get("username", "superadmin"),
+    }
+    existing_status = str(doc.get("status") or "pending")
+    next_status = (
+        "contacted"
+        if (body.mark_contacted and existing_status in ("pending", "rejected", "archived"))
+        else existing_status
+    )
+    replies_list: List[Dict[str, Any]] = list(doc.get("replies") or [])
+    replies_list.append(reply_entry)
+
+    db.demo_requests.update_one(
+        {"_id": oid},
+        {
+            "$set": {
+                "status": next_status,
+                "replies": replies_list,
+                "last_replied_at": now_iso,
+                "updated_at": now,
+            }
+        },
+    )
+
+    return {
+        "success": True,
+        "status": next_status,
+        "reply": reply_entry,
+        "replies": replies_list,
+        "last_replied_at": now_iso,
+    }
 
 
 @router.get("/tenants")
 async def list_tenants():
     """List all created companies / colleges."""
     db = get_db()
+    admin_by_tenant: Dict[str, Dict[str, Any]] = {}
+    for u in db.users.find({"role": "admin"}, {"_id": 0, "tenant_id": 1, "username": 1, "name": 1, "email": 1}):
+        tid_key = str(u.get("tenant_id") or "").strip().lower()
+        if tid_key and tid_key != "default" and tid_key not in admin_by_tenant:
+            admin_by_tenant[tid_key] = u
+
     tenants = []
     for doc in db.tenants.find({}, {"_id": 0}).sort("created_at", -1):
-        created = doc.get("created_at")
+        tid_key = str(doc.get("tenant_id") or "").strip().lower()
+        adm = admin_by_tenant.get(tid_key, {})
         tenants.append({
             **doc,
-            "created_at": created.isoformat() if isinstance(created, datetime) else str(created or ""),
+            "admin_name": doc.get("admin_name") or adm.get("name") or doc.get("org_name") or "",
+            "admin_username": doc.get("admin_username") or adm.get("username") or "",
+            "admin_email": doc.get("admin_email") or adm.get("email") or "",
+            "is_active": doc.get("is_active", True) is not False,
+            "created_at": _iso(doc.get("created_at")),
+            "updated_at": _iso(doc.get("updated_at")),
         })
     return {"success": True, "tenants": tenants}
 
@@ -130,6 +367,7 @@ async def create_tenant(body: CreateTenantRequest):
         "org_name": body.org_name.strip(),
         "org_type": body.org_type,
         "admin_username": body.admin_username,
+        "admin_name": body.admin_name.strip(),
         "admin_email": body.admin_email,
         "max_concurrent_bots": body.max_concurrent_bots,
         "is_active": True,
@@ -155,32 +393,129 @@ async def create_tenant(body: CreateTenantRequest):
             "org_name": tenant_doc["org_name"],
             "org_type": body.org_type,
             "admin_username": body.admin_username,
+            "admin_name": tenant_doc["admin_name"],
             "admin_email": body.admin_email,
             "max_concurrent_bots": body.max_concurrent_bots,
+            "is_active": True,
+        },
+    }
+
+
+@router.patch("/tenants/{tenant_id}")
+async def update_tenant(tenant_id: str, body: UpdateTenantRequest):
+    """Update organization details, bot limit, admin credentials, or active status."""
+    db = get_db()
+    tid = tenant_id.strip().lower()
+    if not tid or tid == "default":
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot edit default system tenant")
+
+    existing = db.tenants.find_one({"tenant_id": tid})
+    if not existing:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Organization not found")
+
+    now = datetime.now(timezone.utc)
+    old_admin_username = str(existing.get("admin_username") or "").strip()
+    admin_user = None
+    if old_admin_username:
+        admin_user = db.users.find_one({"tenant_id": tid, "username": old_admin_username, "role": "admin"})
+    if not admin_user:
+        admin_user = db.users.find_one({"tenant_id": tid, "role": "admin"})
+        if admin_user:
+            old_admin_username = str(admin_user.get("username") or "").strip()
+
+    tenant_updates: Dict[str, Any] = {"updated_at": now}
+    admin_updates: Dict[str, Any] = {"updated_at": now.isoformat()}
+
+    if body.org_name is not None:
+        tenant_updates["org_name"] = body.org_name
+    if body.org_type is not None:
+        tenant_updates["org_type"] = body.org_type
+    if body.max_concurrent_bots is not None:
+        tenant_updates["max_concurrent_bots"] = body.max_concurrent_bots
+    if body.is_active is not None:
+        tenant_updates["is_active"] = body.is_active
+    if body.admin_name is not None:
+        tenant_updates["admin_name"] = body.admin_name
+        admin_updates["name"] = body.admin_name
+    if body.admin_email is not None:
+        tenant_updates["admin_email"] = body.admin_email
+        admin_updates["email"] = body.admin_email
+
+    revoke_admin_sessions = False
+    if body.admin_username is not None and body.admin_username != old_admin_username:
+        if db.users.find_one({"tenant_id": tid, "username": body.admin_username}):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Admin username already exists in this organization",
+            )
+        tenant_updates["admin_username"] = body.admin_username
+        admin_updates["username"] = body.admin_username
+        revoke_admin_sessions = True
+
+    if body.admin_password is not None:
+        admin_updates["password_hash"] = hash_password(body.admin_password)
+        revoke_admin_sessions = True
+
+    db.tenants.update_one({"tenant_id": tid}, {"$set": tenant_updates})
+    if admin_user and len(admin_updates) > 1:
+        db.users.update_one(
+            {"tenant_id": tid, "username": old_admin_username, "role": "admin"},
+            {"$set": admin_updates},
+        )
+        if revoke_admin_sessions:
+            db.sessions.update_many(
+                {"tenant_id": tid, "username": old_admin_username, "is_revoked": False},
+                {"$set": {"is_revoked": True}},
+            )
+
+    next_is_active = body.is_active if body.is_active is not None else (existing.get("is_active", True) is not False)
+    if next_is_active is False:
+        db.sessions.update_many(
+            {"tenant_id": tid, "is_revoked": False},
+            {"$set": {"is_revoked": True}},
+        )
+        live_rows = list(db.live_exams.find({"tenant_id": tid, "is_live": True}, {"_id": 0, "username": 1, "session_id": 1}))
+        for row in live_rows:
+            uname = str(row.get("username") or "").strip()
+            sid = str(row.get("session_id") or "").strip()
+            if uname:
+                await stop_bot_worker_session(tid, uname)
+            if uname and sid:
+                end_exam_session(
+                    db,
+                    tid,
+                    uname,
+                    sid,
+                    completed=False,
+                    termination_reason="Organization deactivated by platform administrator.",
+                )
+            elif uname:
+                db.live_exams.update_many(
+                    {"tenant_id": tid, "username": uname, "is_live": True},
+                    {"$set": {"is_live": False, "status": "terminated", "updated_at": now.isoformat()}},
+                )
+
+    updated = db.tenants.find_one({"tenant_id": tid}, {"_id": 0}) or {}
+    return {
+        "success": True,
+        "tenant": {
+            **updated,
+            "admin_name": updated.get("admin_name") or (admin_user.get("name") if admin_user else "") or updated.get("org_name", ""),
+            "is_active": updated.get("is_active", True) is not False,
+            "created_at": _iso(updated.get("created_at")),
+            "updated_at": _iso(updated.get("updated_at")),
         },
     }
 
 
 @router.get("/settings")
 async def get_settings():
-    """Return effective platform settings and API keys for Super Admin."""
+    """Return effective platform settings with secrets masked and safe status flags."""
     eff = get_effective_settings()
     return {
         "success": True,
-        "settings": eff,
-        "secrets_status": {
-            "gemini_api_key": bool(eff.get("gemini_api_key")),
-            "openrouter_api_key": bool(eff.get("openrouter_api_key")),
-            "deepgram_api_key": bool(eff.get("deepgram_api_key")),
-            "smtp_configured": bool(eff.get("smtp_user") and eff.get("smtp_password")),
-            "zoom_configured": bool(eff.get("zoom_account_id") and eff.get("zoom_client_id") and eff.get("zoom_client_secret")),
-            "zoom_video_sdk_configured": bool(
-                (eff.get("zoom_video_sdk_key") and eff.get("zoom_video_sdk_secret"))
-                or (eff.get("zoom_client_id") and eff.get("zoom_client_secret"))
-            ),
-            "google_meet_configured": bool(eff.get("google_meet_client_id") and eff.get("google_meet_client_secret") and eff.get("google_meet_refresh_token")),
-            "ngrok_configured": bool(eff.get("public_base_url") or eff.get("ngrok_domain")),
-        },
+        "settings": mask_platform_settings(eff),
+        "secrets_status": build_secrets_status(eff),
     }
 
 
@@ -194,7 +529,12 @@ async def update_settings(
 
     saved = save_platform_settings(body, updated_by=admin.get("username", "superadmin"))
     await sync_bot_pool_max_concurrent(int(saved.get("bot_max_concurrent") or 5))
-    return {"success": True, "settings": saved, "message": "Platform settings and API keys saved successfully."}
+    return {
+        "success": True,
+        "settings": mask_platform_settings(saved),
+        "secrets_status": build_secrets_status(saved),
+        "message": "Platform settings and API keys saved successfully.",
+    }
 
 
 @router.post("/logo")
@@ -256,14 +596,27 @@ async def upload_brand_logo(
 class ZoomTestPayload(BaseModel):
     zoom_account_id: str = Field(..., min_length=2, max_length=120)
     zoom_client_id: str = Field(..., min_length=2, max_length=120)
-    zoom_client_secret: str = Field(..., min_length=2, max_length=200)
+    zoom_client_secret: str = Field(default="", max_length=200)
+
+
+class GoogleMeetTestPayload(BaseModel):
+    google_meet_client_id: str = Field(..., min_length=5, max_length=200)
+    google_meet_client_secret: str = Field(default="", max_length=200)
+    google_meet_refresh_token: str = Field(default="", max_length=400)
+
+
+class TeamsTestPayload(BaseModel):
+    teams_tenant_id: str = Field(..., min_length=4, max_length=120)
+    teams_client_id: str = Field(..., min_length=4, max_length=120)
+    teams_client_secret: str = Field(default="", max_length=250)
+    teams_organizer_user_id: str = Field(default="", max_length=180)
 
 
 class SmtpTestPayload(BaseModel):
     smtp_host: str = Field(default="smtp.gmail.com", min_length=2, max_length=120)
     smtp_port: int = Field(default=587, ge=1, le=65535)
     smtp_user: str = Field(..., min_length=3, max_length=160)
-    smtp_password: str = Field(..., min_length=2, max_length=200)
+    smtp_password: str = Field(default="", max_length=200)
     from_email: str = Field(default="", max_length=160)
     test_to_email: str = Field(default="", max_length=160)
 
@@ -273,12 +626,16 @@ async def test_smtp_settings(body: SmtpTestPayload):
     """Verify centralized SMTP credentials and optionally send a verification email."""
     from app.services.email_service import test_smtp_connection
 
+    eff = get_effective_settings()
+    pwd = body.smtp_password.strip() or str(eff.get("smtp_password") or "").strip()
+    if len(pwd) < 2:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="SMTP password is not configured.")
     try:
         return await test_smtp_connection(
             smtp_host=body.smtp_host,
             smtp_port=body.smtp_port,
             smtp_user=body.smtp_user,
-            smtp_password=body.smtp_password,
+            smtp_password=pwd,
             from_email=body.from_email,
             to_email=body.test_to_email,
         )
@@ -322,12 +679,16 @@ async def get_ngrok_status():
 @router.post("/zoom/test")
 async def test_zoom_connection(body: ZoomTestPayload):
     """Verify Zoom Server-to-Server OAuth credentials."""
+    eff = get_effective_settings()
+    secret = body.zoom_client_secret.strip() or str(eff.get("zoom_client_secret") or "").strip()
+    if len(secret) < 2:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Zoom Client Secret is not configured.")
     try:
         async with httpx.AsyncClient(timeout=12.0) as client:
             res = await client.post(
                 "https://zoom.us/oauth/token",
                 params={"grant_type": "account_credentials", "account_id": body.zoom_account_id.strip()},
-                auth=(body.zoom_client_id.strip(), body.zoom_client_secret.strip()),
+                auth=(body.zoom_client_id.strip(), secret),
             )
         if res.status_code == 200 and res.json().get("access_token"):
             return {"success": True, "message": f"Connected! Account: {body.zoom_account_id.strip()}"}
@@ -337,3 +698,40 @@ async def test_zoom_connection(body: ZoomTestPayload):
         raise
     except Exception as exc:
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=f"Zoom connection error: {exc}")
+
+
+@router.post("/google-meet/test")
+async def test_google_meet_connection(body: GoogleMeetTestPayload):
+    """Verify Google Workspace Meet REST OAuth credentials."""
+    eff = get_effective_settings()
+    secret = body.google_meet_client_secret.strip() or str(eff.get("google_meet_client_secret") or "").strip()
+    refresh_tok = body.google_meet_refresh_token.strip() or str(eff.get("google_meet_refresh_token") or "").strip()
+    if len(secret) < 2:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Google Meet Client Secret is not configured.")
+    if len(refresh_tok) < 5:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Google Meet Refresh Token is not configured.")
+    try:
+        await exchange_google_meet_access_token(body.google_meet_client_id.strip(), secret, refresh_tok)
+        return {"success": True, "message": "Connected! Google Meet OAuth token verified."}
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Google Meet connection failed: {exc}")
+
+
+@router.post("/teams/test")
+async def test_teams_connection(body: TeamsTestPayload):
+    """Verify Microsoft Entra ID client-credentials & Graph token for Microsoft Teams Auto-Create."""
+    eff = get_effective_settings()
+    secret = body.teams_client_secret.strip() or str(eff.get("teams_client_secret") or "").strip()
+    organizer_id = body.teams_organizer_user_id.strip() or str(eff.get("teams_organizer_user_id") or "").strip()
+    if len(secret) < 4:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Teams Client Secret is not configured.")
+    if not organizer_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Teams Organizer User ID / Email is required.")
+    try:
+        await exchange_teams_access_token(body.teams_tenant_id.strip(), body.teams_client_id.strip(), secret)
+        return {
+            "success": True,
+            "message": f"Connected! Entra token verified for organizer: {organizer_id}",
+        }
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Teams connection failed: {exc}")

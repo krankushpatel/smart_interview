@@ -30,6 +30,7 @@ from app.services.meeting_service import (
     create_open_google_meet,
     create_zoom_meeting,
     is_google_meet_api_configured,
+    is_teams_api_configured,
     is_zoom_oauth_configured,
     send_bot_chat_notice,
     stop_bot_worker_session,
@@ -163,12 +164,12 @@ class TenantExamSettingsPayload(BaseModel):
 
 
 @router.get("/me")
-async def admin_profile(admin: dict = Depends(require_admin)):
+def admin_profile(admin: dict = Depends(require_admin)):
     return {"success": True, "admin": admin}
 
 
 @router.get("/dashboard-stats")
-async def dashboard_stats(admin: dict = Depends(require_admin)):
+def dashboard_stats(admin: dict = Depends(require_admin)):
     db = get_db()
     tid = admin["tenant_id"]
     subs = list(db.submissions.find({"tenant_id": tid}, {"_id": 0, "score": 1}))
@@ -190,7 +191,7 @@ async def dashboard_stats(admin: dict = Depends(require_admin)):
 
 # ─── STUDENTS (Tenant-Isolated) ─────────────────────────────────────────────
 @router.get("/students")
-async def list_students(admin: dict = Depends(require_admin)):
+def list_students(admin: dict = Depends(require_admin)):
     db = get_db()
     tid = admin["tenant_id"]
     students = list(
@@ -244,14 +245,14 @@ async def create_student(body: CreateStudentRequest, admin: dict = Depends(requi
 
 
 @router.get("/students/{username}/profile")
-async def get_student_profile(username: str, admin: dict = Depends(require_admin)):
+def get_student_profile(username: str, admin: dict = Depends(require_admin)):
     db = get_db()
     data = get_student_full_profile(db, admin["tenant_id"], username)
     return {"success": True, **data}
 
 
 @router.put("/students/{username}")
-async def update_student(username: str, body: UpdateStudentRequest, admin: dict = Depends(require_admin)):
+def update_student(username: str, body: UpdateStudentRequest, admin: dict = Depends(require_admin)):
     db = get_db()
     tid = admin["tenant_id"]
     updated = update_student_record(
@@ -276,12 +277,12 @@ async def update_student(username: str, body: UpdateStudentRequest, admin: dict 
 
 
 @router.post("/students/{username}/reset")
-async def reset_student_attempts(username: str, admin: dict = Depends(require_admin)):
+def reset_student_attempts(username: str, admin: dict = Depends(require_admin)):
     db = get_db()
     tid = admin["tenant_id"]
     res = db.users.update_one(
         {"tenant_id": tid, "username": username, "role": "student"},
-        {"$set": {"attempts_taken": 0, "is_terminated": False}},
+        {"$set": {"attempts_taken": 0, "is_terminated": False, "termination_reason": "", "terminated_at": ""}},
     )
     if res.matched_count == 0:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Student not found in your organization")
@@ -289,7 +290,7 @@ async def reset_student_attempts(username: str, admin: dict = Depends(require_ad
 
 
 @router.delete("/students/{username}")
-async def delete_student(username: str, admin: dict = Depends(require_admin)):
+def delete_student(username: str, admin: dict = Depends(require_admin)):
     db = get_db()
     delete_student_record(db, admin["tenant_id"], username)
     return {"success": True, "message": f"Deleted student {username}"}
@@ -297,7 +298,7 @@ async def delete_student(username: str, admin: dict = Depends(require_admin)):
 
 # ─── QUESTIONS (Tenant-Isolated) ────────────────────────────────────────────
 @router.get("/questions")
-async def list_questions(
+def list_questions(
     group_id: Optional[str] = Query(default=None, max_length=64),
     admin: dict = Depends(require_admin),
 ):
@@ -386,14 +387,14 @@ async def update_question(
 
 
 @router.delete("/questions/{question_id}")
-async def delete_question(question_id: int, admin: dict = Depends(require_admin)):
+def delete_question(question_id: int, admin: dict = Depends(require_admin)):
     db = get_db()
     delete_question_record(db, admin["tenant_id"], question_id)
     return {"success": True}
 
 
 @router.post("/questions/availability")
-async def question_availability(body: QuestionAvailabilityPayload, admin: dict = Depends(require_admin)):
+def question_availability(body: QuestionAvailabilityPayload, admin: dict = Depends(require_admin)):
     """Return available question counts (total, easy/L1, medium/L2, hard/L3) for the chosen categories & scope."""
     db = get_db()
     tid = admin["tenant_id"]
@@ -424,14 +425,14 @@ async def question_availability(body: QuestionAvailabilityPayload, admin: dict =
 
 # ─── CATEGORIES & CLASSES (Tenant-Isolated) ─────────────────────────────────
 @router.get("/categories")
-async def list_categories(admin: dict = Depends(require_admin)):
+def list_categories(admin: dict = Depends(require_admin)):
     db = get_db()
     rows = [d["name"] for d in db.categories.find({"tenant_id": admin["tenant_id"]}, {"_id": 0, "name": 1}).sort("name", 1)]
     return {"success": True, "categories": rows}
 
 
 @router.get("/categories/scoped")
-async def list_scoped_categories(
+def list_scoped_categories(
     group_id: Optional[str] = Query(default=None, max_length=64),
     admin: dict = Depends(require_admin),
 ):
@@ -441,7 +442,7 @@ async def list_scoped_categories(
 
 
 @router.post("/categories", status_code=status.HTTP_201_CREATED)
-async def add_category(body: NamePayload, admin: dict = Depends(require_admin)):
+def add_category(body: NamePayload, admin: dict = Depends(require_admin)):
     db = get_db()
     name = body.name.strip()
     db.categories.update_one(
@@ -453,21 +454,21 @@ async def add_category(body: NamePayload, admin: dict = Depends(require_admin)):
 
 
 @router.delete("/categories/{name}")
-async def delete_category(name: str, admin: dict = Depends(require_admin)):
+def delete_category(name: str, admin: dict = Depends(require_admin)):
     db = get_db()
     db.categories.delete_one({"tenant_id": admin["tenant_id"], "name": name})
     return {"success": True}
 
 
 @router.get("/classes")
-async def list_classes(admin: dict = Depends(require_admin)):
+def list_classes(admin: dict = Depends(require_admin)):
     db = get_db()
     rows = [d["name"] for d in db.classes.find({"tenant_id": admin["tenant_id"]}, {"_id": 0, "name": 1}).sort("name", 1)]
     return {"success": True, "classes": rows}
 
 
 @router.post("/classes", status_code=status.HTTP_201_CREATED)
-async def add_class(body: NamePayload, admin: dict = Depends(require_admin)):
+def add_class(body: NamePayload, admin: dict = Depends(require_admin)):
     db = get_db()
     name = body.name.strip()
     db.classes.update_one(
@@ -480,14 +481,14 @@ async def add_class(body: NamePayload, admin: dict = Depends(require_admin)):
 
 # ─── TIMETABLE & TENANT EXAM SETTINGS ───────────────────────────────────────
 @router.get("/timetable")
-async def get_timetables(admin: dict = Depends(require_admin)):
+def get_timetables(admin: dict = Depends(require_admin)):
     db = get_db()
     rows = list(db.timetables.find({"tenant_id": admin["tenant_id"]}, {"_id": 0}))
     return {"success": True, "timetables": rows}
 
 
 @router.get("/timetable/{target_id}")
-async def get_single_timetable(target_id: str, admin: dict = Depends(require_admin)):
+def get_single_timetable(target_id: str, admin: dict = Depends(require_admin)):
     db = get_db()
     row = db.timetables.find_one({"tenant_id": admin["tenant_id"], "target_id": target_id}, {"_id": 0})
     return {"success": True, "timetable": row}
@@ -517,6 +518,7 @@ async def _save_and_dispatch_timetable_target(
     can_auto = (
         (provider == "zoom" and is_zoom_oauth_configured())
         or (provider == "google_meet" and is_google_meet_api_configured())
+        or (provider == "teams" and is_teams_api_configured())
     )
     want_auto = (
         bool(can_auto and not explicit_link)
@@ -630,20 +632,27 @@ async def bulk_set_timetables(body: BulkTimetablePayload, admin: dict = Depends(
         if not exists:
             failed.append({"username": uname, "reason": "Student not found in your organization"})
             continue
-        res = await _save_and_dispatch_timetable_target(
-            db=db,
-            tid=tid,
-            admin=admin,
-            target_id=uname,
-            start_time=body.start_time,
-            end_time=body.end_time,
-            topics=body.topics,
-            is_active=body.is_active,
-            conferencing_provider=body.conferencing_provider,
-            meeting_link=body.meeting_link,
-            send_email=body.send_email,
-            use_auto_create_room=body.use_auto_create_room,
-        )
+        try:
+            res = await _save_and_dispatch_timetable_target(
+                db=db,
+                tid=tid,
+                admin=admin,
+                target_id=uname,
+                start_time=body.start_time,
+                end_time=body.end_time,
+                topics=body.topics,
+                is_active=body.is_active,
+                conferencing_provider=body.conferencing_provider,
+                meeting_link=body.meeting_link,
+                send_email=body.send_email,
+                use_auto_create_room=body.use_auto_create_room,
+            )
+        except HTTPException as exc:
+            failed.append({"username": uname, "reason": str(exc.detail or f"HTTP {exc.status_code}")})
+            continue
+        except Exception as exc:
+            failed.append({"username": uname, "reason": str(exc)})
+            continue
         scheduled.append(uname)
         total_emails += int(res.get("emails_sent") or 0)
         total_recipients += int(res.get("recipients_count") or 0)
@@ -660,7 +669,8 @@ async def bulk_set_timetables(body: BulkTimetablePayload, admin: dict = Depends(
 
 
 @router.delete("/timetable/{target_id}")
-async def remove_timetable(target_id: str, admin: dict = Depends(require_admin)):
+@router.delete("/timetable/{target_id}")
+def remove_timetable(target_id: str, admin: dict = Depends(require_admin)):
     db = get_db()
     delete_timetable_record(db, admin["tenant_id"], target_id)
     return {"success": True}
@@ -684,7 +694,7 @@ def _default_tenant_exam_settings() -> dict:
 
 
 @router.get("/exam-settings")
-async def get_tenant_exam_settings(admin: dict = Depends(require_admin)):
+def get_tenant_exam_settings(admin: dict = Depends(require_admin)):
     db = get_db()
     tid = admin["tenant_id"]
     defaults = _default_tenant_exam_settings()
@@ -697,13 +707,14 @@ async def get_tenant_exam_settings(admin: dict = Depends(require_admin)):
         "capabilities": {
             "zoom_auto": is_zoom_oauth_configured(),
             "google_meet_auto": is_google_meet_api_configured(),
+            "teams_auto": is_teams_api_configured(),
             "smtp_configured": is_smtp_configured(),
         },
     }
 
 
 @router.put("/exam-settings")
-async def save_tenant_exam_settings(body: TenantExamSettingsPayload, admin: dict = Depends(require_admin)):
+def save_tenant_exam_settings(body: TenantExamSettingsPayload, admin: dict = Depends(require_admin)):
     if body.excellent_score_threshold < body.pass_score_threshold:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -721,7 +732,7 @@ async def save_tenant_exam_settings(body: TenantExamSettingsPayload, admin: dict
 
 
 @router.delete("/exam-settings")
-async def reset_tenant_exam_settings(admin: dict = Depends(require_admin)):
+def reset_tenant_exam_settings(admin: dict = Depends(require_admin)):
     """Reset organization settings back to platform defaults."""
     db = get_db()
     db.tenant_settings.delete_one({"tenant_id": admin["tenant_id"]})
@@ -734,21 +745,25 @@ async def reset_tenant_exam_settings(admin: dict = Depends(require_admin)):
 
 # ─── SUBMISSIONS & LIVE TRACKING (Tenant-Isolated) ──────────────────────────
 @router.get("/submissions")
-async def list_submissions(admin: dict = Depends(require_admin)):
+def list_submissions(admin: dict = Depends(require_admin)):
     db = get_db()
     rows = list(db.submissions.find({"tenant_id": admin["tenant_id"]}, {"_id": 0}).sort("submitted_at", -1))
     return {"success": True, "submissions": rows}
 
 
 @router.get("/live-exams")
-async def list_live_exams(admin: dict = Depends(require_admin)):
+def list_live_exams(admin: dict = Depends(require_admin)):
+    from app.services.exam_session_service import cleanup_stale_live_exams
+
     db = get_db()
-    rows = list(db.live_exams.find({"tenant_id": admin["tenant_id"], "is_live": True}, {"_id": 0}))
+    tid = admin["tenant_id"]
+    cleanup_stale_live_exams(db, tenant_id=tid, notify_admin=False)
+    rows = list(db.live_exams.find({"tenant_id": tid, "is_live": True}, {"_id": 0}))
     return {"success": True, "exams": rows}
 
 
 @router.get("/live-exams/{username}/logs")
-async def get_live_exam_logs(
+def get_live_exam_logs(
     username: str,
     session_id: Optional[str] = Query(default=None),
     admin: dict = Depends(require_admin),
@@ -781,7 +796,7 @@ async def terminate_live_exam(username: str, admin: dict = Depends(require_admin
     from app.realtime.webrtc_signaling import signaling_manager
 
     db = get_db()
-    force_terminate_live_exam(db, admin["tenant_id"], username)
+    await asyncio.to_thread(force_terminate_live_exam, db, admin["tenant_id"], username)
     await stop_bot_worker_session(admin["tenant_id"], username)
     await signaling_manager.unregister_bot(admin["tenant_id"], username)
     return {"success": True, "message": f"Terminated live exam for {username}"}
@@ -807,7 +822,7 @@ async def send_live_proctor_message(
 
 
 @router.get("/attempts/{username}/{session_id}")
-async def get_attempt_preview(username: str, session_id: str, admin: dict = Depends(require_admin)):
+def get_attempt_preview(username: str, session_id: str, admin: dict = Depends(require_admin)):
     db = get_db()
     details = get_attempt_full_details(db, admin["tenant_id"], username, session_id)
     return {"success": True, **details}
@@ -826,7 +841,7 @@ async def re_evaluate_student_attempt(
 
 # ─── BULK IMPORT (CSV / Excel for Students & Questions, Tenant-Isolated) ─────
 @router.get("/bulk-import/templates/{kind}")
-async def download_bulk_template(
+def download_bulk_template(
     kind: Literal["students", "questions"],
     admin: dict = Depends(require_admin),
 ):
@@ -848,7 +863,8 @@ async def bulk_import_students(
     raw_bytes = await file.read()
     db = get_db()
     tid = admin["tenant_id"]
-    res = bulk_import_students_records(
+    res = await asyncio.to_thread(
+        bulk_import_students_records,
         db=db,
         tenant_id=tid,
         raw_bytes=raw_bytes,
@@ -861,7 +877,7 @@ async def bulk_import_students(
     emails_sent = 0
     smtp_ready = is_smtp_configured()
     if send_email and smtp_ready and created_students:
-        org_name, reply_to = _resolve_org_email_meta(db, tid, admin)
+        org_name, reply_to = await asyncio.to_thread(_resolve_org_email_meta, db, tid, admin)
         sem = asyncio.Semaphore(10)
 
         async def _send_one(item: dict) -> bool:
@@ -896,7 +912,8 @@ async def bulk_import_questions(
 ):
     raw_bytes = await file.read()
     db = get_db()
-    return bulk_import_questions_records(
+    return await asyncio.to_thread(
+        bulk_import_questions_records,
         db=db,
         tenant_id=admin["tenant_id"],
         raw_bytes=raw_bytes,

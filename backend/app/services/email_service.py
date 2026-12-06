@@ -197,11 +197,13 @@ async def send_schedule_email_async(
 
     t_q = quote(tenant_id or "")
     u_q = quote(username or "")
-    face_url = (
-        f"{base_url}/meetings/face-register-page?tenant_id={t_q}&username={u_q}"
-        if (tenant_id and username)
-        else f"{base_url}/student"
-    )
+    if tenant_id and username:
+        from app.services.meeting_service import sign_face_page_token
+
+        tok_q = quote(sign_face_page_token(tenant_id.strip().lower(), username.strip()))
+        face_url = f"{base_url}/meetings/face-register-page?tenant_id={t_q}&username={u_q}&token={tok_q}"
+    else:
+        face_url = f"{base_url}/student"
     launcher_url = (
         f"{base_url}/student"
         if provider == "web_portal"
@@ -362,11 +364,13 @@ async def send_student_credentials_email_async(
     base_url = get_public_base_url().rstrip("/")
     t_q = quote(tenant_id or "")
     u_q = quote(username or "")
-    face_url = (
-        f"{base_url}/meetings/face-register-page?tenant_id={t_q}&username={u_q}"
-        if (tenant_id and username)
-        else f"{base_url}/student"
-    )
+    if tenant_id and username:
+        from app.services.meeting_service import sign_face_page_token
+
+        tok_q = quote(sign_face_page_token(tenant_id.strip().lower(), username.strip()))
+        face_url = f"{base_url}/meetings/face-register-page?tenant_id={t_q}&username={u_q}&token={tok_q}"
+    else:
+        face_url = f"{base_url}/student"
     portal_url = f"{base_url}/login"
 
     subject = f"Your Interview Portal Credentials & Face ID Setup ({org_name})"

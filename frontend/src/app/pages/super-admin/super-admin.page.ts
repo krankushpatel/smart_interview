@@ -8,6 +8,13 @@ import { AuthService } from '../../services/auth.service';
 import { BrandService } from '../../services/brand.service';
 import { RefreshService } from '../../services/refresh.service';
 
+interface DemoReplyRow {
+  subject: string;
+  message: string;
+  sent_at: string;
+  sent_by?: string;
+}
+
 interface DemoRequestRow {
   id: string;
   name: string;
@@ -15,6 +22,9 @@ interface DemoRequestRow {
   description: string;
   status: string;
   created_at: string;
+  updated_at?: string;
+  last_replied_at?: string;
+  replies?: DemoReplyRow[];
 }
 
 interface TenantRow {
@@ -22,9 +32,20 @@ interface TenantRow {
   org_name: string;
   org_type: string;
   admin_username: string;
+  admin_name?: string;
   admin_email: string;
   max_concurrent_bots: number;
+  is_active?: boolean;
   created_at?: string;
+  updated_at?: string;
+}
+
+interface BotSummary {
+  active_bots: number;
+  total_allotted_bots: number;
+  pool_max_concurrent: number;
+  active_organizations: number;
+  worker_online: boolean;
 }
 
 @Component({
@@ -44,9 +65,17 @@ export class SuperAdminPage implements OnInit, OnDestroy {
   activeTab: 'overview' | 'company' | 'settings' = 'overview';
   sidebarOpen = false;
   demoRequests: DemoRequestRow[] = [];
+  demoFilterTab: 'new_request' | 'completed' | 'rejected' | 'all' = 'new_request';
   tenants: TenantRow[] = [];
   publicConfig: any = null;
-  healthInfo: any = null;
+  botSummary: BotSummary = {
+    active_bots: 0,
+    total_allotted_bots: 0,
+    pool_max_concurrent: 5,
+    active_organizations: 0,
+    worker_online: false,
+  };
+  botSummaryLoaded = false;
   loading = false;
 
   // Platform Settings (editable overrides + API Keys)
@@ -67,6 +96,7 @@ export class SuperAdminPage implements OnInit, OnDestroy {
     bot_silence_timeout_sec: 25,
     bot_warn_before_sec: 60,
     bot_candidate_wait_timeout_sec: 300,
+    zoom_bot_join_as_host: false,
     single_session_per_user: false,
     demo_notify_email: '',
     gemini_api_key: '',
@@ -88,13 +118,22 @@ export class SuperAdminPage implements OnInit, OnDestroy {
     google_meet_client_id: '',
     google_meet_client_secret: '',
     google_meet_refresh_token: '',
+    teams_tenant_id: '',
+    teams_client_id: '',
+    teams_client_secret: '',
+    teams_organizer_user_id: '',
     custom_providers: [] as any[],
   };
   showKeys: Record<string, boolean> = {};
+  clearSecrets: Record<string, boolean> = {};
   secretsStatus: any = {};
   savingSettings = false;
   zoomTesting = false;
   zoomTestResult: { success: boolean; message: string } | null = null;
+  googleMeetTesting = false;
+  googleMeetTestResult: { success: boolean; message: string } | null = null;
+  teamsTesting = false;
+  teamsTestResult: { success: boolean; message: string } | null = null;
   smtpTesting = false;
   smtpTestResult: { success: boolean; message: string } | null = null;
   ngrokChecking = false;
@@ -118,7 +157,19 @@ export class SuperAdminPage implements OnInit, OnDestroy {
     return parts[parts.length - 1] || 'Interviewer.png';
   }
 
-  // Create Company / College form
+  // Demo Reply Modal
+  showDemoReplyModal = false;
+  replyTargetReq: DemoRequestRow | null = null;
+  replySubject = '';
+  replyMessage = '';
+  replyMarkContacted = true;
+  replySending = false;
+  replyErr = '';
+  demoActionMsg = '';
+  expandedReplies: Record<string, boolean> = {};
+
+  // Create Company / College modal form
+  showCreateTenantModal = false;
   tenantId = '';
   orgName = '';
   orgType: 'company' | 'college' | 'institute' | 'other' = 'company';
@@ -126,13 +177,85 @@ export class SuperAdminPage implements OnInit, OnDestroy {
   adminName = '';
   adminEmail = '';
   adminPassword = '';
+  showCreateAdminPassword = false;
   maxConcurrentBots = 5;
   creating = false;
-  createMsg = '';
   createErr = '';
+  tenantActionMsg = '';
 
-  get pendingDemosCount(): number {
-    return this.demoRequests.filter((r) => r.status === 'pending').length;
+  // Edit Company / College modal form
+  showEditTenantModal = false;
+  editTenantId = '';
+  editOrgName = '';
+  editOrgType: 'company' | 'college' | 'institute' | 'other' = 'company';
+  editMaxConcurrentBots = 5;
+  editIsActive = true;
+  editAdminUsername = '';
+  editAdminName = '';
+  editAdminEmail = '';
+  editAdminPassword = '';
+  showEditAdminPassword = false;
+  savingTenant = false;
+  editTenantErr = '';
+
+  get activeTenantsCount(): number {
+    return this.tenants.filter((t) => t.is_active !== false).length;
+  }
+
+  get inactiveTenantsCount(): number {
+    return this.tenants.length - this.activeTenantsCount;
+  }
+
+  get displayedAllottedBots(): number {
+    if (this.botSummaryLoaded) {
+      return this.botSummary.total_allotted_bots;
+    }
+    return this.tenants
+      .filter((t) => t.is_active !== false)
+      .reduce((sum, t) => sum + Number(t.max_concurrent_bots || 0), 0);
+  }
+
+  get newDemoRequestsCount(): number {
+    return this.demoRequests.filter((r) => (r.status || 'pending') === 'pending').length;
+  }
+
+  get completedDemoRequestsCount(): number {
+    return this.demoRequests.filter((r) => r.status === 'contacted' || r.status === 'converted').length;
+  }
+
+  get rejectedDemoRequestsCount(): number {
+    return this.demoRequests.filter((r) => r.status === 'rejected').length;
+  }
+
+  get filteredDemoRequests(): DemoRequestRow[] {
+    switch (this.demoFilterTab) {
+      case 'new_request':
+        return this.demoRequests.filter((r) => (r.status || 'pending') === 'pending');
+      case 'completed':
+        return this.demoRequests.filter((r) => r.status === 'contacted' || r.status === 'converted');
+      case 'rejected':
+        return this.demoRequests.filter((r) => r.status === 'rejected');
+      case 'all':
+      default:
+        return this.demoRequests;
+    }
+  }
+
+  getDemoStatusLabel(status: string): string {
+    switch (status) {
+      case 'pending':
+        return 'New Request';
+      case 'contacted':
+        return 'Contacted';
+      case 'converted':
+        return 'Converted';
+      case 'rejected':
+        return 'Rejected';
+      case 'archived':
+        return 'Archived';
+      default:
+        return status || 'New Request';
+    }
   }
 
   async ngOnInit(): Promise<void> {
@@ -150,19 +273,29 @@ export class SuperAdminPage implements OnInit, OnDestroy {
     this.loading = true;
     this.refreshService.setRefreshing(true);
     try {
-      const [demosRes, tenantsRes, cfgRes, healthRes, saSettingsRes] = await Promise.all([
+      const [demosRes, tenantsRes, cfgRes, botRes, saSettingsRes] = await Promise.all([
         lastValueFrom(this.http.get<{ requests: DemoRequestRow[] }>(`${environment.apiUrl}/api/super-admin/demo-requests`)),
         lastValueFrom(this.http.get<{ tenants: TenantRow[] }>(`${environment.apiUrl}/api/super-admin/tenants`)),
         lastValueFrom(this.http.get<any>(`${environment.apiUrl}/config/public`)).catch(() => null),
-        lastValueFrom(this.http.get<any>(`${environment.apiUrl}/health`)).catch(() => null),
+        lastValueFrom(this.http.get<BotSummary & { success: boolean }>(`${environment.apiUrl}/api/super-admin/bots/summary`)).catch(() => null),
         lastValueFrom(this.http.get<any>(`${environment.apiUrl}/api/super-admin/settings`)).catch(() => null),
       ]);
       this.demoRequests = demosRes.requests || [];
       this.tenants = tenantsRes.tenants || [];
       this.publicConfig = cfgRes;
-      this.healthInfo = healthRes;
+      if (botRes?.success) {
+        this.botSummary = {
+          active_bots: Number(botRes.active_bots || 0),
+          total_allotted_bots: Number(botRes.total_allotted_bots || 0),
+          pool_max_concurrent: Number(botRes.pool_max_concurrent || 5),
+          active_organizations: Number(botRes.active_organizations || 0),
+          worker_online: Boolean(botRes.worker_online),
+        };
+        this.botSummaryLoaded = true;
+      }
       if (saSettingsRes?.settings) {
         this.platformSettings = { ...this.platformSettings, ...saSettingsRes.settings };
+        this.clearSecrets = {};
       }
       if (saSettingsRes?.secrets_status) {
         this.secretsStatus = saSettingsRes.secrets_status;
@@ -186,8 +319,89 @@ export class SuperAdminPage implements OnInit, OnDestroy {
     }
   }
 
+  openDemoReplyModal(req: DemoRequestRow): void {
+    this.replyTargetReq = req;
+    const appTitle = (this.platformSettings.app_name || this.brand.appName || 'AI Interview Platform').trim();
+    this.replySubject = `Re: Your Demo Request - ${appTitle}`;
+    this.replyMessage = `Hello ${req.name},\n\n`;
+    this.replyMarkContacted = true;
+    this.replyErr = '';
+    this.showDemoReplyModal = true;
+  }
+
+  closeDemoReplyModal(): void {
+    if (this.replySending) return;
+    this.showDemoReplyModal = false;
+    this.replyTargetReq = null;
+    this.replyErr = '';
+  }
+
+  toggleReplyHistory(reqId: string): void {
+    this.expandedReplies[reqId] = !this.expandedReplies[reqId];
+  }
+
+  async sendDemoReply(): Promise<void> {
+    if (!this.replyTargetReq) return;
+    this.replyErr = '';
+    this.demoActionMsg = '';
+    const subject = this.replySubject.trim();
+    const message = this.replyMessage.trim();
+    if (subject.length < 2 || message.length < 2) {
+      this.replyErr = 'Please enter both a subject and message.';
+      return;
+    }
+
+    this.replySending = true;
+    try {
+      const target = this.replyTargetReq;
+      const res = await lastValueFrom(
+        this.http.post<{
+          success: boolean;
+          status: string;
+          replies: DemoReplyRow[];
+          last_replied_at: string;
+        }>(`${environment.apiUrl}/api/super-admin/demo-requests/${target.id}/reply`, {
+          subject,
+          message,
+          mark_contacted: this.replyMarkContacted,
+        })
+      );
+      target.status = res.status;
+      target.replies = res.replies || [];
+      target.last_replied_at = res.last_replied_at;
+      this.expandedReplies[target.id] = true;
+      this.showDemoReplyModal = false;
+      this.replyTargetReq = null;
+      this.demoActionMsg = `Reply sent to ${target.email}.`;
+    } catch (err: any) {
+      this.replyErr = err?.error?.detail?.[0]?.msg || err?.error?.detail || 'Failed to send reply email.';
+    } finally {
+      this.replySending = false;
+    }
+  }
+
+  openCreateTenantModal(): void {
+    this.tenantId = '';
+    this.orgName = '';
+    this.orgType = 'company';
+    this.adminUsername = '';
+    this.adminName = '';
+    this.adminEmail = '';
+    this.adminPassword = '';
+    this.showCreateAdminPassword = false;
+    this.maxConcurrentBots = 5;
+    this.createErr = '';
+    this.showCreateTenantModal = true;
+  }
+
+  closeCreateTenantModal(): void {
+    if (this.creating) return;
+    this.showCreateTenantModal = false;
+    this.createErr = '';
+  }
+
   async createTenant(): Promise<void> {
-    this.createMsg = '';
+    this.tenantActionMsg = '';
     this.createErr = '';
     if (!this.tenantId.trim() || !this.orgName.trim() || !this.adminUsername.trim() || !this.adminEmail.trim() || this.adminPassword.length < 6) {
       this.createErr = 'Fill all fields (password minimum 6 characters).';
@@ -208,13 +422,8 @@ export class SuperAdminPage implements OnInit, OnDestroy {
           max_concurrent_bots: this.maxConcurrentBots,
         })
       );
-      this.createMsg = `Created "${res.tenant.org_name}" (Organization ID: ${res.tenant.tenant_id}, Admin: ${res.tenant.admin_username})`;
-      this.tenantId = '';
-      this.orgName = '';
-      this.adminUsername = '';
-      this.adminName = '';
-      this.adminEmail = '';
-      this.adminPassword = '';
+      this.showCreateTenantModal = false;
+      this.tenantActionMsg = `Created "${res.tenant.org_name}" (Org ID: ${res.tenant.tenant_id}, Admin: ${res.tenant.admin_username})`;
       await this.refreshAll();
     } catch (err: any) {
       this.createErr = err?.error?.detail?.[0]?.msg || err?.error?.detail || 'Failed to create organization.';
@@ -223,8 +432,95 @@ export class SuperAdminPage implements OnInit, OnDestroy {
     }
   }
 
+  openEditTenantModal(t: TenantRow): void {
+    this.editTenantId = t.tenant_id;
+    this.editOrgName = t.org_name || '';
+    const allowedTypes = ['company', 'college', 'institute', 'other'];
+    this.editOrgType = (allowedTypes.includes(t.org_type) ? t.org_type : 'company') as
+      | 'company'
+      | 'college'
+      | 'institute'
+      | 'other';
+    this.editMaxConcurrentBots = Number(t.max_concurrent_bots || 5);
+    this.editIsActive = t.is_active !== false;
+    this.editAdminUsername = t.admin_username || '';
+    this.editAdminName = t.admin_name || t.org_name || '';
+    this.editAdminEmail = t.admin_email || '';
+    this.editAdminPassword = '';
+    this.showEditAdminPassword = false;
+    this.editTenantErr = '';
+    this.showEditTenantModal = true;
+  }
+
+  closeEditTenantModal(): void {
+    if (this.savingTenant) return;
+    this.showEditTenantModal = false;
+    this.editTenantErr = '';
+  }
+
+  async saveTenantEdits(): Promise<void> {
+    this.editTenantErr = '';
+    this.tenantActionMsg = '';
+    if (
+      this.editOrgName.trim().length < 2 ||
+      this.editAdminUsername.trim().length < 2 ||
+      this.editAdminName.trim().length < 2 ||
+      this.editAdminEmail.trim().length < 5
+    ) {
+      this.editTenantErr = 'Organization name, admin username, display name, and email are required.';
+      return;
+    }
+    const botsNum = Number(this.editMaxConcurrentBots);
+    if (!Number.isFinite(botsNum) || botsNum < 1 || botsNum > 50) {
+      this.editTenantErr = 'Max concurrent bots must be between 1 and 50.';
+      return;
+    }
+    if (this.editAdminPassword && this.editAdminPassword.length < 6) {
+      this.editTenantErr = 'New admin password must be at least 6 characters (or leave blank to keep current).';
+      return;
+    }
+
+    this.savingTenant = true;
+    try {
+      const payload: Record<string, any> = {
+        org_name: this.editOrgName.trim(),
+        org_type: this.editOrgType,
+        max_concurrent_bots: Math.round(botsNum),
+        is_active: this.editIsActive,
+        admin_username: this.editAdminUsername.trim(),
+        admin_name: this.editAdminName.trim(),
+        admin_email: this.editAdminEmail.trim(),
+      };
+      if (this.editAdminPassword) {
+        payload['admin_password'] = this.editAdminPassword;
+      }
+
+      const res = await lastValueFrom(
+        this.http.patch<{ success: boolean; tenant: TenantRow }>(
+          `${environment.apiUrl}/api/super-admin/tenants/${encodeURIComponent(this.editTenantId)}`,
+          payload
+        )
+      );
+      this.showEditTenantModal = false;
+      this.tenantActionMsg = `Updated "${res.tenant.org_name}" (${res.tenant.is_active !== false ? 'Active' : 'Inactive'}).`;
+      await this.refreshAll();
+    } catch (err: any) {
+      this.editTenantErr = err?.error?.detail?.[0]?.msg || err?.error?.detail || 'Failed to update organization.';
+    } finally {
+      this.savingTenant = false;
+    }
+  }
+
   toggleKey(field: string): void {
     this.showKeys[field] = !this.showKeys[field];
+  }
+
+  toggleClearSecret(field: string): void {
+    const next = !this.clearSecrets[field];
+    this.clearSecrets[field] = next;
+    if (next && field in this.platformSettings) {
+      this.platformSettings[field] = '';
+    }
   }
 
   async testZoomConnection(): Promise<void> {
@@ -243,6 +539,45 @@ export class SuperAdminPage implements OnInit, OnDestroy {
       this.zoomTestResult = { success: false, message: err?.error?.detail || 'Zoom connection failed.' };
     } finally {
       this.zoomTesting = false;
+    }
+  }
+
+  async testGoogleMeetConnection(): Promise<void> {
+    this.googleMeetTesting = true;
+    this.googleMeetTestResult = null;
+    try {
+      const res = await lastValueFrom(
+        this.http.post<{ success: boolean; message: string }>(`${environment.apiUrl}/api/super-admin/google-meet/test`, {
+          google_meet_client_id: this.platformSettings.google_meet_client_id,
+          google_meet_client_secret: this.platformSettings.google_meet_client_secret,
+          google_meet_refresh_token: this.platformSettings.google_meet_refresh_token,
+        })
+      );
+      this.googleMeetTestResult = { success: true, message: res.message || 'Connected!' };
+    } catch (err: any) {
+      this.googleMeetTestResult = { success: false, message: err?.error?.detail || 'Google Meet connection failed.' };
+    } finally {
+      this.googleMeetTesting = false;
+    }
+  }
+
+  async testTeamsConnection(): Promise<void> {
+    this.teamsTesting = true;
+    this.teamsTestResult = null;
+    try {
+      const res = await lastValueFrom(
+        this.http.post<{ success: boolean; message: string }>(`${environment.apiUrl}/api/super-admin/teams/test`, {
+          teams_tenant_id: this.platformSettings.teams_tenant_id,
+          teams_client_id: this.platformSettings.teams_client_id,
+          teams_client_secret: this.platformSettings.teams_client_secret,
+          teams_organizer_user_id: this.platformSettings.teams_organizer_user_id,
+        })
+      );
+      this.teamsTestResult = { success: true, message: res.message || 'Connected!' };
+    } catch (err: any) {
+      this.teamsTestResult = { success: false, message: err?.error?.detail || 'Teams connection failed.' };
+    } finally {
+      this.teamsTesting = false;
     }
   }
 
@@ -361,14 +696,19 @@ export class SuperAdminPage implements OnInit, OnDestroy {
     this.settingsMsg = '';
     this.settingsErr = '';
     try {
+      const clearList = Object.keys(this.clearSecrets).filter((k) => this.clearSecrets[k]);
       const payload = {
         ...this.platformSettings,
         gemini_model: String(this.platformSettings.gemini_model ?? '').trim(),
         gemini_model_fallback: String(this.platformSettings.gemini_model_fallback ?? '').trim(),
         bot_headless: this.platformSettings.bot_headless === true || this.platformSettings.bot_headless === 'true',
+        zoom_bot_join_as_host:
+          this.platformSettings.zoom_bot_join_as_host === true ||
+          this.platformSettings.zoom_bot_join_as_host === 'true',
         single_session_per_user:
           this.platformSettings.single_session_per_user === true ||
           this.platformSettings.single_session_per_user === 'true',
+        clear_secrets: clearList,
       };
       const res = await lastValueFrom(
         this.http.put<any>(`${environment.apiUrl}/api/super-admin/settings`, payload)
@@ -376,6 +716,10 @@ export class SuperAdminPage implements OnInit, OnDestroy {
       if (res?.settings) {
         this.platformSettings = { ...this.platformSettings, ...res.settings };
       }
+      if (res?.secrets_status) {
+        this.secretsStatus = res.secrets_status;
+      }
+      this.clearSecrets = {};
       this.settingsMsg = res?.message || 'Platform settings saved successfully.';
     } catch (err: any) {
       this.settingsErr = err?.error?.detail?.[0]?.msg || err?.error?.detail || 'Failed to save settings.';

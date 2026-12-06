@@ -47,6 +47,9 @@ import { AdminService } from '../../../services/admin.service';
             <input type="url" [(ngModel)]="settings.teams_meeting_link" placeholder="https://teams.microsoft.com/l/meetup-join/..." />
           </div>
         </div>
+        <div class="warn-banner" *ngIf="sharedLinkConcurrencyWarning">
+          {{ sharedLinkConcurrencyWarning }}
+        </div>
       </div>
 
       <!-- Card 2: Interview Timer & Input Methods -->
@@ -180,6 +183,7 @@ import { AdminService } from '../../../services/admin.service';
     .btn-secondary { padding: 10px 18px; border: 1px solid var(--border-color); border-radius: 8px; background: var(--bg-secondary); color: var(--text-primary); font-weight: 600; cursor: pointer; &:disabled { opacity: 0.6; cursor: not-allowed; } }
     .msg-ok { padding: 10px 12px; border-radius: 8px; background: rgba(16,185,129,0.14); color: #10b981; font-size: 0.88rem; }
     .msg-err { padding: 10px 12px; border-radius: 8px; background: rgba(239,68,68,0.14); color: var(--danger); font-size: 0.88rem; }
+    .warn-banner { margin-top: 12px; padding: 10px 12px; border-radius: 8px; background: rgba(245,158,11,0.12); border: 1px solid rgba(245,158,11,0.35); color: #f59e0b; font-size: 0.83rem; line-height: 1.45; }
     .toggle-card {
       display: flex; align-items: flex-start; gap: 12px; padding: 14px; border-radius: 10px;
       background: var(--bg-primary); border: 1px solid var(--border-color); cursor: pointer;
@@ -211,6 +215,44 @@ export class AdminSettingsComponent {
   msg = '';
   err = '';
 
+  get sharedLinkConcurrencyWarning(): string {
+    const mode = this.settings.conferencing_provider;
+    if (mode === 'zoom' && String(this.settings.zoom_meeting_link || '').trim()) {
+      return 'Shared Zoom link set: only one candidate can use a static Zoom URL at a time. Clear the link if OAuth Auto-Create is enabled, or assign unique URLs per schedule for concurrent students.';
+    }
+    if (mode === 'google_meet' && String(this.settings.google_meet_link || '').trim()) {
+      return 'Shared Google Meet link set: concurrent candidates cannot share one static Meet URL simultaneously unless using Google Meet Auto-Create or separate per-student schedule links.';
+    }
+    if (mode === 'teams' && String(this.settings.teams_meeting_link || '').trim()) {
+      return 'Shared Teams link set: concurrent candidates cannot share one static Teams URL simultaneously unless using Teams Auto-Create or separate per-student schedule links.';
+    }
+    return '';
+  }
+
+  get validationError(): string | null {
+    const timer = Number(this.settings.question_timer_sec);
+    if (!Number.isFinite(timer) || timer < 30 || timer > 3600) {
+      return 'Question timer must be between 30 and 3600 seconds.';
+    }
+    const maxAtt = Number(this.settings.max_attempts_default);
+    if (!Number.isFinite(maxAtt) || maxAtt < 1 || maxAtt > 20) {
+      return 'Default Max Attempts must be between 1 and 20.';
+    }
+    const maxWarn = Number(this.settings.max_warnings);
+    if (!Number.isFinite(maxWarn) || maxWarn < 1 || maxWarn > 20) {
+      return 'Max Proctoring Warnings must be between 1 and 20.';
+    }
+    const pass = Number(this.settings.pass_score_threshold);
+    const exc = Number(this.settings.excellent_score_threshold);
+    if (!Number.isFinite(pass) || pass < 1 || pass > 100 || !Number.isFinite(exc) || exc < 1 || exc > 100) {
+      return 'Score thresholds must be between 1% and 100%.';
+    }
+    if (exc < pass) {
+      return 'Excellent Score Threshold must be greater than or equal to Pass Score Threshold.';
+    }
+    return null;
+  }
+
   formatTimerPreview(seconds: number): string {
     if (!seconds || seconds < 0) return '00:00';
     const m = Math.floor(seconds / 60);
@@ -219,9 +261,14 @@ export class AdminSettingsComponent {
   }
 
   async save(): Promise<void> {
-    this.saving = true;
     this.msg = '';
     this.err = '';
+    const vErr = this.validationError;
+    if (vErr) {
+      this.err = vErr;
+      return;
+    }
+    this.saving = true;
     try {
       const res = await this.adminService.saveExamSettings(this.settings);
       if (res?.settings) Object.assign(this.settings, res.settings);

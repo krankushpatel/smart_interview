@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-import base64
 import logging
 import re
 from typing import List, Optional
@@ -15,7 +14,12 @@ log = logging.getLogger("bot_worker.adapters.zoom")
 
 def to_zoom_web_client_url(meeting_url: str, bot_name: Optional[str] = None) -> str:
     url = (meeting_url or "").strip()
-    if not url or url.startswith("file://") or "/wc/" in url:
+    if not url or url.startswith("file://"):
+        return url
+    if "/wc/" in url:
+        if "/join" in url and bot_name and "uname=" not in url:
+            sep = "&" if "?" in url else "?"
+            return f"{url}{sep}{urlencode({'uname': bot_name})}"
         return url
     parsed = urlparse(url)
     match = re.search(r"/(j|s)/(\d+)", parsed.path)
@@ -35,7 +39,7 @@ def to_zoom_web_client_url(meeting_url: str, bot_name: Optional[str] = None) -> 
     if pwd:
         params["pwd"] = pwd
     if bot_name:
-        params["uname"] = base64.b64encode(bot_name.encode("utf-8")).decode("ascii")
+        params["uname"] = bot_name
     web_url = f"https://app.zoom.us/wc/{meeting_id}/join"
     return f"{web_url}?{urlencode(params)}" if params else web_url
 
@@ -56,6 +60,9 @@ class ZoomWebAdapter(BasePlatformAdapter):
         frames.append(self.page)
         return frames
 
+    def _all_frames(self) -> List[FrameOrPage]:
+        return self._candidate_frames()
+
     def _active_frame(self) -> FrameOrPage:
         return self._candidate_frames()[0]
 
@@ -63,7 +70,13 @@ class ZoomWebAdapter(BasePlatformAdapter):
         return self._candidate_frames()
 
     async def _fill_name_strict(self, bot_name: str, timeout_sec: float = 20.0) -> bool:
-        selectors = ["#input-for-name", 'input[id*="name" i]', 'input[placeholder*="Name" i]', 'input[type="text"]']
+        selectors = [
+            "#input-for-name",
+            "#inputname",
+            'input[id*="name" i]',
+            'input[placeholder*="Name" i]',
+            'input[aria-label*="Name" i]',
+        ]
         deadline = asyncio.get_running_loop().time() + timeout_sec
         while asyncio.get_running_loop().time() < deadline:
             if self._is_aborted():
@@ -73,63 +86,144 @@ class ZoomWebAdapter(BasePlatformAdapter):
                     try:
                         loc = frame.locator(sel).first
                         if await loc.is_visible(timeout=500):
-                            await loc.click(timeout=1000)
-                            await self.page.keyboard.press("Control+A")
-                            await self.page.keyboard.press("Backspace")
-                            await loc.fill(bot_name, timeout=1500)
+                            current_val = ""
+                            try:
+                                current_val = (await loc.input_value(timeout=400) or "").strip()
+                            except Exception:
+                                current_val = ""
+                            if current_val != bot_name:
+                                await loc.click(timeout=1000)
+                                await self.page.keyboard.press("Control+A")
+                                await self.page.keyboard.press("Backspace")
+                                await loc.fill(bot_name, timeout=1500)
+                            # Always dispatch React-compatible input/change events and re-verify
+                            try:
+                                current_val = (await loc.input_value(timeout=400) or "").strip()
+                            except Exception:
+                                current_val = ""
+                            if current_val != bot_name:
+                                await loc.evaluate(
+                                    """(el, val) => {
+                                        const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
+                                        if (setter) setter.call(el, val); else el.value = val;
+                                        el.dispatchEvent(new Event('input', { bubbles: true }));
+                                        el.dispatchEvent(new Event('change', { bubbles: true }));
+                                    }""",
+                                    bot_name,
+                                )
                             return True
                     except Exception:
                         continue
             await asyncio.sleep(0.4)
         return False
 
-    async def _check_join_blocked(self) -> bool:
-        fatal_phrases = (
-            ("Invalid meeting ID", "Zoom reported an invalid meeting ID."),
-            ("meeting link is invalid", "Zoom meeting link is invalid."),
-            ("Meeting not found", "Zoom meeting was not found."),
-            ("This meeting has been ended by host", "Zoom meeting was already ended by host."),
-            ("This meeting has expired", "Zoom meeting link has expired."),
-            ("Only authenticated users can join", "Zoom meeting requires signed-in authenticated users."),
+    async def _is_in_waiting_room(self) -> bool:
+        return await self._any_body_phrase(
+            (
+                "waiting room",
+                "meeting host will let you in",
+                "host will let you in soon",
+                "wait, the host will let you in",
+                "waiting for the host to start",
+                "has not started this meeting",
+                "wait until the host starts",
+            ),
+            frames=self._candidate_frames(),
         )
+
+    def _is_signin_url(self) -> bool:
+        urls = [self.page.url or ""]
         for frame in self._candidate_frames():
             try:
-                body = (await frame.evaluate("() => (document.body ? document.body.innerText : '')") or "").lower()
+                if frame.url:
+                    urls.append(frame.url)
             except Exception:
-                continue
-            for needle, msg in fatal_phrases:
-                if needle.lower() in body:
-                    self.last_join_error = msg
-                    log.warning("[ZoomWebAdapter] %s", msg)
-                    return True
+                pass
+        for u in urls:
+            low = u.lower()
+            if "/signin" in low or "/signup" in low or "#/login" in low:
+                return True
         return False
 
-    async def _wait_for_zoom_preview(self, timeout_sec: float = 35.0) -> bool:
+    async def _check_join_blocked(self) -> bool:
+        fatal_phrases = (
+            ("Invalid meeting ID", "invalid_meeting", "Zoom reported an invalid meeting ID."),
+            ("meeting link is invalid", "invalid_meeting", "Zoom meeting link is invalid."),
+            ("Meeting not found", "invalid_meeting", "Zoom meeting was not found."),
+            ("This meeting has been ended by host", "meeting_ended", "Zoom meeting was already ended by host."),
+            ("This meeting has expired", "meeting_ended", "Zoom meeting link has expired."),
+            ("the host has another meeting in progress", "host_conflict", "Zoom host account is already hosting another active meeting."),
+            ("already in another meeting", "host_conflict", "Zoom host account is already hosting another active meeting."),
+            ("leave and start", "host_conflict", "Zoom host account conflicted with another running meeting."),
+            ("this meeting can't be joined", "join_failed", "Zoom reported that this meeting cannot be joined."),
+            ("this meeting can\u2019t be joined", "join_failed", "Zoom reported that this meeting cannot be joined."),
+            ("Only authenticated users can join", "auth_required", "Zoom meeting requires signed-in authenticated users."),
+            ("Sign in to join", "auth_required", "Zoom meeting requires participant sign-in."),
+            ("enter email, zoom mail or phone number", "auth_required", "Zoom redirected to Sign-In instead of joining the meeting."),
+            ("forgot email?", "auth_required", "Zoom redirected to Sign-In instead of joining the meeting."),
+            ("registration is required", "registration_required", "Zoom meeting requires prior registration."),
+            ("removed by the host", "removed_by_host", "Bot was removed from the Zoom meeting by the host."),
+            ("passcode is incorrect", "invalid_passcode", "Zoom meeting passcode was rejected."),
+            ("verify you are human", "captcha_blocked", "Zoom triggered a human verification check."),
+            ("i'm not a robot", "captcha_blocked", "Zoom triggered a reCAPTCHA verification check."),
+        )
+        if await self._match_blocker_phrases(fatal_phrases, frames=self._candidate_frames()):
+            return True
+        if self._is_signin_url():
+            self._set_join_error("auth_required", "Zoom redirected to Sign-In instead of joining the meeting.")
+            log.warning("[zoom] Redirected to Zoom Sign-In page (%s)", self.page.url)
+            return True
+        return False
+
+    async def _wait_for_zoom_preview(self, timeout_sec: float = 35.0, *, retry_url: Optional[str] = None) -> bool:
         join_sels = [
             "#input-for-name",
+            "#inputname",
             'input[placeholder*="Name" i]',
             "button.preview-join-button",
             "#joinBtn",
             'button:has-text("Join")',
             'button:has-text("Start")',
         ]
+        signin_retried = False
         deadline = asyncio.get_running_loop().time() + timeout_sec
         while asyncio.get_running_loop().time() < deadline:
             if self._is_aborted():
                 return False
-            if await self.is_in_call():
-                return True
+            if (
+                retry_url
+                and not signin_retried
+                and (
+                    self._is_signin_url()
+                    or await self._any_body_phrase(
+                        ("enter email, zoom mail or phone number", "forgot email?"),
+                        frames=self._candidate_frames(),
+                    )
+                )
+            ):
+                signin_retried = True
+                log.info("[zoom] Transient redirect to Zoom Sign-In detected; reloading guest URL once.")
+                await asyncio.sleep(1.2)
+                try:
+                    await self.worker.open_url(retry_url)
+                except Exception:
+                    pass
+                await asyncio.sleep(0.6)
+                continue
             if await self._check_join_blocked():
                 return False
+            if await self.is_in_call():
+                return True
             for frame in self._candidate_frames():
-                await self._click_first(
-                    ["#onetrust-accept-btn-handler", 'button:has-text("I Agree")', 'button:has-text("Accept Cookies")'],
-                    frame=frame,
-                    timeout_ms=300,
-                )
-                if await self._any_visible(join_sels, frame=frame, timeout_ms=400):
+                try:
+                    await frame.evaluate(
+                        "() => { const b = document.querySelector('#onetrust-accept-btn-handler'); if (b && b.offsetParent !== null) b.click(); }"
+                    )
+                except Exception:
+                    pass
+                if await self._fast_any_visible(join_sels, frame=frame, timeout_ms=250):
                     return True
-            await asyncio.sleep(0.6)
+            await asyncio.sleep(0.4)
         return False
 
     async def _rename_self_in_call(self, target_name: str) -> None:
@@ -155,13 +249,49 @@ class ZoomWebAdapter(BasePlatformAdapter):
         except Exception:
             pass
 
+    async def _click_join_button(self, join_btn_sels: List[str]) -> bool:
+        for frame in self._candidate_frames():
+            for sel in join_btn_sels:
+                try:
+                    loc = frame.locator(sel).first
+                    if not await loc.is_visible(timeout=1200):
+                        continue
+                    cls = ""
+                    disabled = False
+                    try:
+                        cls = (await loc.get_attribute("class", timeout=400) or "").lower()
+                        disabled = not await loc.is_enabled(timeout=400)
+                    except Exception:
+                        pass
+                    if disabled or "zm-btn--disabled" in cls:
+                        return True
+                    await loc.click(timeout=2000)
+                    return True
+                except Exception:
+                    continue
+        return False
+
+    async def _is_join_in_progress(self, join_btn_sels: List[str]) -> bool:
+        for frame in self._candidate_frames():
+            for sel in join_btn_sels:
+                try:
+                    loc = frame.locator(sel).first
+                    if await loc.is_visible(timeout=300):
+                        cls = (await loc.get_attribute("class", timeout=300) or "").lower()
+                        if "zm-btn--disabled" in cls or not await loc.is_enabled(timeout=300):
+                            return True
+                except Exception:
+                    continue
+        return False
+
     async def join(self, meeting_url: str, bot_name: Optional[str] = None, lobby_timeout_sec: int = 180) -> bool:
         self.bot_name = (bot_name or self.worker.config.bot_name or "AI Interviewer").strip()
         self.last_join_error = ""
+        self.last_join_error_code = ""
         web_url = to_zoom_web_client_url(meeting_url, bot_name=self.bot_name)
         is_host = "/start" in web_url or "zak=" in web_url
         await self.worker.open_url(web_url)
-        await self._wait_for_zoom_preview(timeout_sec=35.0)
+        await self._wait_for_zoom_preview(timeout_sec=35.0, retry_url=None if is_host else web_url)
         if self._is_aborted() or self.last_join_error:
             return False
 
@@ -182,18 +312,14 @@ class ZoomWebAdapter(BasePlatformAdapter):
                     for frame in self._candidate_frames():
                         if await self._fill_first(["#input-for-pwd", 'input[type="password"]'], pwd, frame=frame, timeout_ms=1500):
                             break
-                clicked = False
-                for frame in self._candidate_frames():
-                    if await self._click_first(join_btn_sels, frame=frame, timeout_ms=4000):
-                        clicked = True
-                        break
-                await asyncio.sleep(2.0)
-                if not self._is_aborted() and not await self.is_in_call():
-                    # Retry once if still sitting on the preview form
+                clicked = await self._click_join_button(join_btn_sels)
+                await asyncio.sleep(2.5)
+                if not self._is_aborted() and not await self.is_in_call() and not await self._is_join_in_progress(join_btn_sels):
+                    # Retry once if still sitting unsubmitted on the preview form
                     for frame in self._candidate_frames():
                         if await self._any_visible(join_btn_sels, frame=frame, timeout_ms=600):
                             await self._fill_name_strict(self.bot_name, timeout_sec=3.0)
-                            if await self._click_first(join_btn_sels, frame=frame, timeout_ms=2500) or clicked:
+                            if await self._click_join_button(join_btn_sels) or clicked:
                                 break
             else:
                 for frame in self._candidate_frames():
@@ -203,9 +329,38 @@ class ZoomWebAdapter(BasePlatformAdapter):
         if not await self._wait_for_call_entry(timeout_sec=lobby_timeout_sec):
             return False
 
-        await asyncio.sleep(1.5)
+        # Wait briefly (max 10s) for Zoom's "Joining Meeting..." overlay / [0] participants state to finish settling
+        settle_deadline = asyncio.get_running_loop().time() + 10.0
+        while asyncio.get_running_loop().time() < settle_deadline:
+            if self._is_aborted():
+                return False
+            for frame in self._candidate_frames():
+                await self._click_first(['button:has-text("Got it")', "#onetrust-accept-btn-handler"], frame=frame, timeout_ms=300)
+            body_low = ""
+            for frame in self._candidate_frames():
+                try:
+                    body_low += " " + (await frame.evaluate("() => (document.body ? document.body.innerText : '')") or "").lower()
+                except Exception:
+                    pass
+            p_cnt = await self.get_participant_count()
+            if "joining meeting" not in body_low and (p_cnt is None or p_cnt >= 1):
+                break
+            await asyncio.sleep(0.5)
         for frame in self._candidate_frames():
-            await self._click_first(['button:has-text("Join Audio by Computer")', 'button.join-audio-by-voip__join-btn', 'button[aria-label*="Join Audio" i]'], frame=frame, timeout_ms=3000)
+            if await self._click_first(
+                ['button.join-audio-by-voip__join-btn', 'button:has-text("Join Audio by Computer")'],
+                frame=frame,
+                timeout_ms=1500,
+            ):
+                break
+            if await self._click_first(['button[aria-label*="Join Audio" i]'], frame=frame, timeout_ms=2000):
+                await asyncio.sleep(0.8)
+                await self._click_first(
+                    ['button.join-audio-by-voip__join-btn', 'button:has-text("Join Audio by Computer")'],
+                    frame=frame,
+                    timeout_ms=2000,
+                )
+                break
         await asyncio.sleep(0.6)
         await self.set_mic_muted(True)
         if is_host:
@@ -214,8 +369,45 @@ class ZoomWebAdapter(BasePlatformAdapter):
         return True
 
     async def is_in_call(self) -> bool:
+        if self._is_signin_url():
+            return False
+        if await self._is_in_waiting_room():
+            return False
+        prejoin_sels = [
+            "#input-for-name",
+            "#inputname",
+            "#email",
+            "#signin_btn_next",
+            "button.preview-join-button",
+            "#joinBtn",
+            "#preview-audio-control-button",
+            "#preview-video-control-button",
+            ".preview-video__control-button",
+        ]
         for frame in self._candidate_frames():
-            if await self._any_visible(['button[aria-label*="Leave" i]', 'button[aria-label*="End" i]', 'button.footer__leave-btn', 'button[aria-label*="Chat" i]', 'button[aria-label*="Participants" i]'], frame=frame, timeout_ms=600):
+            if await self._fast_any_visible(prejoin_sels, frame=frame, timeout_ms=250):
+                return False
+        in_call_sels = [
+            'button[aria-label*="chat panel" i]',
+            'button[aria-label="Chat" i]',
+            'button[aria-label*="in-meeting chat" i]',
+            'button[aria-label*="Participants" i]',
+            'button[aria-label*="particpants" i]',
+            'button[aria-label*="Share" i]',
+            'div[feature-type="share"]',
+            'button[aria-label*="Join Audio" i]',
+            'button.join-audio-by-voip__join-btn',
+            'button.footer__leave-btn',
+            'button[aria-label="Leave" i]',
+            'button[aria-label*="start my video" i]',
+            'button[aria-label*="stop my video" i]',
+            'button[aria-label*="mute my microphone" i]',
+            'button[aria-label*="unmute my microphone" i]',
+            "#meeting-info-indication",
+            ".footer-button-base__button",
+        ]
+        for frame in self._candidate_frames():
+            if await self._fast_any_visible(in_call_sels, frame=frame, timeout_ms=300):
                 return True
         return False
 
@@ -225,7 +417,7 @@ class ZoomWebAdapter(BasePlatformAdapter):
             if await self._any_visible(checks, frame=frame, timeout_ms=500):
                 return True
         for frame in self._candidate_frames():
-            if await self._click_first(['button[aria-label*="open the chat pane" i]', 'button[aria-label*="Chat" i]', 'button:has-text("Chat")'], frame=frame, timeout_ms=2000):
+            if await self._click_first(['button[aria-label*="open the chat pane" i]', 'button[aria-label*="chat panel" i]', 'button[aria-label="Chat" i]', 'button:has-text("Chat")'], frame=frame, timeout_ms=2000):
                 await asyncio.sleep(0.8)
                 return True
         return False
@@ -261,10 +453,71 @@ class ZoomWebAdapter(BasePlatformAdapter):
         return []
 
     async def start_screen_share(self) -> bool:
+        if await self.worker.is_screen_share_active():
+            return True
+        try:
+            await self.page.mouse.move(640, 680)
+        except Exception:
+            pass
+        # Click the outer Zoom wrapper <div feature-type="share"> first because inner button has pointer-events: none in Zoom 7.x
+        share_btns = [
+            'div[feature-type="share"]',
+            'div.sharing-entry-button-container',
+            '#sharing-entry-button-container-dropdown',
+            'button[aria-label*="Share Screen" i]',
+            'button[aria-label="Share" i]',
+            'button.sharing-entry-button__btn',
+        ]
+        confirm_sels = [
+            'button:has-text("Share")',
+            'button:has-text("Entire Screen")',
+            '[role="menuitem"]:has-text("Screen")',
+            '[role="menuitem"]:has-text("Share")',
+            'button:has-text("Continue")',
+            'button:has-text("Screen")',
+            '[role="button"]:has-text("Screen")',
+        ]
         for frame in self._candidate_frames():
-            if await self._click_first(['button[aria-label*="Share Screen" i]', 'button[aria-label="Share" i]', 'button.sharing-entry-button__btn'], frame=frame, timeout_ms=2500):
-                await asyncio.sleep(1.0)
-                await self._click_first(['button:has-text("Share")', 'button:has-text("Continue")'], frame=frame, timeout_ms=1000)
+            await self._click_first(['button:has-text("Got it")'], frame=frame, timeout_ms=250)
+            try:
+                share_disabled = await frame.evaluate(
+                    "() => !!document.querySelector('div[feature-type=\"share\"] .footer-button--disable, #sharing-entry-button-container-dropdown.footer-button--disable')"
+                )
+                if share_disabled is True:
+                    log.info("[zoom] Screen share is currently disabled by meeting host policy; skipping share click.")
+                    return False
+            except Exception:
+                pass
+            clicked = await self._click_first(share_btns, frame=frame, timeout_ms=700)
+            if not clicked:
+                try:
+                    clicked = bool(
+                        await frame.evaluate(
+                            """() => {
+                                const el = document.querySelector('div[feature-type="share"], div.sharing-entry-button-container, button[aria-label="Share" i], button[aria-label*="Share Screen" i]');
+                                if (!el || el.offsetParent === null) return false;
+                                if (el.querySelector && el.querySelector('.footer-button--disable')) return false;
+                                el.click();
+                                return true;
+                            }"""
+                        )
+                    )
+                except Exception:
+                    clicked = False
+            if not clicked:
+                continue
+            await asyncio.sleep(0.4)
+            if await self._any_body_phrase(
+                ("host disabled participant screen sharing", "disabled participant screen", "only host can share"),
+                frames=self._candidate_frames(),
+            ):
+                await self._click_first(['button:has-text("OK")', 'button:has-text("Close")'], frame=frame, timeout_ms=700)
+                return False
+            if await self.worker.wait_for_screen_share(timeout_sec=1.5):
+                return True
+            for c_frame in self._candidate_frames():
+                await self._click_first(confirm_sels, frame=c_frame, timeout_ms=700)
+            if await self.worker.wait_for_screen_share(timeout_sec=2.0):
                 return True
         return False
 
@@ -273,6 +526,7 @@ class ZoomWebAdapter(BasePlatformAdapter):
             ".footer-button__number-counter",
             'span[class*="number-counter"]',
             'button[aria-label*="Participants" i]',
+            'button[aria-label*="particpants" i]',
             '[data-testid="participant-count"]',
         ]
         for frame in self._candidate_frames():

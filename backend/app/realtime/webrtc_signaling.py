@@ -17,6 +17,61 @@ class WebRtcSignalingManager:
         self.students: Dict[str, WebSocket] = {}
         self.admins: Dict[str, List[WebSocket]] = {}
         self.bots: Dict[str, Tuple[str, str]] = {}
+        self.intercom_students: Dict[str, WebSocket] = {}
+        self.intercom_admins: Dict[str, List[WebSocket]] = {}
+
+    async def register_intercom_student(self, tenant_id: str, username: str, websocket: WebSocket) -> None:
+        await websocket.accept()
+        k = _key(tenant_id, username)
+        self.intercom_students[k] = websocket
+
+    def unregister_intercom_student(self, tenant_id: str, username: str, websocket: WebSocket) -> None:
+        k = _key(tenant_id, username)
+        if self.intercom_students.get(k) == websocket:
+            del self.intercom_students[k]
+
+    async def register_intercom_admin(self, tenant_id: str, username: str, websocket: WebSocket) -> None:
+        await websocket.accept()
+        k = _key(tenant_id, username)
+        viewers = self.intercom_admins.setdefault(k, [])
+        if websocket not in viewers:
+            viewers.append(websocket)
+
+    def unregister_intercom_admin(self, tenant_id: str, username: str, websocket: WebSocket) -> None:
+        k = _key(tenant_id, username)
+        viewers = self.intercom_admins.get(k)
+        if viewers and websocket in viewers:
+            viewers.remove(websocket)
+            if not viewers:
+                del self.intercom_admins[k]
+
+    async def relay_intercom_from_student(self, tenant_id: str, username: str, pcm_bytes: bytes) -> None:
+        if not pcm_bytes:
+            return
+        k = _key(tenant_id, username)
+        viewers = self.intercom_admins.get(k)
+        if not viewers:
+            return
+        dead: List[WebSocket] = []
+        for ws in list(viewers):
+            try:
+                await ws.send_bytes(pcm_bytes)
+            except Exception:
+                dead.append(ws)
+        for ws in dead:
+            self.unregister_intercom_admin(tenant_id, username, ws)
+
+    async def relay_intercom_from_admin(self, tenant_id: str, username: str, pcm_bytes: bytes) -> None:
+        if not pcm_bytes:
+            return
+        k = _key(tenant_id, username)
+        st_ws = self.intercom_students.get(k)
+        if not st_ws:
+            return
+        try:
+            await st_ws.send_bytes(pcm_bytes)
+        except Exception:
+            self.unregister_intercom_student(tenant_id, username, st_ws)
 
     async def register_bot(self, tenant_id: str, username: str) -> None:
         k = _key(tenant_id, username)
@@ -43,10 +98,13 @@ class WebRtcSignalingManager:
             except Exception:
                 pass
 
-    def unregister_student(self, tenant_id: str, username: str, websocket: WebSocket) -> None:
+    def unregister_student(self, tenant_id: str, username: str, websocket: WebSocket) -> bool:
+        """Unregister closing student socket; return True only if it was active and no bot owns the room."""
         k = _key(tenant_id, username)
         if self.students.get(k) == websocket:
             del self.students[k]
+            return k not in self.bots
+        return False
 
     async def register_admin(self, tenant_id: str, username: str, websocket: WebSocket) -> None:
         await websocket.accept()

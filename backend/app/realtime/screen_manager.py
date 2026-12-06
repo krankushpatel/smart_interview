@@ -16,7 +16,29 @@ class LiveScreenManager:
         self.camera_viewers: Dict[str, List[WebSocket]] = {}
         self.latest_screen_frame: Dict[str, str] = {}
         self.latest_camera_frame: Dict[str, str] = {}
+        self.portal_sockets: Dict[str, int] = {}
         self._main_loop: Optional[asyncio.AbstractEventLoop] = None
+
+    def register_portal_socket(self, tenant_id: str, username: str) -> int:
+        key = _room_key(tenant_id, username)
+        cnt = self.portal_sockets.get(key, 0) + 1
+        self.portal_sockets[key] = cnt
+        return cnt
+
+    def unregister_portal_socket(self, tenant_id: str, username: str) -> int:
+        key = _room_key(tenant_id, username)
+        cnt = self.portal_sockets.get(key, 0) - 1
+        if cnt <= 0:
+            self.portal_sockets.pop(key, None)
+            return 0
+        self.portal_sockets[key] = cnt
+        return cnt
+
+    def active_portal_keys(self) -> set[str]:
+        return {k for k, cnt in self.portal_sockets.items() if cnt > 0}
+
+    def has_active_portal_socket(self, tenant_id: str, username: str) -> bool:
+        return self.portal_sockets.get(_room_key(tenant_id, username), 0) > 0
 
     async def connect_screen_viewer(self, websocket: WebSocket, tenant_id: str, username: str) -> None:
         await websocket.accept()
@@ -51,6 +73,12 @@ class LiveScreenManager:
         viewers = self.camera_viewers.get(key)
         if viewers and websocket in viewers:
             viewers.remove(websocket)
+
+    def clear_user_frames(self, tenant_id: str, username: str) -> None:
+        """Drop cached last-known frames so a new/staggered attempt never shows stale snapshots."""
+        key = _room_key(tenant_id, username)
+        self.latest_screen_frame.pop(key, None)
+        self.latest_camera_frame.pop(key, None)
 
     async def _send_to_viewers(self, key: str, viewers: List[WebSocket], frame_data: str, is_camera: bool) -> None:
         disconnected: List[WebSocket] = []

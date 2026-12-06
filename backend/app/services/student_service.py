@@ -169,9 +169,14 @@ def update_student_record(
         set_fields["max_attempts"] = max_attempts
     if is_terminated is not None:
         set_fields["is_terminated"] = is_terminated
+        if not is_terminated:
+            set_fields["termination_reason"] = ""
+            set_fields["terminated_at"] = ""
     if reset_attempts:
         set_fields["attempts_taken"] = 0
         set_fields["is_terminated"] = False
+        set_fields["termination_reason"] = ""
+        set_fields["terminated_at"] = ""
     if reset_face_id:
         if existing.get("face_photo_path"):
             _remove_student_upload_file(existing["face_photo_path"])

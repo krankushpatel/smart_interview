@@ -2,6 +2,7 @@ import { Component, EventEmitter, Input, OnInit, Output, inject } from '@angular
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { AdminService, GroupRow, QuestionRow } from '../../../services/admin.service';
+import { AuthService } from '../../../services/auth.service';
 import { ConfirmDeleteModalComponent } from './confirm-delete-modal.component';
 import { QuestionModalComponent } from './question-modal.component';
 import { environment } from '../../../../environments/environment';
@@ -196,6 +197,7 @@ export class AdminQuestionsComponent implements OnInit {
   @Output() changed = new EventEmitter<void>();
 
   private adminService = inject(AdminService);
+  private auth = inject(AuthService);
   apiUrl = environment.apiUrl;
 
   groups: GroupRow[] = [];
@@ -312,7 +314,7 @@ export class AdminQuestionsComponent implements OnInit {
   }
 
   openImagePreview(imagePath: string): void {
-    this.previewImageUrl = `${this.apiUrl}${imagePath}`;
+    this.previewImageUrl = this.auth.mediaUrl(imagePath);
   }
 
   askDelete(q: QuestionRow): void {

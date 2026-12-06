@@ -6,19 +6,30 @@ from typing import List, Optional
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, UploadFile, status
 from pydantic import BaseModel
 
-from app.auth.dependencies import require_student
+from app.auth.dependencies import is_tenant_active, require_student
 from app.config import settings
 from app.db import get_db
 from app.services.email_service import send_report_email_async
 from app.services.evaluation_service import run_session_ai_evaluation_task
-from app.services.exam_session_service import end_exam_session, start_exam_session, submit_question_answer
+from app.services.exam_session_service import (
+    end_exam_session,
+    start_exam_session,
+    submit_question_answer,
+    touch_live_exam_heartbeat,
+)
 from app.services.face_service import register_student_face, verify_student_face
 from app.services.media_utils import finalize_recording_file
+from app.services.platform_settings import get_effective_settings
 from app.services.proctoring_service import record_proctor_event
 from app.services.question_service import select_interview_questions_for_student
 from app.services.settings_resolver import resolve_effective_student_settings, get_org_exam_settings
 from app.services.speaker_monitor_service import enroll_student_voice
 from app.services.timetable_service import resolve_student_timetable
+from app.services.voice_check_service import (
+    VoiceCheckNetworkError,
+    transcribe_voice_check_with_deepgram,
+    verify_voice_check_transcript,
+)
 from app.meetings.routes import prepare_and_dispatch_meeting
 
 router = APIRouter(dependencies=[Depends(require_student)])
@@ -35,6 +46,7 @@ class VerifyFacePayload(BaseModel):
     session_id: Optional[str] = None
     context: str = "pre_exam"
     snapshot_b64: Optional[str] = None
+    confirm_strike: bool = True
 
 
 class StartExamPayload(BaseModel):
@@ -65,8 +77,12 @@ class EndExamPayload(BaseModel):
     termination_reason: str = ""
 
 
+class HeartbeatPayload(BaseModel):
+    session_id: Optional[str] = None
+
+
 @router.get("/me")
-async def student_profile(student: dict = Depends(require_student)):
+def student_profile(student: dict = Depends(require_student)):
     """Return authenticated student profile along with resolved Org -> Group -> Student exam settings & schedule."""
     db = get_db()
     effective = resolve_effective_student_settings(
@@ -85,7 +101,7 @@ async def student_profile(student: dict = Depends(require_student)):
 
 
 @router.get("/exam-status")
-async def student_exam_status(student: dict = Depends(require_student)):
+def student_exam_status(student: dict = Depends(require_student)):
     """Check pre-exam eligibility: termination, attempts, schedule window, and Face ID status."""
     db = get_db()
     tid = student["tenant_id"]
@@ -103,7 +119,10 @@ async def student_exam_status(student: dict = Depends(require_student)):
 
     is_eligible = True
     block_reason = ""
-    if is_terminated:
+    if not is_tenant_active(db, tid):
+        is_eligible = False
+        block_reason = "This organization is currently inactive. Interviews are disabled."
+    elif is_terminated:
         is_eligible = False
         block_reason = fresh.get("termination_reason") or "Your account has been terminated. Contact your administrator."
     elif attempts_taken >= max_attempts:
@@ -129,7 +148,7 @@ async def student_exam_status(student: dict = Depends(require_student)):
 
 
 @router.post("/register-face")
-async def student_register_face(body: RegisterFacePayload, student: dict = Depends(require_student)):
+def student_register_face(body: RegisterFacePayload, student: dict = Depends(require_student)):
     db = get_db()
     res = register_student_face(
         db,
@@ -146,14 +165,67 @@ async def student_register_face(body: RegisterFacePayload, student: dict = Depen
 async def student_enroll_voice(
     audio: UploadFile = File(...),
     session_id: str = Form(""),
+    spoken_transcript: str = Form(""),
+    student_name: str = Form(""),
+    is_mobile: bool = Form(False),
+    stt_source: str = Form(""),
     student: dict = Depends(require_student),
 ):
-    """Enroll or refresh candidate voiceprint from pre-exam Voice Check audio."""
+    """Verify required Voice Check phrase (with Deepgram fallback/check) and enroll candidate voiceprint."""
     raw = await audio.read()
     if not raw:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Audio sample is empty.")
     if len(raw) > 10 * 1024 * 1024:
         raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="Audio sample exceeds 10 MB limit.")
+
+    eff_name = (student_name or student.get("name") or student.get("username") or "").strip()
+    eff = await asyncio.to_thread(get_effective_settings)
+    stt_provider = str(eff.get("stt_provider") or "deepgram").strip().lower()
+    dg_key = str(eff.get("deepgram_api_key") or "").strip()
+
+    verified_transcript = spoken_transcript.strip()
+    if stt_provider == "deepgram" and dg_key:
+        dg_model = str(eff.get("deepgram_model") or "nova-3").strip()
+        dg_lang = str(eff.get("deepgram_language") or "en").strip() or "en"
+        try:
+            dg_transcript = await transcribe_voice_check_with_deepgram(
+                raw,
+                dg_key=dg_key,
+                dg_model=dg_model,
+                dg_lang=dg_lang,
+                timeout_sec=8.0,
+            )
+        except VoiceCheckNetworkError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Internet connection is too slow or unavailable for speech verification. Please check your connection and try again.",
+            ) from exc
+
+        if not dg_transcript:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="No clear speech detected in your microphone recording. Please read the sentence clearly and try again.",
+            )
+        verified_transcript = dg_transcript
+        check = verify_voice_check_transcript(dg_transcript, eff_name, is_mobile=bool(is_mobile))
+        if not check.get("verified"):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"{check['detail']} (Heard: \"{dg_transcript}\")",
+            )
+    else:
+        if not verified_transcript:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Speech verification transcript is missing. Please check your microphone and internet connection.",
+            )
+        check = verify_voice_check_transcript(verified_transcript, eff_name, is_mobile=bool(is_mobile))
+        if not check.get("verified"):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"{check['detail']} (Heard: \"{verified_transcript}\")",
+            )
+
     db = get_db()
     res = await asyncio.to_thread(
         enroll_student_voice,
@@ -163,11 +235,18 @@ async def student_enroll_voice(
         raw,
         session_id=session_id.strip() or None,
     )
-    return {"success": True, **res}
+    return {
+        "success": True,
+        "verified": True,
+        "transcript": verified_transcript,
+        "verification_mode": check.get("mode", "strict_web"),
+        "stt_source": stt_source or ("deepgram" if dg_key else "web_speech"),
+        **res,
+    }
 
 
 @router.post("/verify-face")
-async def student_verify_face(
+def student_verify_face(
     body: VerifyFacePayload,
     background_tasks: BackgroundTasks,
     student: dict = Depends(require_student),
@@ -184,6 +263,7 @@ async def student_verify_face(
         context=body.context,
         snapshot_b64=body.snapshot_b64,
         max_warnings=max_w,
+        confirm_strike=body.confirm_strike,
     )
     if res.get("should_terminate") and body.session_id:
         end_exam_session(
@@ -204,7 +284,7 @@ async def student_verify_face(
 
 
 @router.get("/exam-questions")
-async def get_student_exam_questions(student: dict = Depends(require_student)):
+def get_student_exam_questions(student: dict = Depends(require_student)):
     """Select interview questions for the authenticated student using Group -> Org -> Category rules."""
     db = get_db()
     effective = resolve_effective_student_settings(
@@ -218,14 +298,14 @@ async def get_student_exam_questions(student: dict = Depends(require_student)):
 
 
 @router.post("/start-exam")
-async def student_start_exam(body: StartExamPayload, student: dict = Depends(require_student)):
+def student_start_exam(body: StartExamPayload, student: dict = Depends(require_student)):
     db = get_db()
     res = start_exam_session(db, student["tenant_id"], student["username"], body.total_questions)
     return {"success": True, **res}
 
 
 @router.post("/submit-answer")
-async def student_submit_answer(body: SubmitAnswerPayload, student: dict = Depends(require_student)):
+def student_submit_answer(body: SubmitAnswerPayload, student: dict = Depends(require_student)):
     db = get_db()
     res = submit_question_answer(
         db=db,
@@ -243,7 +323,7 @@ async def student_submit_answer(body: SubmitAnswerPayload, student: dict = Depen
 
 
 @router.post("/proctor-event")
-async def student_proctor_event(
+def student_proctor_event(
     body: ProctorEventPayload,
     background_tasks: BackgroundTasks,
     student: dict = Depends(require_student),
@@ -280,8 +360,15 @@ async def student_proctor_event(
     return {"success": True, **res}
 
 
+@router.post("/heartbeat")
+def student_heartbeat(body: HeartbeatPayload, student: dict = Depends(require_student)):
+    db = get_db()
+    res = touch_live_exam_heartbeat(db, student["tenant_id"], student["username"], body.session_id)
+    return {"success": True, **res}
+
+
 @router.post("/end-exam")
-async def student_end_exam(
+def student_end_exam(
     body: EndExamPayload,
     background_tasks: BackgroundTasks,
     student: dict = Depends(require_student),
@@ -289,6 +376,7 @@ async def student_end_exam(
     db = get_db()
     tid = student["tenant_id"]
     uname = student["username"]
+    exit_detail = "" if (body.completed or body.termination_reason) else "Candidate exited exam early."
     res = end_exam_session(
         db=db,
         tenant_id=tid,
@@ -296,6 +384,7 @@ async def student_end_exam(
         session_id=body.session_id,
         completed=body.completed,
         termination_reason=body.termination_reason,
+        log_detail=exit_detail,
     )
     sub_count = db.submissions.count_documents(
         {"tenant_id": tid, "username": uname, "session_id": body.session_id}
@@ -332,7 +421,7 @@ async def student_end_exam(
 
 
 @router.get("/evaluation/{session_id}")
-async def student_get_evaluation(session_id: str, student: dict = Depends(require_student)):
+def student_get_evaluation(session_id: str, student: dict = Depends(require_student)):
     """Poll AI evaluation status and final score/summary for a student's own session."""
     db = get_db()
     tid = student["tenant_id"]
@@ -473,7 +562,8 @@ async def _save_student_recording(
     if not clean_sid:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid session_id.")
 
-    sess = db.exam_sessions.find_one(
+    sess = await asyncio.to_thread(
+        db.exam_sessions.find_one,
         {"tenant_id": tenant_id, "username": username, "session_id": clean_sid},
         {"_id": 0, "session_id": 1},
     )
@@ -493,10 +583,14 @@ async def _save_student_recording(
     safe_user = "".join(c for c in username if c.isalnum() or c in ("_", "-", ".")) or "student"
     prefix = "screen" if kind == "screen" else "cam"
     rec_dir = settings.uploads_dir / "recordings" / tenant_id
-    rec_dir.mkdir(parents=True, exist_ok=True)
     out_name = f"{prefix}_{safe_user}_{clean_sid}{ext}"
     out_path = rec_dir / out_name
-    out_path.write_bytes(raw)
+
+    def _write_recording_bytes() -> None:
+        rec_dir.mkdir(parents=True, exist_ok=True)
+        out_path.write_bytes(raw)
+
+    await asyncio.to_thread(_write_recording_bytes)
 
     rel_path = f"recordings/{tenant_id}/{out_name}"
     cam_fallback_rel = f"recordings/{tenant_id}/cam_{safe_user}_{clean_sid}{ext}" if kind == "screen" else None
@@ -512,7 +606,8 @@ async def _save_student_recording(
     now = datetime.now(timezone.utc).isoformat()
     col_name = "screen_recordings" if kind == "screen" else "exam_recordings"
 
-    db[col_name].update_one(
+    await asyncio.to_thread(
+        db[col_name].update_one,
         {"tenant_id": tenant_id, "username": username, "session_id": clean_sid},
         {
             "$set": {
@@ -535,7 +630,8 @@ async def _save_student_recording(
         if kind == "screen"
         else {"has_video": True, "video_file": rel_path}
     )
-    db.submissions.update_many(
+    await asyncio.to_thread(
+        db.submissions.update_many,
         {"tenant_id": tenant_id, "username": username, "session_id": clean_sid},
         {"$set": sub_patch},
     )

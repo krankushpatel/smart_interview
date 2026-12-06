@@ -84,7 +84,7 @@
 
           <div class="q-img-wrap" *ngIf="currentQ.image_url">
             <img
-              [src]="apiUrl + currentQ.image_url"
+              [src]="auth.mediaUrl(currentQ.image_url)"
               class="q-img"
               alt="Question illustration"
               title="Tap to view larger"
@@ -174,7 +174,7 @@
             [disabled]="submitting"
             (click)="skipQuestion()"
           >
-            ⏩ Skip Question
+            {{ submitting && submittingAction === 'skip' ? 'Skipping...' : '⏩ Skip Question' }}
           </button>
         </div>
 
@@ -184,8 +184,12 @@
           [disabled]="submitting || !answerText.trim()"
           (click)="submitCurrent(false)"
         >
-          {{ submitting ? 'Submitting...' : (isLastQuestion ? 'Submit & Finish Exam →' : 'Submit & Next Question →') }}
+          {{ submitting && submittingAction === 'submit' ? 'Submitting...' : (isLastQuestion ? 'Submit & Finish Exam →' : 'Submit & Next Question →') }}
         </button>
+      </div>
+
+      <div class="alert-bar danger" *ngIf="submitError" style="margin-top: 8px;">
+        <span>⚠️ {{ submitError }}</span>
       </div>
     </section>
 
@@ -271,7 +275,7 @@
   <div class="lightbox-backdrop" *ngIf="imageLightboxOpen && currentQ.image_url" (click)="closeImageLightbox()">
     <div class="lightbox-content" (click)="$event.stopPropagation()">
       <button type="button" class="lightbox-close" aria-label="Close image preview" (click)="closeImageLightbox()">✕</button>
-      <img [src]="apiUrl + currentQ.image_url" alt="Question illustration enlarged" />
+      <img [src]="auth.mediaUrl(currentQ.image_url)" alt="Question illustration enlarged" />
     </div>
   </div>
 

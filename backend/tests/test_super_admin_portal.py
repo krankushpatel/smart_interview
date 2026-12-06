@@ -1,0 +1,497 @@
+"""Automated tests for Super Admin Overview, Demo Replies, Organization Edit & Deactivation."""
+from __future__ import annotations
+
+import copy
+import sys
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+from unittest.mock import AsyncMock, patch
+
+from bson import ObjectId
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+_BACKEND_DIR = Path(__file__).resolve().parents[1]
+if str(_BACKEND_DIR) not in sys.path:
+    sys.path.insert(0, str(_BACKEND_DIR))
+
+from app.auth import dependencies as auth_deps
+from app.auth import routes as auth_routes
+from app.auth.password import hash_password
+from app.meetings import routes as meeting_routes
+from app.services import exam_session_service, platform_settings
+from app.student import routes as student_routes
+from app.super_admin import routes as super_admin_routes
+
+
+def _matches(doc: Dict[str, Any], filt: Dict[str, Any]) -> bool:
+    for k, cond in (filt or {}).items():
+        val = doc.get(k)
+        if isinstance(cond, dict):
+            if "$ne" in cond and val == cond["$ne"]:
+                return False
+            if "$lt" in cond and not (isinstance(val, (int, float)) and val < cond["$lt"]):
+                return False
+            if "$gt" in cond and not (isinstance(val, (int, float)) and val > cond["$gt"]):
+                return False
+        elif val != cond:
+            return False
+    return True
+
+
+def _apply_update(doc: Dict[str, Any], upd: Dict[str, Any]) -> None:
+    if "$set" in upd:
+        for k, v in upd["$set"].items():
+            doc[k] = copy.deepcopy(v)
+    if "$unset" in upd:
+        for k in upd["$unset"].keys():
+            doc.pop(k, None)
+    if "$inc" in upd:
+        for k, delta in upd["$inc"].items():
+            doc[k] = (doc.get(k) or 0) + delta
+
+
+class _FakeRes:
+    def __init__(self, matched_count: int = 0) -> None:
+        self.matched_count = matched_count
+
+
+class _FakeCursor:
+    def __init__(self, docs: List[Dict[str, Any]]) -> None:
+        self._docs = docs
+
+    def sort(self, key: str, direction: int = 1) -> "_FakeCursor":
+        def _sort_key(d: Dict[str, Any]) -> str:
+            val = d.get(key)
+            if isinstance(val, datetime):
+                return val.isoformat()
+            return str(val or "")
+
+        self._docs.sort(key=_sort_key, reverse=(direction < 0))
+        return self
+
+    def __iter__(self):
+        return iter(self._docs)
+
+
+class _FakeCollection:
+    def __init__(self) -> None:
+        self.docs: List[Dict[str, Any]] = []
+
+    def insert_one(self, doc: Dict[str, Any]) -> None:
+        stored = copy.deepcopy(doc)
+        if "_id" not in stored:
+            stored["_id"] = ObjectId()
+        self.docs.append(stored)
+
+    def find_one(self, filt: Dict[str, Any], proj: Optional[Dict[str, int]] = None) -> Optional[Dict[str, Any]]:
+        for d in self.docs:
+            if _matches(d, filt):
+                out = copy.deepcopy(d)
+                if proj and proj.get("_id") == 0:
+                    out.pop("_id", None)
+                return out
+        return None
+
+    def find(self, filt: Dict[str, Any], proj: Optional[Dict[str, int]] = None) -> _FakeCursor:
+        rows = []
+        for d in self.docs:
+            if _matches(d, filt):
+                out = copy.deepcopy(d)
+                if proj and proj.get("_id") == 0:
+                    out.pop("_id", None)
+                rows.append(out)
+        return _FakeCursor(rows)
+
+    def count_documents(self, filt: Dict[str, Any]) -> int:
+        return sum(1 for d in self.docs if _matches(d, filt))
+
+    def update_one(self, filt: Dict[str, Any], upd: Dict[str, Any], upsert: bool = False) -> _FakeRes:
+        for d in self.docs:
+            if _matches(d, filt):
+                _apply_update(d, upd)
+                return _FakeRes(1)
+        if upsert:
+            new_doc = {k: v for k, v in filt.items() if not isinstance(v, dict)}
+            new_doc.setdefault("_id", ObjectId())
+            _apply_update(new_doc, upd)
+            self.docs.append(new_doc)
+            return _FakeRes(1)
+        return _FakeRes(0)
+
+    def update_many(self, filt: Dict[str, Any], upd: Dict[str, Any]) -> _FakeRes:
+        cnt = 0
+        for d in self.docs:
+            if _matches(d, filt):
+                _apply_update(d, upd)
+                cnt += 1
+        return _FakeRes(cnt)
+
+    def find_one_and_update(self, filt: Dict[str, Any], upd: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        for d in self.docs:
+            if _matches(d, filt):
+                before = copy.deepcopy(d)
+                _apply_update(d, upd)
+                return before
+        return None
+
+    def delete_one(self, filt: Dict[str, Any]) -> _FakeRes:
+        for idx, d in enumerate(self.docs):
+            if _matches(d, filt):
+                self.docs.pop(idx)
+                return _FakeRes(1)
+        return _FakeRes(0)
+
+
+class _FakeDB:
+    def __init__(self) -> None:
+        self.users = _FakeCollection()
+        self.tenants = _FakeCollection()
+        self.demo_requests = _FakeCollection()
+        self.sessions = _FakeCollection()
+        self.login_attempts = _FakeCollection()
+        self.live_exams = _FakeCollection()
+        self.exam_sessions = _FakeCollection()
+        self.session_logs = _FakeCollection()
+        self.platform_settings = _FakeCollection()
+        self.tenant_settings = _FakeCollection()
+        self.timetables = _FakeCollection()
+        self.batches = _FakeCollection()
+        self.questions = _FakeCollection()
+
+
+class TestSuperAdminPortal(unittest.TestCase):
+    def setUp(self) -> None:
+        self.db = _FakeDB()
+        self.db.users.insert_one(
+            {
+                "tenant_id": "default",
+                "username": "superadmin",
+                "name": "Platform Owner",
+                "email": "owner@example.com",
+                "role": "super_admin",
+                "password_hash": hash_password("superpass123"),
+                "is_active": True,
+            }
+        )
+        self.app = FastAPI()
+        self.app.include_router(auth_routes.router, prefix="/auth")
+        self.app.include_router(super_admin_routes.router, prefix="/api/super-admin")
+        self.app.include_router(student_routes.router, prefix="/student")
+        self.app.include_router(meeting_routes.router, prefix="/meetings")
+        self.client = TestClient(self.app)
+
+    def _patch_dbs(self):
+        return (
+            patch.object(auth_deps, "get_db", return_value=self.db),
+            patch.object(auth_routes, "get_db", return_value=self.db),
+            patch.object(super_admin_routes, "get_db", return_value=self.db),
+            patch.object(student_routes, "get_db", return_value=self.db),
+            patch.object(meeting_routes, "get_db", return_value=self.db),
+            patch.object(platform_settings, "get_db", return_value=self.db),
+        )
+
+    def _login(self, username: str, password: str, tenant_id: str = "default"):
+        return self.client.post(
+            "/auth/login",
+            json={"username": username, "password": password, "tenant_id": tenant_id},
+            headers={"user-agent": "test-agent"},
+        )
+
+    def test_bots_summary_active_vs_allotted_excludes_inactive_orgs(self) -> None:
+        self.db.tenants.insert_one(
+            {
+                "tenant_id": "acme",
+                "org_name": "Acme",
+                "org_type": "company",
+                "max_concurrent_bots": 8,
+                "is_active": True,
+                "created_at": datetime.now(timezone.utc),
+            }
+        )
+        self.db.tenants.insert_one(
+            {
+                "tenant_id": "beta",
+                "org_name": "Beta",
+                "org_type": "college",
+                "max_concurrent_bots": 12,
+                "is_active": False,
+                "created_at": datetime.now(timezone.utc),
+            }
+        )
+        self.db.live_exams.insert_one(
+            {"tenant_id": "acme", "username": "stu1", "is_live": True, "mode": "zoom"}
+        )
+        self.db.live_exams.insert_one(
+            {"tenant_id": "acme", "username": "stu2", "is_live": True, "mode": "web_portal"}
+        )
+
+        with (
+            patch.object(auth_deps, "get_db", return_value=self.db),
+            patch.object(auth_routes, "get_db", return_value=self.db),
+            patch.object(super_admin_routes, "get_db", return_value=self.db),
+            patch.object(platform_settings, "get_db", return_value=self.db),
+        ):
+            tok = self._login("superadmin", "superpass123").json()["access_token"]
+            hdr = {"Authorization": f"Bearer {tok}", "user-agent": "test-agent"}
+
+            class _MockResp:
+                status_code = 200
+
+                def json(self) -> Dict[str, Any]:
+                    return {"active_sessions": 3, "max_concurrent": 10}
+
+            with patch.object(super_admin_routes.httpx, "AsyncClient") as mock_client:
+                mock_client.return_value.__aenter__.return_value.get = AsyncMock(return_value=_MockResp())
+                res = self.client.get("/api/super-admin/bots/summary", headers=hdr)
+            self.assertEqual(res.status_code, 200)
+            data = res.json()
+            self.assertEqual(data["active_bots"], 3)
+            self.assertEqual(data["total_allotted_bots"], 8)
+            self.assertEqual(data["active_organizations"], 1)
+            self.assertTrue(data["worker_online"])
+
+            with patch.object(super_admin_routes.httpx, "AsyncClient") as mock_client:
+                mock_client.return_value.__aenter__.return_value.get = AsyncMock(side_effect=RuntimeError("offline"))
+                fallback = self.client.get("/api/super-admin/bots/summary", headers=hdr)
+            self.assertEqual(fallback.status_code, 200)
+            fb_data = fallback.json()
+            self.assertFalse(fb_data["worker_online"])
+            self.assertEqual(fb_data["active_bots"], 1)
+            self.assertEqual(fb_data["total_allotted_bots"], 8)
+
+    def test_demo_request_rejected_and_email_reply_history(self) -> None:
+        oid = ObjectId()
+        self.db.demo_requests.insert_one(
+            {
+                "_id": oid,
+                "name": "Ravi Kumar",
+                "email": "ravi@acme.com",
+                "description": "Need 50 interviews per month.",
+                "status": "pending",
+                "created_at": datetime.now(timezone.utc),
+            }
+        )
+
+        with (
+            patch.object(auth_deps, "get_db", return_value=self.db),
+            patch.object(auth_routes, "get_db", return_value=self.db),
+            patch.object(super_admin_routes, "get_db", return_value=self.db),
+            patch.object(platform_settings, "get_db", return_value=self.db),
+        ):
+            tok = self._login("superadmin", "superpass123").json()["access_token"]
+            hdr = {"Authorization": f"Bearer {tok}", "user-agent": "test-agent"}
+
+            rej = self.client.patch(f"/api/super-admin/demo-requests/{oid}", json={"status": "rejected"}, headers=hdr)
+            self.assertEqual(rej.status_code, 200)
+            self.assertEqual(rej.json()["status"], "rejected")
+
+            with patch.object(super_admin_routes, "is_smtp_configured", return_value=False):
+                no_smtp = self.client.post(
+                    f"/api/super-admin/demo-requests/{oid}/reply",
+                    json={"subject": "Account Ready", "message": "Hello sir, created.", "mark_contacted": True},
+                    headers=hdr,
+                )
+            self.assertEqual(no_smtp.status_code, 400)
+
+            send_mock = AsyncMock(return_value=True)
+            with (
+                patch.object(super_admin_routes, "is_smtp_configured", return_value=True),
+                patch.object(super_admin_routes, "send_email_async", send_mock),
+            ):
+                rep1 = self.client.post(
+                    f"/api/super-admin/demo-requests/{oid}/reply",
+                    json={
+                        "subject": "Your Login Credentials",
+                        "message": "Hello sir, this is your email ID created.",
+                        "mark_contacted": True,
+                    },
+                    headers=hdr,
+                )
+                self.assertEqual(rep1.status_code, 200)
+                self.assertEqual(rep1.json()["status"], "contacted")
+                self.assertEqual(len(rep1.json()["replies"]), 1)
+
+                self.client.patch(f"/api/super-admin/demo-requests/{oid}", json={"status": "converted"}, headers=hdr)
+                rep2 = self.client.post(
+                    f"/api/super-admin/demo-requests/{oid}/reply",
+                    json={"subject": "Follow-up", "message": "Sharing onboarding steps.", "mark_contacted": True},
+                    headers=hdr,
+                )
+                self.assertEqual(rep2.status_code, 200)
+                self.assertEqual(rep2.json()["status"], "converted")
+                self.assertEqual(len(rep2.json()["replies"]), 2)
+
+            self.assertEqual(send_mock.await_count, 2)
+            listed = self.client.get("/api/super-admin/demo-requests", headers=hdr).json()["requests"]
+            self.assertEqual(len(listed[0]["replies"]), 2)
+
+    def test_edit_tenant_and_inactive_organization_blocks_all_functionality(self) -> None:
+        with (
+            patch.object(auth_deps, "get_db", return_value=self.db),
+            patch.object(auth_routes, "get_db", return_value=self.db),
+            patch.object(super_admin_routes, "get_db", return_value=self.db),
+            patch.object(student_routes, "get_db", return_value=self.db),
+            patch.object(meeting_routes, "get_db", return_value=self.db),
+            patch.object(platform_settings, "get_db", return_value=self.db),
+        ):
+            sa_tok = self._login("superadmin", "superpass123").json()["access_token"]
+            sa_hdr = {"Authorization": f"Bearer {sa_tok}", "user-agent": "test-agent"}
+
+            create_res = self.client.post(
+                "/api/super-admin/tenants",
+                json={
+                    "tenant_id": "acme",
+                    "org_name": "Acme Corp",
+                    "org_type": "company",
+                    "admin_username": "acme_admin",
+                    "admin_name": "Acme HR",
+                    "admin_email": "hr@acme.com",
+                    "admin_password": "password1",
+                    "max_concurrent_bots": 4,
+                },
+                headers=sa_hdr,
+            )
+            self.assertEqual(create_res.status_code, 201)
+
+            self.db.users.insert_one(
+                {
+                    "tenant_id": "acme",
+                    "username": "stu1",
+                    "name": "Student One",
+                    "email": "stu1@acme.com",
+                    "role": "student",
+                    "password_hash": hash_password("student123"),
+                    "is_active": True,
+                    "face_registered": True,
+                    "attempts_taken": 0,
+                    "max_attempts": 3,
+                }
+            )
+            self.db.live_exams.insert_one(
+                {
+                    "tenant_id": "acme",
+                    "username": "stu1",
+                    "session_id": "sess_live_1",
+                    "is_live": True,
+                    "mode": "zoom",
+                }
+            )
+            self.db.exam_sessions.insert_one(
+                {
+                    "tenant_id": "acme",
+                    "username": "stu1",
+                    "session_id": "sess_live_1",
+                    "status": "started",
+                }
+            )
+
+            admin_login = self._login("acme_admin", "password1", tenant_id="acme")
+            self.assertEqual(admin_login.status_code, 200)
+            stu_login = self._login("stu1", "student123", tenant_id="acme")
+            self.assertEqual(stu_login.status_code, 200)
+            stu_hdr = {"Authorization": f"Bearer {stu_login.json()['access_token']}", "user-agent": "test-agent"}
+
+            edit_res = self.client.patch(
+                "/api/super-admin/tenants/acme",
+                json={
+                    "org_name": "Acme Industries",
+                    "org_type": "institute",
+                    "max_concurrent_bots": 10,
+                    "admin_name": "HR Director",
+                    "admin_email": "director@acme.com",
+                },
+                headers=sa_hdr,
+            )
+            self.assertEqual(edit_res.status_code, 200)
+            self.assertEqual(edit_res.json()["tenant"]["org_name"], "Acme Industries")
+            self.assertEqual(edit_res.json()["tenant"]["max_concurrent_bots"], 10)
+            self.assertEqual(edit_res.json()["tenant"]["admin_name"], "HR Director")
+
+            stop_mock = AsyncMock(return_value=True)
+            with patch.object(super_admin_routes, "stop_bot_worker_session", stop_mock):
+                deact = self.client.patch(
+                    "/api/super-admin/tenants/acme",
+                    json={"is_active": False},
+                    headers=sa_hdr,
+                )
+            self.assertEqual(deact.status_code, 200)
+            self.assertFalse(deact.json()["tenant"]["is_active"])
+            stop_mock.assert_awaited_once_with("acme", "stu1")
+
+            # Existing sessions are invalidated and tokens rejected immediately
+            self.assertEqual(self.client.get("/student/me", headers=stu_hdr).status_code, 401)
+            self.assertEqual(self.client.get("/auth/me", headers={"Authorization": f"Bearer {admin_login.json()['access_token']}", "user-agent": "test-agent"}).status_code, 401)
+
+            # Logins are blocked for both admin and student, while Super Admin still works
+            self.assertEqual(self._login("acme_admin", "password1", tenant_id="acme").status_code, 403)
+            self.assertEqual(self._login("stu1", "student123", tenant_id="acme").status_code, 403)
+            self.assertEqual(self._login("superadmin", "superpass123").status_code, 200)
+
+            # Meeting launch, face register page, and exam start are blocked
+            launch_res = self.client.get("/meetings/launch?tenant_id=acme&username=stu1")
+            self.assertEqual(launch_res.status_code, 403)
+            self.assertIn("Organization Inactive", launch_res.text)
+
+            face_res = self.client.get("/meetings/face-register-page?tenant_id=acme&username=stu1")
+            self.assertEqual(face_res.status_code, 403)
+
+            with self.assertRaises(Exception):
+                exam_session_service.start_exam_session(self.db, "acme", "stu1", 5)
+
+            # Live exam was stopped on deactivation
+            live_after = self.db.live_exams.find_one({"tenant_id": "acme", "username": "stu1"})
+            self.assertFalse(live_after["is_live"])
+
+            # Reactivating restores access
+            react = self.client.patch(
+                "/api/super-admin/tenants/acme",
+                json={"is_active": True, "admin_password": "newpassword2"},
+                headers=sa_hdr,
+            )
+            self.assertEqual(react.status_code, 200)
+            self.assertTrue(react.json()["tenant"]["is_active"])
+            self.assertEqual(self._login("acme_admin", "password1", tenant_id="acme").status_code, 401)
+            self.assertEqual(self._login("acme_admin", "newpassword2", tenant_id="acme").status_code, 200)
+            self.assertEqual(self._login("stu1", "student123", tenant_id="acme").status_code, 200)
+
+    def test_google_meet_and_teams_connection_test_endpoints(self) -> None:
+        with (
+            patch.object(auth_deps, "get_db", return_value=self.db),
+            patch.object(auth_routes, "get_db", return_value=self.db),
+            patch.object(super_admin_routes, "get_db", return_value=self.db),
+            patch.object(super_admin_routes, "get_effective_settings", return_value={
+                "google_meet_client_secret": "saved-gm-sec",
+                "google_meet_refresh_token": "saved-gm-ref",
+                "teams_client_secret": "saved-teams-sec",
+                "teams_organizer_user_id": "interviews@acme.com",
+            }),
+            patch.object(super_admin_routes, "exchange_google_meet_access_token", AsyncMock(return_value=("gm-tok", 3600))) as mock_gm,
+            patch.object(super_admin_routes, "exchange_teams_access_token", AsyncMock(return_value=("tm-tok", 3600))) as mock_tm,
+        ):
+            sa_tok = self._login("superadmin", "superpass123").json()["access_token"]
+            sa_hdr = {"Authorization": f"Bearer {sa_tok}", "user-agent": "test-agent"}
+
+            r_gm = self.client.post(
+                "/api/super-admin/google-meet/test",
+                json={"google_meet_client_id": "gm-client-id", "google_meet_client_secret": "", "google_meet_refresh_token": ""},
+                headers=sa_hdr,
+            )
+            self.assertEqual(r_gm.status_code, 200)
+            self.assertTrue(r_gm.json()["success"])
+            mock_gm.assert_awaited_once_with("gm-client-id", "saved-gm-sec", "saved-gm-ref")
+
+            r_tm = self.client.post(
+                "/api/super-admin/teams/test",
+                json={"teams_tenant_id": "t-id", "teams_client_id": "c-id", "teams_client_secret": "", "teams_organizer_user_id": ""},
+                headers=sa_hdr,
+            )
+            self.assertEqual(r_tm.status_code, 200)
+            self.assertTrue(r_tm.json()["success"])
+            mock_tm.assert_awaited_once_with("t-id", "c-id", "saved-teams-sec")
+
+
+if __name__ == "__main__":
+    unittest.main()

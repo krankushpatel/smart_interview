@@ -1,15 +1,17 @@
 """Authentication routes (/auth/login, /auth/me, /auth/logout) with multi-tenant session IDs."""
+import asyncio
 import re
 import secrets
 from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel, Field, field_validator
 
-from app.auth.dependencies import get_current_user, hash_user_agent
-from app.auth.jwt import create_access_token
+from app.auth.dependencies import get_current_user, hash_user_agent, is_tenant_active
+from app.auth.jwt import create_access_token, create_media_token, decode_access_token
 from app.auth.password import verify_password
 from app.config import settings
 from app.db import get_db
+from app.services.platform_settings import get_effective_settings
 
 router = APIRouter()
 
@@ -80,13 +82,20 @@ async def login(body: LoginRequest, request: Request, response: Response):
             detail="Account is disabled",
         )
 
+    if user.get("role") != "super_admin" and not is_tenant_active(db, body.tenant_id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Organization is inactive. Please contact the platform administrator.",
+        )
+
     # Clear failed attempt counter on success
     db.login_attempts.delete_one({"tenant_id": body.tenant_id, "username": body.username})
 
     # 3. Create server-side Session ID (bound to User-Agent)
     session_id = secrets.token_urlsafe(32)
     expires_at = now + timedelta(minutes=settings.jwt_expire_minutes)
-    if settings.single_session_per_user:
+    single_session = bool(get_effective_settings().get("single_session_per_user", settings.single_session_per_user))
+    if single_session:
         db.sessions.update_many(
             {"tenant_id": body.tenant_id, "username": user["username"], "is_revoked": False},
             {"$set": {"is_revoked": True}},
@@ -123,6 +132,15 @@ async def login(body: LoginRequest, request: Request, response: Response):
         max_age=settings.jwt_expire_minutes * 60,
     )
 
+    media_token = create_media_token(
+        {
+            "sub": user["username"],
+            "role": role,
+            "tenant_id": body.tenant_id,
+            "sid": session_id,
+        }
+    )
+
     return {
         "success": True,
         "username": user["username"],
@@ -132,18 +150,33 @@ async def login(body: LoginRequest, request: Request, response: Response):
         "email": user.get("email", ""),
         "session_id": session_id,
         "access_token": access_token,
+        "media_token": media_token,
         "token_type": "bearer",
     }
 
 
 @router.post("/logout")
-async def logout(response: Response, current_user: dict = Depends(get_current_user)):
-    """Revoke server-side session_id immediately so captured tokens cannot be reused."""
+async def logout(request: Request, response: Response, current_user: dict = Depends(get_current_user)):
+    """Revoke server-side session_id immediately without wiping another tab's cookie."""
     db = get_db()
     sid = current_user.get("session_id")
     if sid:
-        db.sessions.update_one({"session_id": sid}, {"$set": {"is_revoked": True}})
-    response.delete_cookie("access_token")
+        await asyncio.to_thread(db.sessions.update_one, {"session_id": sid}, {"$set": {"is_revoked": True}})
+    if current_user.get("role") == "student":
+        from app.services.exam_session_service import abandon_active_portal_sessions
+
+        await asyncio.to_thread(
+            abandon_active_portal_sessions,
+            db,
+            current_user["tenant_id"],
+            current_user["username"],
+            reason="Candidate logged out during exam.",
+        )
+    cookie_tok = (request.cookies.get("access_token") or "").strip()
+    if cookie_tok:
+        cookie_payload = decode_access_token(cookie_tok)
+        if not cookie_payload or str(cookie_payload.get("sid") or "").strip() == str(sid or "").strip():
+            response.delete_cookie("access_token")
     return {"success": True, "message": "Session revoked"}
 
 
@@ -151,3 +184,17 @@ async def logout(response: Response, current_user: dict = Depends(get_current_us
 async def me(current_user: dict = Depends(get_current_user)):
     """Verify current JWT and active server-side session."""
     return {"authenticated": True, "user": current_user}
+
+
+@router.get("/media-token")
+async def issue_media_token(current_user: dict = Depends(get_current_user)):
+    """Issue a scoped short-lived token for authenticated /uploads image/video tags."""
+    tok = create_media_token(
+        {
+            "sub": current_user["username"],
+            "role": current_user.get("role", "student"),
+            "tenant_id": current_user["tenant_id"],
+            "sid": current_user.get("session_id", ""),
+        }
+    )
+    return {"media_token": tok}

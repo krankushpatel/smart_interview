@@ -128,6 +128,7 @@ def verify_student_face(
     context: str = "pre_exam",
     snapshot_b64: Optional[str] = None,
     max_warnings: int = 5,
+    confirm_strike: bool = True,
 ) -> Dict[str, Any]:
     """Verify live 128-D face descriptor against stored templates and log continuous proctoring events."""
     student = db.users.find_one({"tenant_id": tenant_id, "username": username, "role": "student"}, {"_id": 0})
@@ -160,14 +161,18 @@ def verify_student_face(
             return {
                 "matched": False,
                 "distance": None,
-                "threshold": 0.35,
+                "threshold": settings.face_match_threshold_pre_exam,
                 "identity_status": "mismatch",
                 "reason": "Registered Face ID is corrupted. Please ask your administrator to reset and re-register Face ID.",
             }
         # Legacy enrollment without 128-D descriptor
         return {"matched": bool(face_descriptor), "distance": None, "threshold": None, "identity_status": "verified"}
 
-    threshold = 0.36 if context == "continuous" else 0.35
+    threshold = (
+        settings.face_match_threshold_continuous
+        if context == "continuous"
+        else settings.face_match_threshold_pre_exam
+    )
     if not face_descriptor or len(face_descriptor) != 128:
         return {
             "matched": False,
@@ -193,6 +198,14 @@ def verify_student_face(
                 {"$set": {"identity_status": "verified", "updated_at": datetime.now(timezone.utc).isoformat()}},
             )
         else:
+            if not confirm_strike:
+                return {
+                    "matched": False,
+                    "distance": round(min_dist, 4),
+                    "threshold": threshold,
+                    "identity_status": "mismatch",
+                    "strike_deferred": True,
+                }
             proctor_res = record_proctor_event(
                 db=db,
                 tenant_id=tenant_id,

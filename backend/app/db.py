@@ -79,5 +79,18 @@ def ensure_indexes() -> None:
         db.tenant_settings.create_index([("tenant_id", ASCENDING)], unique=True)
         db.batches.create_index([("tenant_id", ASCENDING), ("group_id", ASCENDING)], unique=True)
         db.batches.create_index([("tenant_id", ASCENDING), ("name", ASCENDING)], unique=True)
+
+        # Concurrency & session isolation indexes
+        db.live_exams.create_index([("tenant_id", ASCENDING), ("username", ASCENDING)])
+        db.live_exams.create_index([("tenant_id", ASCENDING), ("is_live", ASCENDING)])
+        db.exam_sessions.create_index(
+            [("tenant_id", ASCENDING), ("username", ASCENDING), ("session_id", ASCENDING)],
+            unique=True,
+        )
+        db.submissions.create_index(
+            [("tenant_id", ASCENDING), ("username", ASCENDING), ("session_id", ASCENDING), ("question_id", ASCENDING)]
+        )
+        db.proctoring_logs.create_index([("tenant_id", ASCENDING), ("session_id", ASCENDING)])
+        db.proctoring_logs.create_index([("tenant_id", ASCENDING), ("event_id", ASCENDING)])
     except PyMongoError as exc:
         log.warning("MongoDB index setup skipped (is MongoDB running?): %s", exc)

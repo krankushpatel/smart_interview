@@ -15,8 +15,15 @@ class AdminLiveWsManager:
         self.connections: Dict[str, List[WebSocket]] = {}
         self._main_loop: Optional[asyncio.AbstractEventLoop] = None
 
-    def _build_payload(self, db: Any, tenant_id: str) -> Dict[str, Any]:
+    def _build_payload(self, db: Any, tenant_id: str, *, run_cleanup: bool = True) -> Dict[str, Any]:
+        from app.services.exam_session_service import cleanup_stale_live_exams
+
         tid = _tid(tenant_id)
+        if run_cleanup:
+            try:
+                cleanup_stale_live_exams(db, tenant_id=tid, notify_admin=False)
+            except Exception:
+                pass
         exams = list(db.live_exams.find({"tenant_id": tid, "is_live": True}, {"_id": 0}))
         return {"type": "live_exams_update", "tenant_id": tid, "count": len(exams), "exams": exams}
 
@@ -32,7 +39,8 @@ class AdminLiveWsManager:
             conns.append(websocket)
         if db is not None:
             try:
-                await websocket.send_json(self._build_payload(db, k))
+                payload = await asyncio.to_thread(self._build_payload, db, k)
+                await websocket.send_json(payload)
             except Exception:
                 pass
 
@@ -61,7 +69,7 @@ class AdminLiveWsManager:
         k = _tid(tenant_id)
         if not self.connections.get(k):
             return
-        payload = self._build_payload(db, k)
+        payload = await asyncio.to_thread(self._build_payload, db, k)
         await self._push_payload(k, payload)
 
     def schedule_broadcast(self, db: Any, tenant_id: str) -> None:
@@ -69,7 +77,7 @@ class AdminLiveWsManager:
         k = _tid(tenant_id)
         if not self.connections.get(k):
             return
-        payload = self._build_payload(db, k)
+        payload = self._build_payload(db, k, run_cleanup=False)
         try:
             cur_loop = asyncio.get_running_loop()
         except RuntimeError:

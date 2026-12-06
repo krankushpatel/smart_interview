@@ -4,6 +4,10 @@ import { FaceIdService } from './face-id.service';
 
 export type ProctorMode = 'portal' | 'meeting';
 
+export function isMobileUserAgent(ua: string): boolean {
+  return /android|iphone|ipad|ipod|mobile/i.test(ua || '');
+}
+
 export function formatProctorEventLabel(ev?: string): string {
   const map: Record<string, string> = {
     multiple_speakers_detected: 'Multiple Speakers Detected',
@@ -85,8 +89,9 @@ export class ProctorEngineService {
 
   isMobileDevice(): boolean {
     const ua = navigator.userAgent || '';
-    if (/android|iphone|ipad|ipod|mobile/i.test(ua)) return true;
-    return window.innerWidth <= 768 && 'ontouchstart' in window;
+    if (isMobileUserAgent(ua)) return true;
+    const coarsePointer = typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
+    return coarsePointer && window.innerWidth <= 768;
   }
 
   async requestEntireScreenStream(): Promise<{ stream?: MediaStream; error?: string; skippedMobile?: boolean }> {
@@ -283,11 +288,25 @@ export class ProctorEngineService {
 
   private startPeriodicChecks(): void {
     let consecutiveNoFace = 0;
+    let consecutiveFaceMismatch = 0;
+    let lastFaceAlertAt = 0;
     let tickCount = 0;
     let verifyDue = true;
     let checkBusy = false;
 
     void this.faceId.ensureLoaded().catch(() => {});
+
+    const applyMismatchStrike = (res: any) => {
+      if (!res || res.matched !== false) return;
+      this.ngZone.run(() => {
+        if (typeof res.warnings === 'number') this.warningCount = res.warnings;
+        this.onWarningCb?.('Face identity mismatch detected', this.warningCount, this.maxWarnings);
+        if (res.should_terminate || this.warningCount >= this.maxWarnings) {
+          this.stop();
+          this.onTerminateCb?.(`Exceeded maximum proctoring warnings (${this.maxWarnings}).`);
+        }
+      });
+    };
 
     this.monitorInterval = setInterval(async () => {
       if (!this.active || !this.videoEl || !this.videoEl.videoWidth || checkBusy) return;
@@ -300,33 +319,74 @@ export class ProctorEngineService {
         const info = await this.faceId.inspectFrame(this.videoEl, verifyDue);
         if (info.faceCount === 0) {
           consecutiveNoFace++;
+          consecutiveFaceMismatch = 0;
           if (consecutiveNoFace >= 2) {
             consecutiveNoFace = 0;
             this.reportViolation('no_face_detected', 'Candidate face not visible in camera', true);
           }
         } else if (info.faceCount > 1) {
           consecutiveNoFace = 0;
+          consecutiveFaceMismatch = 0;
           this.reportViolation('multiple_faces_detected', `${info.faceCount} faces detected in camera`, true);
         } else {
           consecutiveNoFace = 0;
           if (verifyDue && info.descriptor) {
             verifyDue = false;
-            const snap = this.captureSnapshot();
-            const res = await this.studentService.verifyFace({
-              face_descriptor: info.descriptor,
-              session_id: this.sessionId,
-              context: 'continuous',
-              snapshot_b64: snap,
-            });
-            if (res && res.matched === false) {
-              this.ngZone.run(() => {
-                if (typeof res.warnings === 'number') this.warningCount = res.warnings;
-                this.onWarningCb?.('Face identity mismatch detected', this.warningCount, this.maxWarnings);
-                if (res.should_terminate || this.warningCount >= this.maxWarnings) {
-                  this.stop();
-                  this.onTerminateCb?.(`Exceeded maximum proctoring warnings (${this.maxWarnings}).`);
-                }
+            if (consecutiveFaceMismatch === 0) {
+              // First check: never attach snapshot_b64 on routine checks and never strike on 1 transient frame
+              const res = await this.studentService.verifyFace({
+                face_descriptor: info.descriptor,
+                session_id: this.sessionId,
+                context: 'continuous',
+                confirm_strike: false,
               });
+              if (res && res.matched === false) {
+                consecutiveFaceMismatch = 1;
+                // Quick confirmation frame after 1.2s before raising a formal warning strike
+                await new Promise((r) => setTimeout(r, 1200));
+                if (!this.active || !this.videoEl || !this.videoEl.videoWidth) return;
+                const retryInfo = await this.faceId.inspectFrame(this.videoEl, true);
+                if (retryInfo.faceCount === 1 && retryInfo.descriptor) {
+                  const canStrike = Date.now() - lastFaceAlertAt >= 15000;
+                  const snap = canStrike ? this.captureSnapshot() : undefined;
+                  const res2 = await this.studentService.verifyFace({
+                    face_descriptor: retryInfo.descriptor,
+                    session_id: this.sessionId,
+                    context: 'continuous',
+                    snapshot_b64: snap,
+                    confirm_strike: canStrike,
+                  });
+                  if (res2 && res2.matched === false) {
+                    consecutiveFaceMismatch = 0;
+                    if (canStrike) {
+                      lastFaceAlertAt = Date.now();
+                      applyMismatchStrike(res2);
+                    }
+                  } else {
+                    consecutiveFaceMismatch = 0;
+                  }
+                } else {
+                  verifyDue = true;
+                }
+              } else {
+                consecutiveFaceMismatch = 0;
+              }
+            } else {
+              // Already had 1 consecutive mismatch from previous cycle: confirm on this frame
+              const canStrike = Date.now() - lastFaceAlertAt >= 15000;
+              const snap = canStrike ? this.captureSnapshot() : undefined;
+              const res = await this.studentService.verifyFace({
+                face_descriptor: info.descriptor,
+                session_id: this.sessionId,
+                context: 'continuous',
+                snapshot_b64: snap,
+                confirm_strike: canStrike,
+              });
+              consecutiveFaceMismatch = 0;
+              if (res && res.matched === false && canStrike) {
+                lastFaceAlertAt = Date.now();
+                applyMismatchStrike(res);
+              }
             }
           }
         }
@@ -352,6 +412,7 @@ export class ProctorEngineService {
   }
 
   reportViolation(eventType: string, message: string, isCritical: boolean): void {
+    if (!this.active) return;
     const now = Date.now();
     const last = this.lastAlertTime.get(eventType) || 0;
     if (now - last < 4000) return;

@@ -30,6 +30,7 @@
 
   let recorder = null;
   let recordedChunks = [];
+  let activeSegId = 0;
   let currentSegmentIndex = -1;
   let segmentStartedAt = 0;
 
@@ -39,6 +40,9 @@
   let lastSpeechAt = 0;
   let peakLevel = 0;
   let segmentMaxRms = 0;
+  let noiseFloor = 0.006;
+  let consecutiveSpeechFrames = 0;
+  let segmentVoicedFrames = 0;
   let levelTimer = null;
   let wasmTapCount = 0;
 
@@ -64,16 +68,24 @@
       analyser = audioCtx.createAnalyser();
       analyser.fftSize = 512;
 
-      // Tiny silent keep-alive oscillator so MediaRecorder always has a valid clock
-      const osc = audioCtx.createOscillator();
-      const gain = audioCtx.createGain();
-      gain.gain.value = 0.000001;
-      safeConnect(osc, gain);
-      safeConnect(gain, mixerDest);
-      osc.start();
-      silentKeepAlive = osc;
+      // True digital-zero keep-alive clock so MediaRecorder maintains timestamps without sine bleed
+      if (typeof audioCtx.createConstantSource === "function") {
+        const silenceSrc = audioCtx.createConstantSource();
+        silenceSrc.offset.value = 0;
+        safeConnect(silenceSrc, mixerDest);
+        silenceSrc.start();
+        silentKeepAlive = silenceSrc;
+      } else {
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        gain.gain.value = 0;
+        safeConnect(osc, gain);
+        safeConnect(gain, mixerDest);
+        osc.start();
+        silentKeepAlive = osc;
+      }
 
-      // Monitor live RMS speech energy every 150ms
+      // Monitor live RMS speech energy with adaptive noise floor + hysteresis every 150ms
       const freqData = new Float32Array(analyser.fftSize);
       levelTimer = setInterval(() => {
         if (!analyser) return;
@@ -87,8 +99,17 @@
         if (rms > segmentMaxRms) {
           segmentMaxRms = rms;
         }
-        if (rms > 0.012) {
-          lastSpeechAt = Date.now();
+        const speechThreshold = Math.max(0.016, noiseFloor * 2.5);
+        if (rms > speechThreshold) {
+          consecutiveSpeechFrames += 1;
+          if (consecutiveSpeechFrames >= 2) {
+            lastSpeechAt = Date.now();
+            segmentVoicedFrames += consecutiveSpeechFrames === 2 ? 2 : 1;
+          }
+        } else {
+          consecutiveSpeechFrames = 0;
+          const alpha = rms < noiseFloor ? 0.12 : 0.04;
+          noiseFloor = Math.min(0.035, Math.max(0.004, noiseFloor * (1 - alpha) + rms * alpha));
         }
       }, 150);
 
@@ -317,33 +338,49 @@
       if (!ensureAudioGraph()) {
         return { ok: false, error: "AudioContext unavailable" };
       }
-      if (recorder && recorder.state === "recording") {
-        try {
-          recorder.stop();
-        } catch (_) {}
+      if (recorder) {
+        const oldRec = recorder;
+        oldRec.ondataavailable = null;
+        oldRec.onstop = null;
+        oldRec.onerror = null;
+        if (oldRec.state === "recording") {
+          try {
+            oldRec.stop();
+          } catch (_) {}
+        }
+        recorder = null;
       }
 
-      recordedChunks = [];
+      activeSegId += 1;
+      const mySegId = activeSegId;
+      const segChunks = [];
+      recordedChunks = segChunks;
       currentSegmentIndex = qIndex;
       segmentStartedAt = Date.now();
       segmentMaxRms = 0;
+      segmentVoicedFrames = 0;
+      consecutiveSpeechFrames = 0;
 
       const mimeType = pickMimeType();
       try {
-        recorder = mimeType
+        const nextRec = mimeType
           ? new MediaRecorder(mixerDest.stream, { mimeType, audioBitsPerSecond: 64000 })
           : new MediaRecorder(mixerDest.stream);
 
-        recorder.ondataavailable = (ev) => {
+        nextRec.ondataavailable = (ev) => {
+          if (mySegId !== activeSegId) return;
           if (ev.data && ev.data.size > 0) {
-            recordedChunks.push(ev.data);
+            segChunks.push(ev.data);
           }
         };
-        recorder.start(500);
+        recorder = nextRec;
+        recorder.__segChunks = segChunks;
+        recorder.__segId = mySegId;
+        nextRec.start(500);
         return {
           ok: true,
           qIndex,
-          mimeType: recorder.mimeType || mimeType || "audio/webm",
+          mimeType: nextRec.mimeType || mimeType || "audio/webm",
           tappedTracks: tappedTrackIds.size,
           wasmTapCount,
         };
@@ -357,8 +394,11 @@
         const qIdx = currentSegmentIndex;
         const durationMs = segmentStartedAt ? Date.now() - segmentStartedAt : 0;
         const maxRms = segmentMaxRms;
+        const voicedFrames = segmentVoicedFrames;
+        const voicedDurationMs = voicedFrames * 150;
 
-        if (!recorder || recorder.state === "inactive") {
+        const targetRec = recorder;
+        if (!targetRec || targetRec.state === "inactive") {
           resolve({
             ok: true,
             qIndex: qIdx,
@@ -366,6 +406,8 @@
             sizeBytes: 0,
             durationMs,
             maxRms,
+            voicedFrames,
+            voicedDurationMs,
             base64: "",
             tappedTracks: tappedTrackIds.size,
             wasmTapCount,
@@ -373,12 +415,22 @@
           return;
         }
 
-        const mimeType = recorder.mimeType || "audio/webm";
-        recorder.onstop = async () => {
-          try {
-            const blob = new Blob(recordedChunks, { type: mimeType });
-            const b64 = blob.size > 0 ? await blobToBase64(blob) : "";
+        const segChunks = Array.isArray(targetRec.__segChunks) ? targetRec.__segChunks : recordedChunks;
+        const mimeType = targetRec.mimeType || "audio/webm";
+        let settled = false;
+        const finishStop = async () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(stopTimer);
+          targetRec.ondataavailable = null;
+          targetRec.onstop = null;
+          if (recorder === targetRec) {
+            recorder = null;
             recordedChunks = [];
+          }
+          try {
+            const blob = new Blob(segChunks, { type: mimeType });
+            const b64 = blob.size > 0 ? await blobToBase64(blob) : "";
             resolve({
               ok: true,
               qIndex: qIdx,
@@ -386,19 +438,26 @@
               sizeBytes: blob.size,
               durationMs,
               maxRms,
+              voicedFrames,
+              voicedDurationMs,
               base64: b64,
               tappedTracks: tappedTrackIds.size,
               wasmTapCount,
             });
           } catch (e) {
-            resolve({ ok: false, qIndex: qIdx, error: String(e), sizeBytes: 0, maxRms, base64: "" });
+            resolve({ ok: false, qIndex: qIdx, error: String(e), sizeBytes: 0, maxRms, voicedFrames, voicedDurationMs, base64: "" });
           }
         };
 
+        const stopTimer = setTimeout(finishStop, 3000);
+        targetRec.onstop = finishStop;
+
         try {
-          recorder.stop();
+          targetRec.stop();
         } catch (e) {
-          resolve({ ok: false, qIndex: qIdx, error: String(e), sizeBytes: 0, maxRms, base64: "" });
+          clearTimeout(stopTimer);
+          if (recorder === targetRec) recorder = null;
+          resolve({ ok: false, qIndex: qIdx, error: String(e), sizeBytes: 0, maxRms, voicedFrames, voicedDurationMs, base64: "" });
         }
       });
     },
@@ -411,6 +470,10 @@
         currentSegmentIndex,
         rmsLevel: peakLevel,
         segmentMaxRms,
+        noiseFloor: Number(noiseFloor.toFixed(5)),
+        isSpeaking: consecutiveSpeechFrames >= 2,
+        voicedFrames: segmentVoicedFrames,
+        voicedDurationMs: segmentVoicedFrames * 150,
         lastSpeechAt,
         msSinceSpeech: lastSpeechAt ? Date.now() - lastSpeechAt : null,
       };

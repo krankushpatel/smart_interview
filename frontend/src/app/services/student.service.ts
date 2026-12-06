@@ -1,7 +1,12 @@
 import { Injectable, inject } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
-import { lastValueFrom } from 'rxjs';
+import { lastValueFrom, retry, throwError, timeout, timer } from 'rxjs';
 import { environment } from '../../environments/environment';
+
+const isTransientHttpError = (err: any): boolean => {
+  const s = Number(err?.status ?? -1);
+  return s === 0 || s === 408 || s === 429 || s === 502 || s === 503 || s === 504 || err?.name === 'TimeoutError';
+};
 
 @Injectable({ providedIn: 'root' })
 export class StudentService {
@@ -16,15 +21,34 @@ export class StudentService {
     return lastValueFrom(this.http.post<any>(`${this.base}/register-face`, payload));
   }
 
-  verifyFace(payload: { face_descriptor?: number[]; session_id?: string; context?: string; snapshot_b64?: string }) {
+  verifyFace(payload: {
+    face_descriptor?: number[];
+    session_id?: string;
+    context?: string;
+    snapshot_b64?: string;
+    confirm_strike?: boolean;
+  }) {
     return lastValueFrom(this.http.post<any>(`${this.base}/verify-face`, payload));
   }
 
-  enrollVoice(audioBlob: Blob, sessionId = '') {
+  enrollVoice(
+    audioBlob: Blob,
+    sessionId = '',
+    meta?: {
+      spokenTranscript?: string;
+      studentName?: string;
+      isMobile?: boolean;
+      sttSource?: string;
+    },
+  ) {
     const fd = new FormData();
     fd.append('audio', audioBlob, 'voice_check.wav');
     if (sessionId) fd.append('session_id', sessionId);
-    return lastValueFrom(this.http.post<any>(`${this.base}/enroll-voice`, fd));
+    if (meta?.spokenTranscript) fd.append('spoken_transcript', meta.spokenTranscript);
+    if (meta?.studentName) fd.append('student_name', meta.studentName);
+    if (meta?.isMobile !== undefined) fd.append('is_mobile', meta.isMobile ? 'true' : 'false');
+    if (meta?.sttSource) fd.append('stt_source', meta.sttSource);
+    return lastValueFrom(this.http.post<any>(`${this.base}/enroll-voice`, fd).pipe(timeout(12000)));
   }
 
   getExamQuestions() {
@@ -44,7 +68,15 @@ export class StudentService {
     answered_count: number;
     next_question_index: number;
   }) {
-    return lastValueFrom(this.http.post<any>(`${this.base}/submit-answer`, payload));
+    return lastValueFrom(
+      this.http.post<any>(`${this.base}/submit-answer`, payload).pipe(
+        timeout(12000),
+        retry({
+          count: 2,
+          delay: (err, retryCount) => (isTransientHttpError(err) ? timer(700 * retryCount) : throwError(() => err)),
+        }),
+      )
+    );
   }
 
   logProctorEvent(payload: {
@@ -58,7 +90,33 @@ export class StudentService {
   }
 
   endExam(payload: { session_id: string; completed: boolean; termination_reason?: string }) {
-    return lastValueFrom(this.http.post<any>(`${this.base}/end-exam`, payload));
+    return lastValueFrom(
+      this.http.post<any>(`${this.base}/end-exam`, payload).pipe(
+        timeout(12000),
+        retry({
+          count: 1,
+          delay: (err) => (isTransientHttpError(err) ? timer(600) : throwError(() => err)),
+        }),
+      )
+    );
+  }
+
+  heartbeat(sessionId: string) {
+    return lastValueFrom(this.http.post<any>(`${this.base}/heartbeat`, { session_id: sessionId }));
+  }
+
+  abandonExamKeepalive(sessionId: string, token: string | null): void {
+    if (!sessionId || typeof fetch === 'undefined') return;
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (token) headers['Authorization'] = `Bearer ${token}`;
+      void fetch(`${this.base}/end-exam`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ session_id: sessionId, completed: false, termination_reason: '' }),
+        keepalive: true,
+      }).catch(() => {});
+    } catch {}
   }
 
   launchMeeting() {

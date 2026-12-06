@@ -134,6 +134,7 @@ class InterviewOrchestrator:
         self._face_missing_since = 0.0
         self._face_missing_streak = 0
         self._last_face_warn_ts = 0.0
+        self._screen_share_active = False
         self.status = "created"
         self.current_index = -1
 
@@ -141,8 +142,12 @@ class InterviewOrchestrator:
         self._abort_requested = True
 
     async def force_abort_now(self) -> None:
-        """Immediately unblock any pending browser/lobby wait and tear down the browser."""
+        """Signal abort first so run() unwinds cleanly without crashing on a closed page."""
         self._abort_requested = True
+        for _ in range(15):
+            if self.status in ("completed", "failed", "aborted", "no_show") or self.worker.page is None:
+                return
+            await asyncio.sleep(0.2)
         try:
             await self.worker.stop()
         except Exception:
@@ -214,6 +219,7 @@ class InterviewOrchestrator:
             if not joined:
                 final_status = "aborted" if self._abort_requested else "failed"
                 reason_detail = getattr(self.adapter, "last_join_error", "") or ""
+                failure_code = "aborted" if self._abort_requested else (getattr(self.adapter, "last_join_error_code", "") or "join_failed")
                 err_msg = (
                     "Interview aborted before bot entered meeting."
                     if self._abort_requested
@@ -223,6 +229,7 @@ class InterviewOrchestrator:
                 await self._emit({
                     "event": "completed",
                     "status": final_status,
+                    "failure_code": failure_code,
                     "reason": err_msg,
                     "error": err_msg,
                     "answers": [],
@@ -230,14 +237,8 @@ class InterviewOrchestrator:
                 return InterviewResult(self.tenant_id, self.username, self.session_id, self.candidate_name, self.provider, final_status, error=err_msg, started_at=started_at, finished_at=time.time())
 
             await self.worker.show_welcome(self.candidate_name, len(self.questions), topic=first_topic)
-            shared = False
-            try:
-                shared = await self.adapter.start_screen_share()
-            except Exception:
-                shared = False
-            # Keep bot camera OFF when screen share is active so Zoom/Meet/Teams doesn't duplicate
-            # the Question Card in both the main stage and the corner participant tile.
-            await self.adapter.set_camera_enabled(not shared)
+            shared = await self._sync_visual_feed(try_share=True)
+            self._screen_share_active = shared
             await self.adapter.open_chat()
             await self.worker.start_screencast_stream()
             await self._emit_webrtc({"type": "peer-status", "role": "bot", "status": "online", "username": self.username})
@@ -281,6 +282,9 @@ class InterviewOrchestrator:
             if self.config.record_screen:
                 await self.worker.start_screen_recording(screen_path)
 
+            if not self._screen_share_active:
+                self._screen_share_active = await self._sync_visual_feed(try_share=True)
+
             await self.adapter.send_chat(
                 f"Welcome {self.candidate_name}! We have {len(self.questions)} question(s). Speak clearly and type /submit when ready for the next question (or /skip to skip)."
             )
@@ -314,6 +318,13 @@ class InterviewOrchestrator:
                 q_audio = audio_dir / f"q{idx + 1}.webm"
                 stop_info = await self.worker.stop_audio_segment(save_path=q_audio if outcome != "skipped" else None)
                 saved_audio = stop_info.get("saved_path")
+                voiced_frames = stop_info.get("voicedFrames")
+                max_rms = float(stop_info.get("maxRms") or 0)
+                noise_only_audio = (
+                    voiced_frames is not None
+                    and int(voiced_frames) == 0
+                    and max_rms < 0.016
+                )
                 rec = QuestionAnswerRecord(
                     question_id=q.question_id,
                     question_text=q.text,
@@ -323,7 +334,7 @@ class InterviewOrchestrator:
                     audio_path=saved_audio,
                 )
                 records.append(rec)
-                if outcome in ("submitted", "auto_submitted", "ended") and saved_audio:
+                if outcome in ("submitted", "auto_submitted", "ended") and saved_audio and not noise_only_audio:
                     pending_stt.append((rec, asyncio.create_task(self.transcriber.transcribe_file(Path(saved_audio)))))
 
                 if outcome == "ended":
@@ -341,7 +352,7 @@ class InterviewOrchestrator:
                 if q.question_id not in seen_ids:
                     records.append(QuestionAnswerRecord(q.question_id, q.text, q.category, "skipped"))
 
-            if await self.adapter.is_in_call():
+            if not self._abort_requested and self.worker.page is not None and await self.adapter.is_in_call():
                 await self.worker.show_completed(self.candidate_name)
                 await self.adapter.send_chat("All questions completed! Generating your evaluation report.")
                 await asyncio.sleep(2.0)
@@ -368,7 +379,7 @@ class InterviewOrchestrator:
                     saved_screen_rel = screen_rel
                     screen_size_mb = round(float(scr_info.get("sizeBytes") or 0) / (1024 * 1024), 2)
 
-            if await self.adapter.is_in_call():
+            if not self._abort_requested and self.worker.page is not None and await self.adapter.is_in_call():
                 await self.adapter.leave()
 
             for rec, task in pending_stt:
@@ -379,6 +390,9 @@ class InterviewOrchestrator:
                 except Exception:
                     pass
 
+            if self._abort_requested:
+                final_status = "aborted"
+            self.status = final_status
             result = InterviewResult(
                 tenant_id=self.tenant_id,
                 username=self.username,
@@ -395,6 +409,7 @@ class InterviewOrchestrator:
             await self._emit({
                 "event": "completed",
                 "status": final_status,
+                **({"failure_code": "aborted", "reason": "Interview aborted by system."} if final_status == "aborted" else {}),
                 "video_file": saved_vid_rel,
                 "audio_file": saved_audio_rel,
                 "size_mb": size_mb,
@@ -414,9 +429,27 @@ class InterviewOrchestrator:
             })
             return result
         except Exception as exc:
+            if self._abort_requested:
+                self.status = "aborted"
+                await self._emit({
+                    "event": "completed",
+                    "status": "aborted",
+                    "failure_code": "aborted",
+                    "reason": "Interview session stopped.",
+                    "answers": [],
+                })
+                return InterviewResult(self.tenant_id, self.username, self.session_id, self.candidate_name, self.provider, "aborted", error="Interview session stopped.", started_at=started_at, finished_at=time.time())
             log.exception("[Orchestrator:%s] Fatal error", self.session_id)
+            self.status = "failed"
             err_msg = str(exc)
-            await self._emit({"event": "completed", "status": "failed", "error": err_msg, "answers": []})
+            await self._emit({
+                "event": "completed",
+                "status": "failed",
+                "failure_code": "bot_crash",
+                "reason": err_msg,
+                "error": err_msg,
+                "answers": [],
+            })
             return InterviewResult(self.tenant_id, self.username, self.session_id, self.candidate_name, self.provider, "failed", error=err_msg, started_at=started_at, finished_at=time.time())
         finally:
             await self._emit_webrtc({"type": "peer-status", "role": "bot", "status": "offline", "username": self.username})
@@ -427,6 +460,7 @@ class InterviewOrchestrator:
         wait_sec = max(10, int(self.config.candidate_wait_timeout_sec))
         deadline = time.time() + wait_sec
         last_alive = time.time()
+        last_share_retry = time.time()
         confirmed_multi_streak = 0
         await self.worker.update_display({
             "statusText": f"Waiting for {self.candidate_name} to join (timeout {wait_sec}s)..."
@@ -474,6 +508,9 @@ class InterviewOrchestrator:
                 last_alive = time.time()
                 if not await self.adapter.is_in_call():
                     return False
+            if not self._screen_share_active and (time.time() - last_share_retry) >= 4.0:
+                last_share_retry = time.time()
+                self._screen_share_active = await self._sync_visual_feed(try_share=True)
             await asyncio.sleep(1.0)
         log.info(
             "[Orchestrator:%s] No candidate joined within %ss on %s. Leaving meeting.",
@@ -489,6 +526,7 @@ class InterviewOrchestrator:
         warned = False
         nudged = False
         last_alive = time.time()
+        last_share_check = time.time()
         left_since = 0.0
 
         while time.time() < deadline:
@@ -547,9 +585,34 @@ class InterviewOrchestrator:
 
                 await self._check_face_presence(now)
 
+            if now - last_share_check >= 15.0:
+                last_share_check = now
+                if not self._screen_share_active:
+                    self._screen_share_active = await self._sync_visual_feed(try_share=True)
+                elif not await self.worker.is_screen_share_active():
+                    log.info("[Orchestrator:%s] Screen share stopped mid-call; restoring bot camera fallback.", self.session_id)
+                    self._screen_share_active = await self._sync_visual_feed(try_share=False)
+
             await self._check_identity(now)
             await asyncio.sleep(0.5)
         return "auto_submitted"
+
+    async def _sync_visual_feed(self, *, try_share: bool) -> bool:
+        """Keep either Question Card screen share active or fall back to bot virtual camera cleanly."""
+        if not self.adapter:
+            return False
+        shared = await self.worker.is_screen_share_active()
+        if not shared and try_share:
+            try:
+                shared = bool(await self.adapter.start_screen_share())
+            except Exception:
+                shared = False
+        # Keep bot camera OFF only while verified screen share is running so platforms don't duplicate feeds.
+        try:
+            await self.adapter.set_camera_enabled(not shared)
+        except Exception:
+            pass
+        return shared
 
     async def _emit_multi_face(
         self,

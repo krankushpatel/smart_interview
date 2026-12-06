@@ -2,9 +2,10 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timezone
 import json
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlencode
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 import websockets
@@ -21,6 +22,94 @@ from app.services.speaker_monitor_service import acquire_session_monitor, releas
 log = logging.getLogger("interview_new.realtime")
 router = APIRouter()
 
+PORTAL_DISCONNECT_GRACE_SEC = 25.0
+_disconnect_tasks: Dict[str, asyncio.Task] = {}
+
+
+def _norm_room(tenant_id: str, username: str) -> str:
+    return f"{(tenant_id or 'default').strip().lower()}::{(username or '').strip().lower()}"
+
+
+def _enter_portal_socket(user: Dict[str, Any], fallback_tid: str, fallback_uname: str) -> Tuple[str, str]:
+    tid = str(user.get("tenant_id") or fallback_tid or "default").strip().lower()
+    uname = str(user.get("username") or fallback_uname or "").strip()
+    rk = _norm_room(tid, uname)
+    pending = _disconnect_tasks.pop(rk, None)
+    if pending and not pending.done():
+        pending.cancel()
+    screen_manager.register_portal_socket(tid, uname)
+    return tid, uname
+
+
+def _abandon_portal_after_disconnect_sync(tenant_id: str, username: str, min_idle_seconds: float) -> None:
+    db = get_db()
+    live = db.live_exams.find_one(
+        {"tenant_id": tenant_id, "username": username, "is_live": True},
+        {"_id": 0, "session_id": 1, "mode": 1, "updated_at": 1, "started_at": 1},
+    )
+    if not live:
+        return
+    if str(live.get("mode") or "web_portal").strip().lower() != "web_portal":
+        return
+    raw_ts = str(live.get("updated_at") or live.get("started_at") or "").strip()
+    if raw_ts:
+        try:
+            dt = datetime.fromisoformat(raw_ts.replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            idle_sec = (datetime.now(timezone.utc) - dt.astimezone(timezone.utc)).total_seconds()
+            if idle_sec < min_idle_seconds:
+                return
+        except Exception:
+            pass
+    sid = str(live.get("session_id") or "").strip()
+    if sid:
+        from app.services.exam_session_service import end_exam_session
+
+        end_exam_session(
+            db,
+            tenant_id,
+            username,
+            sid,
+            completed=False,
+            termination_reason="",
+            log_detail="Candidate disconnected (all exam WebSockets closed without resuming).",
+        )
+    else:
+        db.live_exams.update_one(
+            {"tenant_id": tenant_id, "username": username, "is_live": True},
+            {"$set": {"is_live": False, "status": "abandoned", "updated_at": datetime.now(timezone.utc).isoformat()}},
+        )
+        screen_manager.clear_user_frames(tenant_id, username)
+        admin_ws_manager.schedule_broadcast(db, tenant_id)
+
+
+async def _abandon_after_disconnect_grace(tenant_id: str, username: str, delay_seconds: float = PORTAL_DISCONNECT_GRACE_SEC) -> None:
+    rk = _norm_room(tenant_id, username)
+    try:
+        await asyncio.sleep(delay_seconds)
+        if screen_manager.has_active_portal_socket(tenant_id, username):
+            return
+        await asyncio.to_thread(_abandon_portal_after_disconnect_sync, tenant_id, username, max(5.0, delay_seconds - 5.0))
+    except asyncio.CancelledError:
+        return
+    except Exception as exc:
+        log.debug("[Realtime] disconnect cleanup skipped for %s/%s: %s", tenant_id, username, exc)
+    finally:
+        cur = _disconnect_tasks.get(rk)
+        if cur is asyncio.current_task():
+            _disconnect_tasks.pop(rk, None)
+
+
+def _exit_portal_socket(tenant_id: str, username: str) -> None:
+    remaining = screen_manager.unregister_portal_socket(tenant_id, username)
+    if remaining == 0:
+        rk = _norm_room(tenant_id, username)
+        prev = _disconnect_tasks.pop(rk, None)
+        if prev and not prev.done():
+            prev.cancel()
+        _disconnect_tasks[rk] = asyncio.create_task(_abandon_after_disconnect_grace(tenant_id, username))
+
 
 async def _auth_or_close(
     websocket: WebSocket,
@@ -29,7 +118,9 @@ async def _auth_or_close(
     username: str,
     roles: tuple[str, ...],
 ) -> Optional[Dict[str, Any]]:
-    user = verify_ws_access(websocket, tenant_id=tenant_id, username=username, allowed_roles=roles)
+    user = await asyncio.to_thread(
+        verify_ws_access, websocket, tenant_id=tenant_id, username=username, allowed_roles=roles
+    )
     if not user:
         await websocket.close(code=4401)
         return None
@@ -38,28 +129,36 @@ async def _auth_or_close(
 
 @router.websocket("/ws/stream-screen/{tenant_id}/{username}")
 async def ws_stream_screen(websocket: WebSocket, tenant_id: str, username: str):
-    if not await _auth_or_close(websocket, tenant_id=tenant_id, username=username, roles=("student",)):
+    user = await _auth_or_close(websocket, tenant_id=tenant_id, username=username, roles=("student",))
+    if not user:
         return
     await websocket.accept()
+    canon_tid, canon_user = _enter_portal_socket(user, tenant_id, username)
     try:
         while True:
             frame = await websocket.receive_text()
-            await screen_manager.broadcast_screen_frame(tenant_id, username, frame)
+            await screen_manager.broadcast_screen_frame(canon_tid, canon_user, frame)
     except WebSocketDisconnect:
         pass
+    finally:
+        _exit_portal_socket(canon_tid, canon_user)
 
 
 @router.websocket("/ws/stream-camera/{tenant_id}/{username}")
 async def ws_stream_camera(websocket: WebSocket, tenant_id: str, username: str):
-    if not await _auth_or_close(websocket, tenant_id=tenant_id, username=username, roles=("student",)):
+    user = await _auth_or_close(websocket, tenant_id=tenant_id, username=username, roles=("student",))
+    if not user:
         return
     await websocket.accept()
+    canon_tid, canon_user = _enter_portal_socket(user, tenant_id, username)
     try:
         while True:
             frame = await websocket.receive_text()
-            await screen_manager.broadcast_camera_frame(tenant_id, username, frame)
+            await screen_manager.broadcast_camera_frame(canon_tid, canon_user, frame)
     except WebSocketDisconnect:
         pass
+    finally:
+        _exit_portal_socket(canon_tid, canon_user)
 
 
 @router.websocket("/ws/view-screen/{tenant_id}/{username}")
@@ -88,9 +187,11 @@ async def ws_view_camera(websocket: WebSocket, tenant_id: str, username: str):
 
 @router.websocket("/ws/webrtc/student/{tenant_id}/{username}")
 async def ws_webrtc_student(websocket: WebSocket, tenant_id: str, username: str):
-    if not await _auth_or_close(websocket, tenant_id=tenant_id, username=username, roles=("student",)):
+    user = await _auth_or_close(websocket, tenant_id=tenant_id, username=username, roles=("student",))
+    if not user:
         return
     await signaling_manager.register_student(tenant_id, username, websocket)
+    canon_tid, canon_user = _enter_portal_socket(user, tenant_id, username)
     try:
         while True:
             raw = await websocket.receive_text()
@@ -101,14 +202,16 @@ async def ws_webrtc_student(websocket: WebSocket, tenant_id: str, username: str)
             if data.get("type") == "ping":
                 await websocket.send_json({"type": "pong"})
                 continue
-            await signaling_manager.relay_from_student(tenant_id, username, data)
+            await signaling_manager.relay_from_student(canon_tid, canon_user, data)
     except WebSocketDisconnect:
-        signaling_manager.unregister_student(tenant_id, username, websocket)
-        await signaling_manager.relay_from_student(
-            tenant_id,
-            username,
-            {"type": "peer-status", "role": "student", "status": "offline", "username": username},
-        )
+        if signaling_manager.unregister_student(canon_tid, canon_user, websocket):
+            await signaling_manager.relay_from_student(
+                canon_tid,
+                canon_user,
+                {"type": "peer-status", "role": "student", "status": "offline", "username": canon_user},
+            )
+    finally:
+        _exit_portal_socket(canon_tid, canon_user)
 
 
 @router.websocket("/ws/webrtc/admin/{tenant_id}/{username}")
@@ -129,6 +232,60 @@ async def ws_webrtc_admin(websocket: WebSocket, tenant_id: str, username: str):
             await signaling_manager.relay_from_admin(tenant_id, username, data)
     except WebSocketDisconnect:
         signaling_manager.unregister_admin(tenant_id, username, websocket)
+
+
+@router.websocket("/ws/intercom/student/{tenant_id}/{username}")
+async def ws_intercom_student(websocket: WebSocket, tenant_id: str, username: str):
+    """Low-latency 16 kHz Int16 PCM 2-way intercom fallback relay (student endpoint)."""
+    user = await _auth_or_close(websocket, tenant_id=tenant_id, username=username, roles=("student",))
+    if not user:
+        return
+    canon_tid = str(user.get("tenant_id") or tenant_id or "default").strip().lower()
+    canon_user = str(user.get("username") or username or "").strip()
+    await signaling_manager.register_intercom_student(canon_tid, canon_user, websocket)
+    try:
+        while True:
+            msg = await websocket.receive()
+            if msg.get("type") == "websocket.disconnect":
+                break
+            pcm_bytes = msg.get("bytes")
+            if pcm_bytes:
+                await signaling_manager.relay_intercom_from_student(canon_tid, canon_user, pcm_bytes)
+                continue
+            text_data = msg.get("text")
+            if text_data == "ping":
+                await websocket.send_text("pong")
+    except WebSocketDisconnect:
+        pass
+    finally:
+        signaling_manager.unregister_intercom_student(canon_tid, canon_user, websocket)
+
+
+@router.websocket("/ws/intercom/admin/{tenant_id}/{username}")
+async def ws_intercom_admin(websocket: WebSocket, tenant_id: str, username: str):
+    """Low-latency 16 kHz Int16 PCM 2-way intercom fallback relay (admin endpoint)."""
+    user = await _auth_or_close(websocket, tenant_id=tenant_id, username=username, roles=("admin", "super_admin"))
+    if not user:
+        return
+    canon_tid = (tenant_id or str(user.get("tenant_id") or "default")).strip().lower()
+    canon_user = username.strip()
+    await signaling_manager.register_intercom_admin(canon_tid, canon_user, websocket)
+    try:
+        while True:
+            msg = await websocket.receive()
+            if msg.get("type") == "websocket.disconnect":
+                break
+            pcm_bytes = msg.get("bytes")
+            if pcm_bytes:
+                await signaling_manager.relay_intercom_from_admin(canon_tid, canon_user, pcm_bytes)
+                continue
+            text_data = msg.get("text")
+            if text_data == "ping":
+                await websocket.send_text("pong")
+    except WebSocketDisconnect:
+        pass
+    finally:
+        signaling_manager.unregister_intercom_admin(canon_tid, canon_user, websocket)
 
 
 @router.websocket("/ws/admin/live-exams")
@@ -169,7 +326,8 @@ async def _dispatch_audio_alerts(
             from app.services.exam_session_service import end_exam_session
 
             ev_name = alert.get("event") or "audio_proctor"
-            end_exam_session(
+            await asyncio.to_thread(
+                end_exam_session,
                 db,
                 tenant_id,
                 username,
@@ -190,16 +348,20 @@ def _parse_sample_rate(raw: str) -> int:
 @router.websocket("/ws/audio-proctor/{tenant_id}/{username}")
 async def ws_audio_proctor(websocket: WebSocket, tenant_id: str, username: str):
     """Continuous 16 kHz Int16 PCM monitor for multiple speakers & voiceprint mismatch."""
-    if not await _auth_or_close(websocket, tenant_id=tenant_id, username=username, roles=("student",)):
+    user = await _auth_or_close(websocket, tenant_id=tenant_id, username=username, roles=("student",))
+    if not user:
         return
     await websocket.accept()
+    canon_tid, canon_user = _enter_portal_socket(user, tenant_id, username)
 
     db = get_db()
     session_id = (websocket.query_params.get("session_id") or "").strip()
     sample_rate = _parse_sample_rate(websocket.query_params.get("sample_rate") or "16000")
-    org = get_org_exam_settings(db, tenant_id)
+    org = await asyncio.to_thread(get_org_exam_settings, db, canon_tid)
     max_w = int((org or {}).get("max_warnings", 5))
-    monitor = acquire_session_monitor(db, tenant_id, username, session_id, max_warnings=max_w)
+    monitor = await asyncio.to_thread(
+        acquire_session_monitor, db, canon_tid, canon_user, session_id, max_warnings=max_w
+    )
     monitor.pcm_ws_count += 1
 
     try:
@@ -231,8 +393,8 @@ async def ws_audio_proctor(websocket: WebSocket, tenant_id: str, username: str):
                 await _dispatch_audio_alerts(
                     db,
                     websocket,
-                    tenant_id=tenant_id,
-                    username=username,
+                    tenant_id=canon_tid,
+                    username=canon_user,
                     session_id=session_id,
                     max_warnings=max_w,
                     alerts=alerts,
@@ -240,20 +402,24 @@ async def ws_audio_proctor(websocket: WebSocket, tenant_id: str, username: str):
     except WebSocketDisconnect:
         pass
     except Exception as exc:
-        log.debug("[AudioProctor] ended for %s/%s: %s", tenant_id, username, exc)
+        log.debug("[AudioProctor] ended for %s/%s: %s", canon_tid, canon_user, exc)
     finally:
         monitor.pcm_ws_count = max(0, monitor.pcm_ws_count - 1)
-        release_session_monitor(tenant_id, username, session_id)
+        release_session_monitor(canon_tid, canon_user, session_id)
+        _exit_portal_socket(canon_tid, canon_user)
 
 
 @router.websocket("/ws/stt-stream/{tenant_id}/{username}")
 async def ws_stt_stream(websocket: WebSocket, tenant_id: str, username: str):
     """Live linear16 PCM -> Deepgram streaming STT + speaker diarization proxy."""
-    if not await _auth_or_close(websocket, tenant_id=tenant_id, username=username, roles=("student",)):
+    user = await _auth_or_close(websocket, tenant_id=tenant_id, username=username, roles=("student",))
+    if not user:
         return
     await websocket.accept()
+    eff_tid = str(user.get("tenant_id") or tenant_id or "default").strip().lower()
+    eff_user = str(user.get("username") or username or "").strip()
 
-    eff = get_effective_settings()
+    eff = await asyncio.to_thread(get_effective_settings)
     stt_provider = str(eff.get("stt_provider") or "deepgram").strip().lower()
     dg_key = str(eff.get("deepgram_api_key") or "").strip()
     if stt_provider != "deepgram" or not dg_key:
@@ -265,10 +431,14 @@ async def ws_stt_stream(websocket: WebSocket, tenant_id: str, username: str):
     dg_lang = str(eff.get("deepgram_language") or "en").strip() or "en"
     sample_rate = _parse_sample_rate(websocket.query_params.get("sample_rate") or "16000")
     session_id = (websocket.query_params.get("session_id") or "").strip()
+    purpose = (websocket.query_params.get("purpose") or "").strip().lower()
+    is_voice_check = purpose == "voice_check"
 
     db = get_db()
-    org = get_org_exam_settings(db, tenant_id)
-    max_w = int((org or {}).get("max_warnings", 5))
+    max_w = 5
+    if not is_voice_check:
+        org = await asyncio.to_thread(get_org_exam_settings, db, eff_tid)
+        max_w = int((org or {}).get("max_warnings", 5))
 
     dg_qs = urlencode(
         {
@@ -276,7 +446,7 @@ async def ws_stt_stream(websocket: WebSocket, tenant_id: str, username: str):
             "language": dg_lang,
             "smart_format": "true",
             "punctuate": "true",
-            "diarize": "true",
+            "diarize": "false" if is_voice_check else "true",
             "interim_results": "true",
             "endpointing": "250",
             "utterance_end_ms": "1000",
@@ -296,12 +466,19 @@ async def ws_stt_stream(websocket: WebSocket, tenant_id: str, username: str):
             ping_timeout=20,
         )
     except Exception as exc:
-        log.warning("[STT] Deepgram connect failed for %s/%s: %s", tenant_id, username, exc)
+        log.warning("[STT] Deepgram connect failed for %s/%s: %s", eff_tid, eff_user, exc)
         await websocket.send_json({"type": "fallback", "reason": f"deepgram_connect_failed: {type(exc).__name__}"})
         await websocket.close()
         return
 
-    monitor = acquire_session_monitor(db, tenant_id, username, session_id, max_warnings=max_w)
+    canon_tid = eff_tid
+    canon_user = eff_user
+    monitor = None
+    if not is_voice_check:
+        canon_tid, canon_user = _enter_portal_socket(user, eff_tid, eff_user)
+        monitor = await asyncio.to_thread(
+            acquire_session_monitor, db, canon_tid, canon_user, session_id, max_warnings=max_w
+        )
     await websocket.send_json({"type": "connected", "model": dg_model, "sample_rate": sample_rate})
 
     async def client_to_deepgram() -> None:
@@ -327,14 +504,14 @@ async def ws_stt_stream(websocket: WebSocket, tenant_id: str, username: str):
                 pcm_bytes = msg.get("bytes")
                 if pcm_bytes:
                     await dg_ws.send(pcm_bytes)
-                    if monitor.pcm_ws_count == 0:
+                    if monitor is not None and monitor.pcm_ws_count == 0:
                         alerts = await monitor.process_pcm_chunk(db, pcm_bytes, source_sr=sample_rate)
                         if alerts:
                             await _dispatch_audio_alerts(
                                 db,
                                 websocket,
-                                tenant_id=tenant_id,
-                                username=username,
+                                tenant_id=canon_tid,
+                                username=canon_user,
                                 session_id=session_id,
                                 max_warnings=max_w,
                                 alerts=alerts,
@@ -365,17 +542,18 @@ async def ws_stt_stream(websocket: WebSocket, tenant_id: str, username: str):
                             "confidence": float(alt.get("confidence", 0.0) or 0.0),
                         }
                     )
-                    dg_alerts = await monitor.process_deepgram_words(db, alt.get("words") or [])
-                    if dg_alerts:
-                        await _dispatch_audio_alerts(
-                            db,
-                            websocket,
-                            tenant_id=tenant_id,
-                            username=username,
-                            session_id=session_id,
-                            max_warnings=max_w,
-                            alerts=dg_alerts,
-                        )
+                    if monitor is not None:
+                        dg_alerts = await monitor.process_deepgram_words(db, alt.get("words") or [])
+                        if dg_alerts:
+                            await _dispatch_audio_alerts(
+                                db,
+                                websocket,
+                                tenant_id=canon_tid,
+                                username=canon_user,
+                                session_id=session_id,
+                                max_warnings=max_w,
+                                alerts=dg_alerts,
+                            )
                 elif dtype == "UtteranceEnd":
                     await websocket.send_json({"type": "utterance_end"})
         except Exception as exc:
@@ -392,7 +570,9 @@ async def ws_stt_stream(websocket: WebSocket, tenant_id: str, username: str):
             except BaseException:
                 pass
     finally:
-        release_session_monitor(tenant_id, username, session_id)
+        if not is_voice_check:
+            release_session_monitor(canon_tid, canon_user, session_id)
+            _exit_portal_socket(canon_tid, canon_user)
         try:
             await dg_ws.close()
         except Exception:

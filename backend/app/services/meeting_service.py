@@ -5,11 +5,12 @@ import base64
 import hashlib
 import hmac
 import logging
+import os
 import re
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional
-from urllib.parse import parse_qs, quote, urlencode, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlencode, urlparse
 
 import httpx
 
@@ -20,6 +21,7 @@ log = logging.getLogger("interview_new.meeting_service")
 
 _zoom_token_cache: Dict[str, Any] = {"key": "", "token": "", "expires_at": 0.0}
 _meet_token_cache: Dict[str, Any] = {"key": "", "token": "", "expires_at": 0.0}
+_teams_token_cache: Dict[str, Any] = {"key": "", "token": "", "expires_at": 0.0}
 
 
 def bot_internal_secret() -> str:
@@ -30,14 +32,27 @@ def bot_internal_secret() -> str:
     ).hexdigest()
 
 
-def sign_face_page_token(tenant_id: str, username: str) -> str:
-    payload = f"{tenant_id}:{username}"
-    return hmac.new(settings.jwt_secret_key.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256).hexdigest()
+FACE_PAGE_TOKEN_TTL_SEC = max(300, int(os.getenv("FACE_PAGE_TOKEN_TTL_SEC", "86400")))
+
+
+def sign_face_page_token(tenant_id: str, username: str, ttl_sec: Optional[int] = None) -> str:
+    ttl = max(60, int(ttl_sec if ttl_sec is not None else FACE_PAGE_TOKEN_TTL_SEC))
+    exp_ts = int(time.time()) + ttl
+    payload = f"face-reg:{tenant_id}:{username}:{exp_ts}"
+    sig = hmac.new(settings.jwt_secret_key.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256).hexdigest()
+    return f"{exp_ts}.{sig}"
 
 
 def verify_face_page_token(tenant_id: str, username: str, token: str) -> bool:
-    expected = sign_face_page_token(tenant_id, username)
-    return hmac.compare_digest(expected, (token or "").strip())
+    raw = (token or "").strip()
+    exp_str, sep, sig = raw.partition(".")
+    if not sep or not exp_str.isdigit() or not sig:
+        return False
+    if int(time.time()) > int(exp_str):
+        return False
+    payload = f"face-reg:{tenant_id}:{username}:{exp_str}"
+    expected_sig = hmac.new(settings.jwt_secret_key.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected_sig, sig)
 
 
 def normalize_meeting_room_key(provider: str, url: str) -> str:
@@ -60,9 +75,21 @@ def normalize_meeting_room_key(provider: str, url: str) -> str:
         if code:
             return f"google_meet:{code.lower()}"
 
+    if prov == "teams" or any(d in host for d in ("teams.microsoft.com", "teams.live.com", "teams.cloud.microsoft")):
+        decoded_path = unquote(path)
+        m_meetup = re.search(r"/l/meetup-join/([^/?#]+)", decoded_path, re.IGNORECASE)
+        if m_meetup:
+            return f"teams:{m_meetup.group(1).strip('/').lower()}"
+        m_meet = re.search(r"/meet/([^/?#]+)", decoded_path, re.IGNORECASE)
+        if m_meet:
+            return f"teams:meet_{m_meet.group(1).strip('/').lower()}"
+
     qs = parse_qs(parsed.query, keep_blank_values=False)
-    for transient in ("uname", "authuser", "hs"):
+    for transient in ("uname", "authuser", "hs", "anon", "deeplinkid", "launchagent", "type", "enablemobilepage", "suppressprompt"):
         qs.pop(transient, None)
+        for existing_k in list(qs.keys()):
+            if existing_k.lower() == transient:
+                qs.pop(existing_k, None)
     clean_q = urlencode(sorted((k, v[0]) for k, v in qs.items() if v))
     clean_path = path.rstrip("/") or "/"
     base = f"{parsed.scheme.lower() or 'https'}://{host}{clean_path}"
@@ -84,6 +111,16 @@ def is_google_meet_api_configured() -> bool:
         (eff.get("google_meet_client_id") or "").strip()
         and (eff.get("google_meet_client_secret") or "").strip()
         and (eff.get("google_meet_refresh_token") or "").strip()
+    )
+
+
+def is_teams_api_configured() -> bool:
+    eff = get_effective_settings()
+    return bool(
+        (eff.get("teams_tenant_id") or "").strip()
+        and (eff.get("teams_client_id") or "").strip()
+        and (eff.get("teams_client_secret") or "").strip()
+        and (eff.get("teams_organizer_user_id") or "").strip()
     )
 
 
@@ -293,6 +330,57 @@ async def get_fresh_zoom_start_url(meeting_id: str) -> Optional[str]:
     return None
 
 
+async def exchange_google_meet_access_token(
+    client_id: str,
+    client_secret: str,
+    refresh_token: str,
+) -> tuple[str, int]:
+    """Exchange Google OAuth refresh token for a Workspace Meet REST access token."""
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        t_resp = await client.post(
+            "https://oauth2.googleapis.com/token",
+            data={
+                "client_id": client_id,
+                "client_secret": client_secret,
+                "refresh_token": refresh_token,
+                "grant_type": "refresh_token",
+            },
+        )
+    if t_resp.status_code != 200:
+        raise RuntimeError(f"Google OAuth refresh failed ({t_resp.status_code}): {t_resp.text[:200]}")
+    t_data = t_resp.json()
+    token = t_data.get("access_token") or ""
+    if not token:
+        raise RuntimeError("Google OAuth returned no access_token.")
+    return token, int(t_data.get("expires_in") or 3600)
+
+
+async def exchange_teams_access_token(
+    tenant_id: str,
+    client_id: str,
+    client_secret: str,
+) -> tuple[str, int]:
+    """Request a Microsoft Entra client-credentials token for Microsoft Graph."""
+    token_url = f"https://login.microsoftonline.com/{quote(tenant_id, safe='')}/oauth2/v2.0/token"
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        resp = await client.post(
+            token_url,
+            data={
+                "grant_type": "client_credentials",
+                "client_id": client_id,
+                "client_secret": client_secret,
+                "scope": "https://graph.microsoft.com/.default",
+            },
+        )
+    if resp.status_code != 200:
+        raise RuntimeError(f"Microsoft Entra OAuth failed ({resp.status_code}): {resp.text[:220]}")
+    data = resp.json()
+    token = data.get("access_token") or ""
+    if not token:
+        raise RuntimeError("Microsoft Entra OAuth returned no access_token.")
+    return token, int(data.get("expires_in") or 3600)
+
+
 async def create_open_google_meet(topic: str = "Technical Interview") -> Dict[str, Any]:
     """Create an OPEN Google Meet space via Workspace Meet REST API v2."""
     eff = get_effective_settings()
@@ -307,16 +395,8 @@ async def create_open_google_meet(topic: str = "Technical Interview") -> Dict[st
     if _meet_token_cache["key"] == cache_key and _meet_token_cache["token"] and now < _meet_token_cache["expires_at"]:
         token = _meet_token_cache["token"]
     else:
-        async with httpx.AsyncClient(timeout=15.0) as client:
-            t_resp = await client.post(
-                "https://oauth2.googleapis.com/token",
-                data={"client_id": cid, "client_secret": csec, "refresh_token": rtok, "grant_type": "refresh_token"},
-            )
-        if t_resp.status_code != 200:
-            raise RuntimeError(f"Google OAuth refresh failed ({t_resp.status_code}): {t_resp.text[:200]}")
-        t_data = t_resp.json()
-        token = t_data.get("access_token") or ""
-        _meet_token_cache.update({"key": cache_key, "token": token, "expires_at": now + max(60, int(t_data.get("expires_in") or 3600) - 180)})
+        token, exp_sec = await exchange_google_meet_access_token(cid, csec, rtok)
+        _meet_token_cache.update({"key": cache_key, "token": token, "expires_at": now + max(60, exp_sec - 180)})
 
     async with httpx.AsyncClient(timeout=20.0) as client:
         resp = await client.post(
@@ -339,6 +419,74 @@ async def create_open_google_meet(topic: str = "Technical Interview") -> Dict[st
         "provider": "google_meet",
         "meeting_id": data.get("meetingCode") or uri.split("meet.google.com/")[-1].strip("/"),
         "join_url": uri,
+        "topic": topic,
+    }
+
+
+async def create_teams_meeting(
+    *,
+    topic: str = "Technical Interview",
+    start_time: Optional[str] = None,
+    duration_minutes: int = 60,
+) -> Dict[str, Any]:
+    """Create an anonymous-open Microsoft Teams meeting via Microsoft Graph onlineMeetings API."""
+    eff = get_effective_settings()
+    tid = (eff.get("teams_tenant_id") or "").strip()
+    cid = (eff.get("teams_client_id") or "").strip()
+    csec = (eff.get("teams_client_secret") or "").strip()
+    organizer_id = (eff.get("teams_organizer_user_id") or "").strip()
+    if not (tid and cid and csec and organizer_id):
+        raise ValueError("Microsoft Teams Graph API credentials are not configured.")
+
+    now = time.time()
+    cache_key = f"{tid}:{cid}"
+    if _teams_token_cache["key"] == cache_key and _teams_token_cache["token"] and now < _teams_token_cache["expires_at"]:
+        token = _teams_token_cache["token"]
+    else:
+        token, exp_sec = await exchange_teams_access_token(tid, cid, csec)
+        _teams_token_cache.update({"key": cache_key, "token": token, "expires_at": now + max(60, exp_sec - 180)})
+
+    start_dt = datetime.now(timezone.utc)
+    if start_time:
+        try:
+            parsed = datetime.fromisoformat(start_time.strip().replace("Z", "+00:00"))
+            start_dt = parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+        except Exception:
+            pass
+    end_dt = start_dt + timedelta(minutes=max(15, int(duration_minutes or 60)))
+
+    graph_url = f"https://graph.microsoft.com/v1.0/users/{quote(organizer_id, safe='')}/onlineMeetings"
+    payload: Dict[str, Any] = {
+        "subject": topic,
+        "startDateTime": start_dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "endDateTime": end_dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "lobbyBypassSettings": {
+            "scope": "everyone",
+            "isDialInBypassEnabled": True,
+        },
+        "allowedPresenters": "everyone",
+    }
+
+    async with httpx.AsyncClient(timeout=20.0) as client:
+        resp = await client.post(
+            graph_url,
+            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+            json=payload,
+        )
+    if resp.status_code not in (200, 201):
+        hint = (
+            " (Ensure Entra app has OnlineMeetings.ReadWrite.All Admin Consent and CsApplicationAccessPolicy is granted to the organizer user.)"
+            if resp.status_code == 403
+            else ""
+        )
+        raise RuntimeError(f"Teams meeting creation failed ({resp.status_code}): {resp.text[:220]}{hint}")
+
+    data = resp.json()
+    join_url = (data.get("joinWebUrl") or data.get("joinUrl") or "").strip()
+    return {
+        "provider": "teams",
+        "meeting_id": str(data.get("id") or ""),
+        "join_url": join_url,
         "topic": topic,
     }
 

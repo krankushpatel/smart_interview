@@ -2,6 +2,7 @@ import { Component, EventEmitter, Input, OnChanges, Output, inject } from '@angu
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { AdminService, GroupRow, QuestionRow } from '../../../services/admin.service';
+import { AuthService } from '../../../services/auth.service';
 import { environment } from '../../../../environments/environment';
 
 @Component({
@@ -363,6 +364,7 @@ export class QuestionModalComponent implements OnChanges {
   @Output() saved = new EventEmitter<void>();
 
   private adminService = inject(AdminService);
+  private auth = inject(AuthService);
 
   mode: 'single' | 'bulk' | 'list' = 'single';
   inlineEditing: QuestionRow | null = null;
@@ -442,7 +444,7 @@ export class QuestionModalComponent implements OnChanges {
     this.groupSearch = this.selectedGroupName || '';
     this.hideFromStudent = Boolean(row.hide_from_student);
     this.sendTextOnlyToAi = Boolean(row.send_text_only_to_ai);
-    this.imagePreviewUrl = row.image_url ? `${environment.apiUrl}${row.image_url}` : '';
+    this.imagePreviewUrl = row.image_url ? this.auth.mediaUrl(row.image_url) : '';
   }
 
   ngOnChanges(): void {

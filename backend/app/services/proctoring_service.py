@@ -49,11 +49,25 @@ def record_proctor_event(
 ) -> Dict[str, Any]:
     """Record a proctoring event idempotently, save snapshot if present, and track strike count."""
     eid = (event_id or "").strip() or uuid.uuid4().hex
+    live_query: Dict[str, Any] = {"tenant_id": tenant_id, "username": username}
+    if (session_id or "").strip():
+        live_query["session_id"] = session_id.strip()
+
     existing = db.proctoring_logs.find_one({"tenant_id": tenant_id, "event_id": eid}, {"_id": 0})
     if existing:
-        live = db.live_exams.find_one({"tenant_id": tenant_id, "username": username}, {"_id": 0, "warnings": 1}) or {}
+        live = db.live_exams.find_one(live_query, {"_id": 0, "warnings": 1}) or {}
         warnings = int(live.get("warnings", 0))
         return {"duplicate": True, "warnings": warnings, "should_terminate": warnings >= max_warnings}
+
+    if session_id:
+        sess = db.exam_sessions.find_one(
+            {"tenant_id": tenant_id, "username": username, "session_id": session_id},
+            {"_id": 0, "status": 1},
+        )
+        if sess and sess.get("status") in ("completed", "terminated", "abandoned", "ended"):
+            live = db.live_exams.find_one(live_query, {"_id": 0, "warnings": 1}) or {}
+            warnings = int(live.get("warnings", 0))
+            return {"duplicate": False, "stale_session": True, "warnings": warnings, "should_terminate": False}
 
     now = datetime.now(timezone.utc).isoformat()
     db.proctoring_logs.insert_one(
@@ -99,9 +113,9 @@ def record_proctor_event(
     elif event_type == "multiple_speakers_detected":
         live_update["$set"]["audio_alert"] = detail or "Multiple speakers detected"
 
-    db.live_exams.update_one({"tenant_id": tenant_id, "username": username}, live_update)
+    db.live_exams.update_one(live_query, live_update)
     admin_ws_manager.schedule_broadcast(db, tenant_id)
-    live = db.live_exams.find_one({"tenant_id": tenant_id, "username": username}, {"_id": 0, "warnings": 1}) or {}
+    live = db.live_exams.find_one(live_query, {"_id": 0, "warnings": 1}) or {}
     warnings = int(live.get("warnings", 0))
 
     return {

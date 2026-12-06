@@ -22,12 +22,24 @@ def _get_bool(key: str, default: bool) -> bool:
     return default
 
 
+def _get_float(key: str, default: float) -> float:
+    raw = os.getenv(key, "").strip()
+    try:
+        return float(raw) if raw else default
+    except ValueError:
+        return default
+
+
 @dataclass
 class BotWorkerSettings:
     port: int = _get_int("BOT_WORKER_PORT", 7501)
     backend_url: str = os.getenv("BACKEND_URL", "http://localhost:7500").rstrip("/")
     bot_name: str = os.getenv("BOT_NAME", "AI Interviewer")
     max_concurrent: int = _get_int("BOT_MAX_CONCURRENT", 5)
+    browser_launch_concurrency: int = max(1, _get_int("BOT_LAUNCH_CONCURRENCY", 2))
+    screencast_interval_sec: float = max(0.15, _get_float("BOT_SCREENCAST_INTERVAL_SEC", 0.45))
+    identity_verify_interval_sec: float = max(2.0, _get_float("BOT_IDENTITY_VERIFY_INTERVAL_SEC", 5.0))
+    storage_state_path: str = os.getenv("BOT_STORAGE_STATE_PATH", "").strip()
     headless: bool = _get_bool("BOT_HEADLESS", True)
     browser_channel: str = os.getenv("BOT_CHANNEL", "chrome")
     canvas_width: int = 1280
@@ -46,6 +58,8 @@ class BotWorkerSettings:
     deepgram_api_key: str = os.getenv("DEEPGRAM_API_KEY", "").strip()
     deepgram_model: str = os.getenv("DEEPGRAM_MODEL", "nova-3").strip() or "nova-3"
     deepgram_language: str = os.getenv("DEEPGRAM_LANGUAGE", "en").strip() or "en"
+    face_match_threshold_arrival: float = _get_float("FACE_MATCH_THRESHOLD_ARRIVAL", 0.42)
+    face_match_threshold_continuous: float = _get_float("FACE_MATCH_THRESHOLD_CONTINUOUS", 0.44)
     whisper_model: str = os.getenv("WHISPER_MODEL", "base").strip() or "base"
     uploads_dir: Path = ROOT_DIR / "backend" / "uploads"
     audio_dir: Path = ROOT_DIR / "backend" / "uploads" / "bot_audio"

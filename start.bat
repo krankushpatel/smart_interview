@@ -60,8 +60,8 @@ pushd "%~dp0backend"
 popd
 
 :: 4. Launch Backend (7500), Bot Worker (7501), and Frontend (1903)
-start "InterviewNew - Backend 7500" cmd /k "cd /d %~dp0backend && %PY% -m uvicorn app.main:app --host 0.0.0.0 --port 7500 --reload"
-start "InterviewNew - Bot Worker 7501" cmd /k "cd /d %~dp0bot-worker && %PY% -m uvicorn app.main:app --host 0.0.0.0 --port 7501 --reload"
+start "InterviewNew - Backend 7500" cmd /k "cd /d %~dp0backend && %PY% -u -m uvicorn app.main:app --host 0.0.0.0 --port 7500 --reload"
+start "InterviewNew - Bot Worker 7501" cmd /k "cd /d %~dp0bot-worker && %PY% -u -m uvicorn app.main:app --host 0.0.0.0 --port 7501 --reload"
 start "InterviewNew - Frontend 1903" cmd /k "cd /d %~dp0frontend && npm run dev"
 
 :: 5. Launch Ngrok permanent tunnel using isolated ngrok.yml so old project is untouched

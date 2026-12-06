@@ -18,7 +18,7 @@ import { FormsModule } from '@angular/forms';
         <div class="modal-actions">
           <button type="button" class="btn-secondary" [disabled]="busy" (click)="cancelled.emit()">Cancel</button>
           <button type="button" class="btn-danger" [disabled]="busy" (click)="confirmed.emit()">
-            {{ busy ? 'Deleting...' : confirmLabel }}
+            {{ busy ? (busyLabel || 'Deleting...') : confirmLabel }}
           </button>
         </div>
       </div>
@@ -39,6 +39,7 @@ export class ConfirmDeleteModalComponent {
   @Input() title = 'Confirm Delete';
   @Input() message = 'Are you sure you want to delete this item? This action cannot be undone.';
   @Input() confirmLabel = 'Delete';
+  @Input() busyLabel = '';
   @Input() checkboxLabel: string | null = null;
   @Input() checked = false;
   @Input() busy = false;

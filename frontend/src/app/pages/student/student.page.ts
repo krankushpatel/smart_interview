@@ -1,13 +1,15 @@
-import { Component, ElementRef, NgZone, OnDestroy, OnInit, ViewChild, inject } from '@angular/core';
+import { Component, ElementRef, HostListener, NgZone, OnDestroy, OnInit, ViewChild, inject } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { Subscription } from 'rxjs';
 import { AuthService } from '../../services/auth.service';
 import { FaceIdService } from '../../services/face-id.service';
 import { ProctorEngineService } from '../../services/proctor-engine.service';
+import { SttService } from '../../services/stt.service';
 import { StudentService } from '../../services/student.service';
 import { WebRtcService } from '../../services/webrtc.service';
 import { encodeWavMono16 } from '../../services/audio-proctor.service';
+import { isMobileDeviceClient, normalizeVoiceWords, verifyVoiceCheckPhrase } from '../../services/voice-check-phrase';
 import { ExamRunnerComponent } from './exam-runner.component';
 
 type PortalStep =
@@ -32,6 +34,7 @@ export class StudentPage implements OnInit, OnDestroy {
   readonly auth = inject(AuthService);
   private studentService = inject(StudentService);
   private faceId = inject(FaceIdService);
+  private stt = inject(SttService);
   private webrtc = inject(WebRtcService);
   readonly proctor = inject(ProctorEngineService);
   private ngZone = inject(NgZone);
@@ -46,10 +49,12 @@ export class StudentPage implements OnInit, OnDestroy {
   faceRegistered = false;
 
   micTesting = false;
+  micVerifying = false;
   micPassed = false;
-  micFallbackReady = false;
   micLevel = 0;
   micTranscript = '';
+  micMismatchMsg = '';
+  sttModeLabel = '';
   cameraVerified = false;
   busy = false;
   mediaErr = '';
@@ -69,12 +74,16 @@ export class StudentPage implements OnInit, OnDestroy {
   private rafId: number | null = null;
   private audioCtx: AudioContext | null = null;
   private speechRec: any = null;
-  private micFallbackTimer: any = null;
-  private micSpeechUnsupported = false;
+  private activeSttProvider: 'web_speech' | 'deepgram' | '' = '';
+  private speechStalledMs = 0;
+  private dgAccumulatedFinal = '';
+  private dgLatestInterim = '';
+  private micEnrollGen = 0;
   private micProcNode: ScriptProcessorNode | null = null;
   private micGainNode: GainNode | null = null;
   private micPcmChunks: Int16Array[] = [];
   private micSampleRate = 16000;
+  private voiceEnrollPromise: Promise<any> | null = null;
   voiceEnrollNote = '';
 
   get scheduledProvider(): string {
@@ -99,16 +108,25 @@ export class StudentPage implements OnInit, OnDestroy {
     return this.statusData?.student?.name || this.auth.getName() || 'Student';
   }
 
+  @HostListener('window:pagehide')
+  onWindowPageHide(): void {
+    if (this.scheduledProvider === 'web_portal' && this.activeSessionId && this.step === 'exam') {
+      this.studentService.abandonExamKeepalive(this.activeSessionId, this.auth.getToken());
+    }
+  }
+
   async ngOnInit(): Promise<void> {
     await this.loadStatus();
   }
 
   ngOnDestroy(): void {
+    this.onWindowPageHide();
     this.stopMedia();
     this.stopMeetingCompanion();
   }
 
   async loadStatus(): Promise<void> {
+    this.activeSessionId = '';
     this.stopMeetingCompanion();
     this.step = 'loading';
     try {
@@ -198,43 +216,149 @@ export class StudentPage implements OnInit, OnDestroy {
     }
   }
 
+  get isMobileDevice(): boolean {
+    return isMobileDeviceClient();
+  }
+
   goToMicCheck(): void {
+    this.micEnrollGen++;
     this.mediaErr = '';
-    this.micFallbackReady = false;
+    this.micMismatchMsg = '';
+    this.micVerifying = false;
+    this.micPassed = false;
+    this.micTranscript = '';
+    this.voiceEnrollNote = '';
     this.step = 'mic-check';
   }
 
-  private doesMicSentenceMatch(transcript: string): boolean {
-    const normalize = (s: string) =>
-      s
-        .toLowerCase()
-        .replace(/[^a-z0-9\s]/g, ' ')
-        .split(/\s+/)
-        .filter(Boolean);
+  cancelMicCheck(): void {
+    this.micEnrollGen++;
+    this.micVerifying = false;
+    this.stopMedia();
+    this.step = 'instructions';
+  }
 
-    const spokenWords = normalize(transcript);
-    if (spokenWords.length < 5) return false;
+  private handleMicTranscriptUpdate(transcript: string): void {
+    const cleaned = transcript.trim();
+    if (!cleaned || !this.micTesting || this.micPassed || this.micVerifying) return;
+    if (cleaned !== this.micTranscript) {
+      this.speechStalledMs = 0;
+    }
+    this.micTranscript = cleaned;
 
-    const spokenSet = new Set(spokenWords);
-    const coreWords = ['i', 'am', 'ready', 'for', 'the', 'test'];
-    const coreMatched = coreWords.filter((w) => spokenSet.has(w)).length;
-    const hasKeyTerms = spokenSet.has('ready') && spokenSet.has('test');
-    if (hasKeyTerms && coreMatched >= 4) return true;
+    const check = verifyVoiceCheckPhrase(cleaned, this.studentName, isMobileDeviceClient());
+    if (check.verified) {
+      this.micMismatchMsg = '';
+      void this.finalizeMicCheckWithVoiceEnroll();
+      return;
+    }
 
-    const fullExpected = normalize(`my name is ${this.studentName} and i am ready for the test`);
-    const matched = fullExpected.filter((w) => spokenSet.has(w)).length;
-    return matched / Math.max(1, fullExpected.length) >= 0.6;
+    const wordCount = normalizeVoiceWords(cleaned).length;
+    const minFeedbackWords = isMobileDeviceClient() ? 3 : 5;
+    if (wordCount >= minFeedbackWords) {
+      this.micMismatchMsg = `Wrong or incomplete sentence: ${check.detail}`;
+    } else {
+      this.micMismatchMsg = '';
+    }
+  }
+
+  private async startDeepgramVoiceCheck(): Promise<void> {
+    if (!this.micTesting || this.micPassed || this.micVerifying) return;
+    if (this.activeSttProvider === 'deepgram') return;
+
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      this.stopMedia();
+      this.mediaErr = 'No internet connection detected. Please check your internet and tap Retry Voice Check.';
+      return;
+    }
+
+    try {
+      this.speechRec?.stop();
+    } catch {}
+    this.speechRec = null;
+
+    this.activeSttProvider = 'deepgram';
+    this.sttModeLabel = 'Deepgram Live STT';
+    this.speechStalledMs = 0;
+    this.dgAccumulatedFinal = '';
+    this.dgLatestInterim = '';
+
+    const tid = this.auth.getTenantId() || 'default';
+    const uname = this.auth.getUsername() || '';
+    const ok = await this.stt.start(
+      tid,
+      uname,
+      this.activeStream,
+      {
+        onTranscript: (text, isFinal) => {
+          this.ngZone.run(() => {
+            if (!this.micTesting || this.micPassed || this.micVerifying) return;
+            const part = (text || '').trim();
+            if (isFinal) {
+              if (part) {
+                this.dgAccumulatedFinal = `${this.dgAccumulatedFinal} ${part}`.trim();
+              }
+              this.dgLatestInterim = '';
+            } else {
+              this.dgLatestInterim = part;
+            }
+            const combined = `${this.dgAccumulatedFinal} ${this.dgLatestInterim}`.trim();
+            if (combined) {
+              this.handleMicTranscriptUpdate(combined);
+            }
+          });
+        },
+        onFallback: (reason) => {
+          this.ngZone.run(() => {
+            if (!this.micTesting || this.micPassed || this.micVerifying) return;
+            this.stopMedia();
+            if (reason === 'deepgram_not_configured') {
+              this.mediaErr =
+                'Speech verification service is unavailable and browser speech recognition failed. Please check your browser/internet and try again.';
+            } else {
+              this.mediaErr =
+                'Internet connection is too slow or unstable to verify speech. Please check your connection and tap Retry Voice Check.';
+            }
+          });
+        },
+        onError: () => {
+          this.ngZone.run(() => {
+            if (!this.micTesting || this.micPassed || this.micVerifying) return;
+            this.stopMedia();
+            this.mediaErr =
+              'Internet connection dropped during speech verification. Please check your connection and tap Retry Voice Check.';
+          });
+        },
+      },
+      '',
+      'voice_check',
+    );
+    if (!ok && this.micTesting && !this.mediaErr) {
+      this.stopMedia();
+      this.mediaErr =
+        'Internet connection is too slow or unavailable for speech verification. Please check your connection and retry.';
+    }
   }
 
   async startMicCheck(): Promise<void> {
+    this.micEnrollGen++;
     this.stopMedia();
     this.mediaErr = '';
+    this.micMismatchMsg = '';
     this.micTranscript = '';
     this.micPassed = false;
-    this.micFallbackReady = false;
-    this.micSpeechUnsupported = false;
+    this.micVerifying = false;
     this.micPcmChunks = [];
     this.voiceEnrollNote = '';
+    this.speechStalledMs = 0;
+    this.dgAccumulatedFinal = '';
+    this.dgLatestInterim = '';
+
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      this.mediaErr = 'No internet connection detected. Please check your internet and tap Retry Voice Check.';
+      return;
+    }
+
     this.micTesting = true;
     try {
       this.activeStream = await navigator.mediaDevices.getUserMedia({
@@ -246,13 +370,16 @@ export class StudentPage implements OnInit, OnDestroy {
       } catch {
         this.audioCtx = new AudioContext();
       }
+      if (this.audioCtx.state === 'suspended') {
+        void this.audioCtx.resume().catch(() => {});
+      }
       this.micSampleRate = Math.round(this.audioCtx.sampleRate || 16000);
       const src = this.audioCtx.createMediaStreamSource(this.activeStream);
       const analyser = this.audioCtx.createAnalyser();
       analyser.fftSize = 256;
       src.connect(analyser);
 
-      // Capture PCM for Voiceprint Enrollment during Voice Check
+      // Capture PCM for Voiceprint Enrollment & Deepgram verification
       this.micProcNode = this.audioCtx.createScriptProcessor(2048, 1, 1);
       this.micGainNode = this.audioCtx.createGain();
       this.micGainNode.gain.value = 0;
@@ -273,9 +400,7 @@ export class StudentPage implements OnInit, OnDestroy {
       };
 
       const data = new Uint8Array(analyser.frequencyBinCount);
-
       let lastTickTs = performance.now();
-      let sustainedSpeechMs = 0;
 
       const tick = (nowTs: number) => {
         if (!this.micTesting) return;
@@ -284,32 +409,33 @@ export class StudentPage implements OnInit, OnDestroy {
         analyser.getByteFrequencyData(data);
         const avg = data.reduce((a, b) => a + b, 0) / data.length;
         this.micLevel = Math.min(100, Math.round(avg * 2.2));
-        if (this.micLevel > 15) {
-          sustainedSpeechMs += dt;
-        }
-        // Only auto-pass on sustained voice energy (~2.5s) when browser lacks Web Speech API
-        if (this.micSpeechUnsupported && sustainedSpeechMs >= 2500 && !this.micPassed) {
-          this.finalizeMicCheckWithVoiceEnroll();
-          return;
+        if (this.micLevel > 15 && !this.micPassed && !this.micVerifying) {
+          this.speechStalledMs += dt;
+          if (this.activeSttProvider === 'web_speech' && this.speechStalledMs >= 4000) {
+            void this.startDeepgramVoiceCheck();
+            return;
+          }
+          if (this.activeSttProvider === 'deepgram' && this.speechStalledMs >= 6500) {
+            this.ngZone.run(() => {
+              this.stopMedia();
+              this.mediaErr =
+                'Internet connection is too slow — speech verification timed out waiting for server response. Please check your connection and try again.';
+            });
+            return;
+          }
         }
         this.rafId = requestAnimationFrame(tick);
       };
       this.rafId = requestAnimationFrame(tick);
 
-      this.micFallbackTimer = setTimeout(() => {
-        this.ngZone.run(() => {
-          if (this.micTesting && !this.micPassed) {
-            this.micFallbackReady = true;
-          }
-        });
-      }, 4000);
-
       const SR = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
       if (!SR) {
-        this.micSpeechUnsupported = true;
+        await this.startDeepgramVoiceCheck();
         return;
       }
 
+      this.activeSttProvider = 'web_speech';
+      this.sttModeLabel = 'Browser Speech Recognition';
       this.speechRec = new SR();
       this.speechRec.continuous = true;
       this.speechRec.interimResults = true;
@@ -321,28 +447,32 @@ export class StudentPage implements OnInit, OnDestroy {
         }
         const cleaned = combined.trim();
         this.ngZone.run(() => {
-          this.micTranscript = cleaned;
-          if (this.doesMicSentenceMatch(cleaned)) {
-            this.finalizeMicCheckWithVoiceEnroll();
-          }
+          this.handleMicTranscriptUpdate(cleaned);
         });
       };
       this.speechRec.onerror = (err: any) => {
         this.ngZone.run(() => {
-          if (err?.error === 'not-allowed' || err?.error === 'service-not-allowed') {
-            this.micSpeechUnsupported = true;
-            this.micFallbackReady = true;
-          } else if (err?.error && err.error !== 'no-speech' && err.error !== 'aborted') {
-            this.micSpeechUnsupported = true;
-            this.micFallbackReady = true;
+          if (!this.micTesting || this.micPassed || this.micVerifying) return;
+          if (err?.error && err.error !== 'no-speech' && err.error !== 'aborted') {
+            void this.startDeepgramVoiceCheck();
           }
         });
       };
       this.speechRec.onend = () => {
-        if (this.micTesting && !this.micPassed && !this.micSpeechUnsupported) {
+        if (this.micTesting && !this.micPassed && !this.micVerifying && this.activeSttProvider === 'web_speech') {
           setTimeout(() => {
-            if (this.micTesting && !this.micPassed && this.speechRec) {
-              try { this.speechRec.start(); } catch {}
+            if (
+              this.micTesting &&
+              !this.micPassed &&
+              !this.micVerifying &&
+              this.activeSttProvider === 'web_speech' &&
+              this.speechRec
+            ) {
+              try {
+                this.speechRec.start();
+              } catch {
+                void this.startDeepgramVoiceCheck();
+              }
             }
           }, 250);
         }
@@ -350,43 +480,90 @@ export class StudentPage implements OnInit, OnDestroy {
       try {
         this.speechRec.start();
       } catch {
-        this.micSpeechUnsupported = true;
-        this.micFallbackReady = true;
+        await this.startDeepgramVoiceCheck();
       }
     } catch {
-      this.micTesting = false;
+      this.stopMedia();
       this.mediaErr = 'Microphone access denied. Please allow microphone permission.';
     }
   }
 
-  private finalizeMicCheckWithVoiceEnroll(): void {
-    if (this.micPassed) return;
-    this.micPassed = true;
+  private async finalizeMicCheckWithVoiceEnroll(): Promise<void> {
+    if (this.micPassed || this.micVerifying) return;
+    const transcriptSnapshot = this.micTranscript.trim();
+    const sttSrc = this.activeSttProvider || 'web_speech';
+    const myGen = this.micEnrollGen;
+
+    this.micVerifying = true;
+    this.mediaErr = '';
+    this.micMismatchMsg = '';
+    this.voiceEnrollNote = 'Verifying sentence & enrolling voiceprint...';
+
+    // Stop STT listeners immediately while letting the audio node flush trailing ~250ms syllables.
+    try {
+      this.speechRec?.stop();
+    } catch {}
+    this.speechRec = null;
+    this.stt.stop();
+
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    if (myGen !== this.micEnrollGen) return;
+
     const chunks = this.micPcmChunks.slice();
     const sr = this.micSampleRate || 16000;
     this.stopMedia();
-    if (chunks.length > 0) {
-      const wavBlob = encodeWavMono16(chunks, sr);
-      this.voiceEnrollNote = 'Enrolling voiceprint...';
-      void this.studentService
-        .enrollVoice(wavBlob)
-        .then((res) => {
-          this.ngZone.run(() => {
-            this.voiceEnrollNote = res?.enrolled
-              ? 'Voiceprint registered for live proctoring.'
-              : 'Live voice baseline will calibrate on Q1.';
-          });
-        })
-        .catch(() => {
-          this.ngZone.run(() => {
-            this.voiceEnrollNote = '';
-          });
-        });
+    if (chunks.length === 0) {
+      this.micVerifying = false;
+      this.mediaErr = 'No microphone audio captured. Please click Retry Voice Check and speak clearly.';
+      return;
     }
-  }
 
-  completeMicManually(): void {
-    this.finalizeMicCheckWithVoiceEnroll();
+    const wavBlob = encodeWavMono16(chunks, sr);
+    const req = this.studentService.enrollVoice(wavBlob, '', {
+      spokenTranscript: transcriptSnapshot,
+      studentName: this.studentName,
+      isMobile: isMobileDeviceClient(),
+      sttSource: sttSrc,
+    });
+    this.voiceEnrollPromise = req;
+
+    try {
+      const res = await req;
+      this.ngZone.run(() => {
+        if (myGen !== this.micEnrollGen) return;
+        this.micVerifying = false;
+        if (res?.verified) {
+          this.micPassed = true;
+          this.voiceEnrollNote = res?.enrolled
+            ? 'Voiceprint registered for live proctoring.'
+            : 'Sentence verified; live voice baseline will calibrate on Q1.';
+        } else {
+          this.micPassed = false;
+          this.voiceEnrollNote = '';
+          this.mediaErr = res?.detail || 'Spoken sentence did not match. Please read the sentence clearly and retry.';
+        }
+      });
+    } catch (err: any) {
+      this.ngZone.run(() => {
+        if (myGen !== this.micEnrollGen) return;
+        this.micVerifying = false;
+        this.micPassed = false;
+        this.voiceEnrollNote = '';
+        const status = Number(err?.status ?? -1);
+        if (err?.name === 'TimeoutError' || status === 0 || status === 503 || status === 504) {
+          this.mediaErr =
+            err?.error?.detail ||
+            'Internet connection is too slow or unavailable for speech verification. Please check your connection and try again.';
+        } else {
+          this.mediaErr =
+            err?.error?.detail || 'Sentence verification failed. Please read the exact sentence clearly and retry.';
+        }
+      });
+    } finally {
+      if (this.voiceEnrollPromise === req) {
+        this.voiceEnrollPromise = null;
+      }
+    }
   }
 
   goToCameraCheck(): void {
@@ -467,6 +644,12 @@ export class StudentPage implements OnInit, OnDestroy {
       sharedScreen = scrRes.stream || null;
 
       try {
+        if (this.voiceEnrollPromise) {
+          await Promise.race([
+            this.voiceEnrollPromise.catch(() => null),
+            new Promise((resolve) => setTimeout(resolve, 4000)),
+          ]);
+        }
         const qRes = await this.studentService.getExamQuestions();
         const questions = qRes.questions || [];
         if (questions.length === 0) {
@@ -562,10 +745,9 @@ export class StudentPage implements OnInit, OnDestroy {
   stopMedia(): void {
     this.micTesting = false;
     this.micLevel = 0;
-    if (this.micFallbackTimer) {
-      clearTimeout(this.micFallbackTimer);
-      this.micFallbackTimer = null;
-    }
+    this.activeSttProvider = '';
+    this.sttModeLabel = '';
+    this.stt.stop();
     if (this.rafId !== null) {
       cancelAnimationFrame(this.rafId);
       this.rafId = null;

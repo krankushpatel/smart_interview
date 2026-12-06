@@ -34,6 +34,7 @@ export class SttService {
     existingStream: MediaStream | null | undefined,
     cb: SttCallbacks,
     sessionId = '',
+    purpose = '',
   ): Promise<boolean> {
     this.stop();
     const myGen = ++this.gen;
@@ -94,6 +95,7 @@ export class SttService {
       const qs = new URLSearchParams();
       if (token) qs.set('token', token);
       if (sessionId) qs.set('session_id', sessionId);
+      if (purpose) qs.set('purpose', purpose);
       qs.set('sample_rate', String(sampleRate));
 
       const wsUrl = `${environment.wsUrl}/ws/stt-stream/${tid}/${uname}?${qs.toString()}`;
