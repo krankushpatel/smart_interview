@@ -2,9 +2,8 @@
   <!-- Left Sidebar -->
   <aside class="sa-sidebar" [class.open]="sidebarOpen">
     <div class="sa-sidebar-head">
-      <span class="sa-role-badge">Super Admin</span>
       <strong>{{ auth.getName() }}</strong>
-      <small>Platform Owner</small>
+      <span class="sa-role-badge">Super Admin</span>
     </div>
 
     <nav class="sa-nav">
@@ -25,8 +24,8 @@
           <path d="M18 9h2a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-2"></path>
           <path d="M10 6h4"></path><path d="M10 10h4"></path><path d="M10 14h4"></path><path d="M10 18h4"></path>
         </svg>
-        <span>Company</span>
-        <span class="nav-count" title="Active Organizations">{{ activeTenantsCount }}</span>
+        <span>Companies</span>
+        <span class="nav-count" title="Registered Companies">{{ tenants.length }}</span>
       </button>
 
       <button type="button" [class.active]="activeTab === 'settings'" (click)="activeTab = 'settings'; sidebarOpen = false">
@@ -55,43 +54,84 @@
         <h1>
           {{ activeTab === 'overview' ? 'Overview' : activeTab === 'company' ? 'Companies & Institutions' : 'Platform Settings' }}
         </h1>
-        <p>Manage incoming Book a Demo requests, active bots, organizations, and global configuration.</p>
+        <p>
+          {{ activeTab === 'overview' ? 'Your platform at a glance. Manage registrations, demos, and configurations.' : 'Manage incoming Book a Demo requests, tenant organizations, and global configuration.' }}
+        </p>
       </div>
     </div>
 
     <!-- TAB 1: OVERVIEW -->
-    <section *ngIf="activeTab === 'overview'">
+    <section *ngIf="activeTab === 'overview'" class="overview-section">
       <div class="stats-grid">
         <div class="stat-card">
-          <span>Total Companies / Colleges</span>
+          <div class="stat-card-top">
+            <span class="stat-top-count">{{ tenants.length }}</span>
+            <span class="stat-icon-box" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M6 22V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v18Z"></path>
+                <path d="M6 12H4a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h2"></path>
+                <path d="M18 9h2a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-2"></path>
+                <path d="M10 6h4"></path><path d="M10 10h4"></path><path d="M10 14h4"></path><path d="M10 18h4"></path>
+              </svg>
+            </span>
+          </div>
+          <span class="stat-label">Registered Companies</span>
           <strong>{{ tenants.length }}</strong>
-          <small class="stat-sub">{{ activeTenantsCount }} active</small>
         </div>
+
         <div class="stat-card">
-          <span>Total Demo Requests</span>
+          <div class="stat-card-top">
+            <span class="stat-top-count">{{ demoRequests.length }}</span>
+            <span class="stat-icon-box" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect width="18" height="18" x="3" y="4" rx="2" ry="2"></rect>
+                <line x1="16" x2="16" y1="2" y2="6"></line>
+                <line x1="8" x2="8" y1="2" y2="6"></line>
+                <line x1="3" x2="21" y1="10" y2="10"></line>
+              </svg>
+            </span>
+          </div>
+          <span class="stat-label">Demo Requests</span>
           <strong>{{ demoRequests.length }}</strong>
-          <small class="stat-sub">{{ completedDemoRequestsCount }} completed</small>
         </div>
+
         <div class="stat-card">
-          <span>New Requests</span>
-          <strong>{{ newDemoRequestsCount }}</strong>
-          <small class="stat-sub">Awaiting response</small>
+          <div class="stat-card-top">
+            <span class="stat-top-count">{{ pendingDemosCount }}</span>
+            <span class="stat-icon-box" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="10"></circle>
+                <polyline points="12 6 12 12 16 14"></polyline>
+              </svg>
+            </span>
+          </div>
+          <span class="stat-label">Pending Demos</span>
+          <strong>{{ pendingDemosCount }}</strong>
         </div>
+
         <div class="stat-card">
-          <span>Total Bots (Active / Allotted)</span>
-          <strong>{{ botSummary.active_bots }} / {{ displayedAllottedBots }}</strong>
-          <small class="stat-sub">
-            {{ botSummary.active_bots }} active now &middot; {{ displayedAllottedBots }} allotted
-            <ng-container *ngIf="botSummaryLoaded"> &middot; Pool {{ botSummary.pool_max_concurrent }}</ng-container>
-          </small>
+          <div class="stat-card-top">
+            <span class="stat-top-count">{{ activeUsersCount }}</span>
+            <span class="stat-icon-box" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"></path>
+                <circle cx="9" cy="7" r="4"></circle>
+                <path d="M22 21v-2a4 4 0 0 0-3-3.87"></path>
+                <path d="M16 3.13a4 4 0 0 1 0 7.75"></path>
+              </svg>
+            </span>
+          </div>
+          <span class="stat-label">Active Users</span>
+          <strong *ngIf="activeUsersCount > 0">{{ activeUsersCount }}</strong>
+          <span *ngIf="activeUsersCount === 0" class="stat-muted">No activity</span>
         </div>
       </div>
 
-      <div class="panel">
+      <div class="panel overview-panel">
         <div class="demo-panel-head">
           <div>
             <h2>Book a Demo Requests</h2>
-            <p class="panel-sub" style="margin-bottom:0;">Incoming demo requests from the Landing Page. Reply directly via email or organize by status.</p>
+            <p class="panel-sub" style="margin-bottom:0;">Submissions from the landing page will appear here.</p>
           </div>
           <div class="demo-tabs" role="tablist" aria-label="Demo request filters">
             <button
@@ -133,18 +173,29 @@
           </div>
         </div>
 
-        <div class="msg-ok" *ngIf="demoActionMsg" style="margin-top:14px;">{{ demoActionMsg }}</div>
+        <div class="msg-ok" *ngIf="demoActionMsg" style="margin-top:12px;">{{ demoActionMsg }}</div>
 
-        <div *ngIf="filteredDemoRequests.length === 0" class="empty-state" style="margin-top:16px;">
-          {{
-            demoFilterTab === 'new_request'
-              ? 'No new demo requests.'
-              : demoFilterTab === 'completed'
-                ? 'No completed demo requests yet.'
-                : demoFilterTab === 'rejected'
-                  ? 'No rejected demo requests.'
-                  : 'No demo requests yet.'
-          }}
+        <div *ngIf="filteredDemoRequests.length === 0" class="empty-state" style="margin-top:14px;">
+          <div class="empty-inbox-icon" aria-hidden="true">
+            <svg width="44" height="44" viewBox="0 0 64 64" fill="none">
+              <rect x="16" y="10" width="32" height="28" rx="4" fill="currentColor" opacity="0.22"></rect>
+              <line x1="23" y1="19" x2="41" y2="19" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" opacity="0.55"></line>
+              <line x1="23" y1="26" x2="36" y2="26" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" opacity="0.55"></line>
+              <path d="M10 34h12l4 7h12l4-7h12v16a5 5 0 0 1-5 5H15a5 5 0 0 1-5-5V34z" fill="currentColor" opacity="0.45"></path>
+            </svg>
+          </div>
+          <strong>
+            {{
+              demoFilterTab === 'new_request'
+                ? 'No new demo requests'
+                : demoFilterTab === 'completed'
+                  ? 'No completed demo requests yet'
+                  : demoFilterTab === 'rejected'
+                    ? 'No rejected demo requests'
+                    : 'No demo requests yet'
+            }}
+          </strong>
+          <p>When visitors request a demo from your landing page, they will show up here.</p>
         </div>
 
         <div class="cards-list" *ngIf="filteredDemoRequests.length > 0" style="margin-top:16px;">
@@ -205,11 +256,7 @@
     <section *ngIf="activeTab === 'company'" class="panel">
       <div class="company-toolbar">
         <div>
-          <h2>Companies &amp; Institutions</h2>
-          <div class="org-counts-row">
-            <span class="active-org-pill">Active Organizations: <strong>{{ activeTenantsCount }}</strong></span>
-            <span class="total-org-pill">Total Listed: <strong>{{ tenants.length }}</strong></span>
-          </div>
+          <h2>Companies &amp; Institutions ({{ tenants.length }})</h2>
         </div>
         <button type="button" class="btn-add-org" (click)="openCreateTenantModal()">
           + Company / Institution
@@ -228,9 +275,6 @@
             <div class="tenant-title-group">
               <strong>{{ t.org_name }}</strong>
               <span class="type-pill">{{ t.org_type }}</span>
-              <span class="org-status-pill" [class.active]="t.is_active !== false" [class.inactive]="t.is_active === false">
-                {{ t.is_active !== false ? 'Active' : 'Inactive' }}
-              </span>
             </div>
             <button
               type="button"

@@ -153,6 +153,19 @@ def _iso(val: Any) -> str:
     return val.isoformat() if isinstance(val, datetime) else str(val or "")
 
 
+@router.get("/stats")
+async def get_super_admin_stats():
+    """Return lightweight live platform metrics for Super Admin Overview."""
+    db = get_db()
+    now = datetime.now(timezone.utc)
+    active_sessions = db.sessions.find(
+        {"is_revoked": False, "expires_at": {"$gt": now}, "role": {"$ne": "super_admin"}},
+        {"_id": 0, "tenant_id": 1, "username": 1},
+    )
+    active_users = len({(doc.get("tenant_id", "default"), doc.get("username", "")) for doc in active_sessions})
+    return {"success": True, "active_users": active_users}
+
+
 @router.get("/bots/summary")
 async def get_bots_summary():
     """Return active live bot sessions vs total allotted bots across active organizations."""
