@@ -126,7 +126,10 @@ class GoogleMeetAdapter(BasePlatformAdapter):
         if not await self._wait_for_call_entry(timeout_sec=lobby_timeout_sec):
             return False
         await asyncio.sleep(1.0)
-        await self._click_first(['button:has-text("Got it")'], timeout_ms=1200)
+        await self._click_first(
+            ['button:has-text("Got it")', 'button:has-text("Dismiss")', 'button[aria-label="Close" i][jsname="plIjzf"]'],
+            timeout_ms=1200,
+        )
         await self.set_mic_muted(True)
         await self.open_chat()
         return True
@@ -137,7 +140,9 @@ class GoogleMeetAdapter(BasePlatformAdapter):
         return await self._any_visible(
             [
                 'button[aria-label*="Leave call" i]',
+                'button[aria-label*="Chat with everyone" i]',
                 'button[aria-label*="In-call messages" i]',
+                'button[aria-label*="Share screen" i]',
                 'button[aria-label*="Show everyone" i]',
                 'button[aria-label*="Present now" i]',
                 'button[data-testid="leave-call"]',
@@ -148,7 +153,9 @@ class GoogleMeetAdapter(BasePlatformAdapter):
     async def is_chat_open(self) -> bool:
         try:
             return bool(await self.page.evaluate("""() => {
-                const i = document.querySelector('textarea[name="chatTextInput"], textarea[aria-label*="message" i], [data-testid="chat-input"]');
+                const i = document.querySelector(
+                    'textarea[name="chatTextInput"], textarea[aria-label*="Send a message" i], textarea[aria-label*="message" i], textarea[jsname="YPqjbf"], [data-testid="chat-input"]'
+                );
                 return Boolean(i && i.offsetParent !== null);
             }"""))
         except Exception:
@@ -157,24 +164,84 @@ class GoogleMeetAdapter(BasePlatformAdapter):
     async def open_chat(self) -> bool:
         if await self.is_chat_open():
             return True
-        ok = await self._click_first(['button[aria-label*="In-call messages" i]', 'button[aria-label*="Chat" i]', 'button[data-panel-id="2"]', 'button[jsname="A5il2e"]'], timeout_ms=1500)
+        chat_btn_sels = [
+            'button[aria-label*="Chat with everyone" i]',
+            'button[aria-label*="In-call messages" i]',
+            'button[data-panel-id="2"]',
+            'button[aria-label*="Chat" i]',
+        ]
+        ok = await self._click_first(chat_btn_sels, timeout_ms=1500)
         if ok:
-            await asyncio.sleep(0.4)
-        return ok
+            await asyncio.sleep(0.45)
+            if await self.is_chat_open():
+                return True
+        await self._click_first(
+            ['button[aria-label="Close" i][jsname="plIjzf"]', 'button:has-text("Got it")', 'button:has-text("Dismiss")'],
+            timeout_ms=600,
+        )
+        if await self._click_first(chat_btn_sels, timeout_ms=1200):
+            await asyncio.sleep(0.45)
+        return await self.is_chat_open()
 
     async def send_chat(self, text: str) -> bool:
         await self.open_chat()
         return await self._type_and_send(
-            input_selectors=['textarea[aria-label*="Send a message" i]', 'textarea[aria-label*="message" i]', 'textarea[name="chatTextInput"]', 'textarea'],
+            input_selectors=[
+                'textarea[aria-label*="Send a message" i]',
+                'textarea[jsname="YPqjbf"]',
+                'textarea[aria-label*="message" i]',
+                'textarea[name="chatTextInput"]',
+                'textarea',
+            ],
             text=text,
-            send_button_selectors=['button[aria-label*="Send a message" i]', 'button[aria-label*="Send" i]', 'button[jsname="sohScb"]'],
+            send_button_selectors=[
+                'button[aria-label*="Send a message" i]',
+                'button[jsname="SoqoBf"]',
+                'button[aria-label*="Send" i]',
+                'button[jsname="sohScb"]',
+            ],
         )
 
     async def read_new_messages(self) -> List[ChatMessage]:
         try:
+            if not await self.is_chat_open():
+                now_ts = asyncio.get_running_loop().time()
+                last_try = float(getattr(self, "_last_open_chat_try", 0.0) or 0.0)
+                if now_ts - last_try >= 3.0:
+                    self._last_open_chat_try = now_ts
+                    await self.open_chat()
+
             raw_items = await self.page.evaluate("""() => {
                 const out = [];
+                const seenBodyEls = new Set();
+
+                // Current Google Meet DOM (2025/2026): div[data-message-id] > ... > [jsname="dTKtvb"]
+                document.querySelectorAll('div[data-message-id], [role="listitem"][data-message-id]').forEach((wrap) => {
+                    const msgId = wrap.getAttribute("data-message-id") || "";
+                    const bodyEl =
+                        wrap.querySelector('[jsname="dTKtvb"], .oIy2qc, [data-message-text], [data-testid="chat-text"], [jsname="W297wb"]') ||
+                        wrap.querySelector('.ptNLrf');
+                    if (!bodyEl) return;
+                    seenBodyEls.add(bodyEl);
+                    const text = (bodyEl.getAttribute("data-message-text") || bodyEl.innerText || "").trim();
+                    if (!text) return;
+
+                    const group = wrap.closest('.aops0b, [data-sender-name], [role="listitem"]');
+                    let sender = wrap.getAttribute("data-sender-name") || (group ? (group.getAttribute("data-sender-name") || "") : "");
+                    if (!sender && group) {
+                        const hdr = group.querySelector('.HNucUd, .poLwUe, .YTbUzc');
+                        if (hdr) {
+                            const clone = hdr.cloneNode(true);
+                            clone.querySelectorAll('.MuzmKe, [jsname="biJjHb"]').forEach((t) => t.remove());
+                            sender = (clone.innerText || "").trim();
+                        }
+                    }
+                    out.push({ id: msgId, sender: sender || "Candidate", text });
+                });
+
+                // Legacy Meet selector fallback
                 document.querySelectorAll('.oIy2qc, [data-message-text], [data-testid="chat-text"], [jsname="W297wb"]').forEach((b) => {
+                    if (seenBodyEls.has(b) || b.closest('div[data-message-id]')) return;
                     const text = (b.getAttribute("data-message-text") || b.innerText || "").trim();
                     if (!text) return;
                     if (!b.dataset.botMid) { window.__botSeq = (window.__botSeq || 0) + 1; b.dataset.botMid = "gm_" + window.__botSeq; }
@@ -182,6 +249,7 @@ class GoogleMeetAdapter(BasePlatformAdapter):
                     const sender = parent ? (parent.getAttribute("data-sender-name") || "") : "";
                     out.push({ id: b.getAttribute("data-message-id") || b.dataset.botMid, sender: sender || "Candidate", text });
                 });
+
                 return out;
             }""")
             return self._filter_new_messages(raw_items or [])

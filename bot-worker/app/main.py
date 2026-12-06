@@ -318,6 +318,18 @@ async def launch_session(payload: dict = Body(...), x_bot_secret: Optional[str] 
     return pool.launch(payload)
 
 
+def _run_storage_state_test_sync(state: Dict[str, Any]) -> Dict[str, Any]:
+    loop = asyncio.ProactorEventLoop() if sys.platform == "win32" else asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+    try:
+        return loop.run_until_complete(test_google_meet_storage_state(state, bot_settings))
+    finally:
+        try:
+            loop.close()
+        except Exception:
+            pass
+
+
 @app.post("/google-meet/test-session")
 async def test_google_meet_session(body: dict = Body(...), x_bot_secret: Optional[str] = Header(default=None)):
     _check_secret(x_bot_secret)
@@ -325,9 +337,10 @@ async def test_google_meet_session(body: dict = Body(...), x_bot_secret: Optiona
     if not isinstance(state, dict) or not isinstance(state.get("cookies"), list):
         raise HTTPException(status_code=400, detail="Valid Playwright storage_state dict is required.")
     try:
-        return await test_google_meet_storage_state(state, bot_settings)
+        return await asyncio.to_thread(_run_storage_state_test_sync, state)
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Session verification error: {exc}")
+        err_detail = str(exc).strip() or repr(exc)
+        raise HTTPException(status_code=500, detail=f"Session verification error: {err_detail}")
 
 
 @app.post("/sessions/{tenant_id}/{username}/stop")

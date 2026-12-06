@@ -353,6 +353,61 @@ class TestBotWorkerIssues2To7(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Chrome/158.0.0.0", ua)
         self.assertNotIn("HeadlessChrome", ua)
 
+        # 5. /google-meet/test-session executes on ProactorEventLoop thread (avoids Win SelectorEventLoop NotImplementedError)
+        import asyncio as _asyncio
+        seen_loops: list[str] = []
+
+        async def _fake_test_state(_state, _cfg):
+            seen_loops.append(type(_asyncio.get_running_loop()).__name__)
+            return {"signed_in": True, "account": "bot@example.com", "message": "Signed in!"}
+
+        with (
+            patch.object(pool_main, "test_google_meet_storage_state", _fake_test_state),
+            patch.object(pool_main, "_expected_secret", return_value="test-sec"),
+        ):
+            res = await pool_main.test_google_meet_session(
+                {"storage_state": {"cookies": [{"name": "SID", "value": "x", "domain": ".google.com"}], "origins": []}},
+                x_bot_secret="test-sec",
+            )
+        self.assertTrue(res["signed_in"])
+        if sys.platform == "win32":
+            self.assertEqual(seen_loops, ["ProactorEventLoop"])
+
+        # 6. GoogleMeetAdapter.read_new_messages opens chat when closed and forwards /skip & /submit commands
+        open_calls = {"n": 0}
+
+        class _FakeChatPage(_FakeFrameOrPage):
+            def __init__(self) -> None:
+                super().__init__(url="https://meet.google.com/abc-defg-hij")
+                self.chat_open = False
+                self.items = [
+                    {"id": "spaces/s/messages/1", "sender": "You", "text": "Question 1 of 10: Explain HTTP."},
+                    {"id": "spaces/s/messages/2", "sender": "Fatima", "text": "/skip"},
+                    {"id": "spaces/s/messages/3", "sender": "Fatima", "text": "/submit"},
+                ]
+
+            async def evaluate(self, script: str, *args):
+                if "offsetParent !== null" in script:
+                    return self.chat_open
+                if 'div[data-message-id]' in script:
+                    return list(self.items) if self.chat_open else []
+                return await super().evaluate(script, *args)
+
+        chat_pg = _FakeChatPage()
+        gm_chat = GoogleMeetAdapter(_make_worker(chat_pg))
+
+        async def _fake_open_chat() -> bool:
+            open_calls["n"] += 1
+            chat_pg.chat_open = True
+            return True
+
+        gm_chat.open_chat = _fake_open_chat  # type: ignore[method-assign]
+        msgs1 = await gm_chat.read_new_messages()
+        self.assertEqual(open_calls["n"], 1)
+        self.assertEqual([m.text for m in msgs1], ["/skip", "/submit"])
+        # Re-polling sees zero duplicates
+        self.assertEqual(await gm_chat.read_new_messages(), [])
+
 
 if __name__ == "__main__":
     unittest.main()
