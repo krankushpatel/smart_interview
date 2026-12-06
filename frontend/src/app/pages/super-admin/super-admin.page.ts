@@ -76,6 +76,7 @@ export class SuperAdminPage implements OnInit, OnDestroy {
     worker_online: false,
   };
   botSummaryLoaded = false;
+  activeUsersCount = 0;
   loading = false;
 
   // Platform Settings (editable overrides + API Keys)
@@ -224,6 +225,10 @@ export class SuperAdminPage implements OnInit, OnDestroy {
     return cleaned === 'converted' ? 'contacted' : cleaned || 'pending';
   }
 
+  get pendingDemosCount(): number {
+    return this.demoRequests.filter((r) => this.normalizeDemoStatus(r.status) === 'pending').length;
+  }
+
   get newDemoRequestsCount(): number {
     return this.demoRequests.filter((r) => this.normalizeDemoStatus(r.status) === 'pending').length;
   }
@@ -286,12 +291,13 @@ export class SuperAdminPage implements OnInit, OnDestroy {
     this.loading = true;
     this.refreshService.setRefreshing(true);
     try {
-      const [demosRes, tenantsRes, cfgRes, botRes, saSettingsRes] = await Promise.all([
+      const [demosRes, tenantsRes, cfgRes, botRes, saSettingsRes, statsRes] = await Promise.all([
         lastValueFrom(this.http.get<{ requests: DemoRequestRow[] }>(`${environment.apiUrl}/api/super-admin/demo-requests`)),
         lastValueFrom(this.http.get<{ tenants: TenantRow[] }>(`${environment.apiUrl}/api/super-admin/tenants`)),
         lastValueFrom(this.http.get<any>(`${environment.apiUrl}/config/public`)).catch(() => null),
         lastValueFrom(this.http.get<BotSummary & { success: boolean }>(`${environment.apiUrl}/api/super-admin/bots/summary`)).catch(() => null),
         lastValueFrom(this.http.get<any>(`${environment.apiUrl}/api/super-admin/settings`)).catch(() => null),
+        lastValueFrom(this.http.get<{ active_users?: number }>(`${environment.apiUrl}/api/super-admin/stats`)).catch(() => null),
       ]);
       this.demoRequests = (demosRes.requests || []).map((r) => ({
         ...r,
@@ -299,6 +305,7 @@ export class SuperAdminPage implements OnInit, OnDestroy {
       }));
       this.tenants = tenantsRes.tenants || [];
       this.publicConfig = cfgRes;
+      this.activeUsersCount = statsRes?.active_users ?? 0;
       if (botRes?.success) {
         this.botSummary = {
           active_bots: Number(botRes.active_bots || 0),
