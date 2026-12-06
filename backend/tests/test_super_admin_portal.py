@@ -314,14 +314,19 @@ class TestSuperAdminPortal(unittest.TestCase):
                 self.assertEqual(rep1.json()["status"], "contacted")
                 self.assertEqual(len(rep1.json()["replies"]), 1)
 
-                self.client.patch(f"/api/super-admin/demo-requests/{oid}", json={"status": "converted"}, headers=hdr)
+                conv_patch = self.client.patch(f"/api/super-admin/demo-requests/{oid}", json={"status": "converted"}, headers=hdr)
+                self.assertEqual(conv_patch.status_code, 200)
+                self.assertEqual(conv_patch.json()["status"], "contacted")
+                arch_patch = self.client.patch(f"/api/super-admin/demo-requests/{oid}", json={"status": "archived"}, headers=hdr)
+                self.assertEqual(arch_patch.status_code, 200)
+                self.assertEqual(arch_patch.json()["status"], "archived")
                 rep2 = self.client.post(
                     f"/api/super-admin/demo-requests/{oid}/reply",
                     json={"subject": "Follow-up", "message": "Sharing onboarding steps.", "mark_contacted": True},
                     headers=hdr,
                 )
                 self.assertEqual(rep2.status_code, 200)
-                self.assertEqual(rep2.json()["status"], "converted")
+                self.assertEqual(rep2.json()["status"], "contacted")
                 self.assertEqual(len(rep2.json()["replies"]), 2)
 
             self.assertEqual(send_mock.await_count, 2)

@@ -43,8 +43,20 @@ USERNAME_RE = re.compile(r"^[a-zA-Z0-9_.-]{2,64}$")
 EMAIL_RE = re.compile(r"^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$")
 
 
+def _normalize_demo_status(raw_status: Any) -> str:
+    val = str(raw_status or "pending").strip().lower()
+    if val == "converted":
+        return "contacted"
+    return val or "pending"
+
+
 class UpdateDemoStatusRequest(BaseModel):
-    status: Literal["pending", "contacted", "converted", "rejected", "archived"]
+    status: Literal["pending", "contacted", "rejected", "archived"]
+
+    @field_validator("status", mode="before")
+    @classmethod
+    def normalize_status(cls, v: Any) -> str:
+        return _normalize_demo_status(v)
 
 
 class ReplyDemoRequest(BaseModel):
@@ -204,7 +216,7 @@ async def list_demo_requests():
             "name": doc.get("name", ""),
             "email": doc.get("email", ""),
             "description": doc.get("description", ""),
-            "status": doc.get("status", "pending"),
+            "status": _normalize_demo_status(doc.get("status", "pending")),
             "created_at": _iso(doc.get("created_at")),
             "updated_at": _iso(doc.get("updated_at")),
             "last_replied_at": _iso(doc.get("last_replied_at")),
@@ -303,7 +315,7 @@ async def reply_to_demo_request(
         "sent_at": now_iso,
         "sent_by": admin.get("username", "superadmin"),
     }
-    existing_status = str(doc.get("status") or "pending")
+    existing_status = _normalize_demo_status(doc.get("status") or "pending")
     next_status = (
         "contacted"
         if (body.mark_contacted and existing_status in ("pending", "rejected", "archived"))
