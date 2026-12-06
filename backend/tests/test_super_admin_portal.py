@@ -492,6 +492,158 @@ class TestSuperAdminPortal(unittest.TestCase):
             self.assertTrue(r_tm.json()["success"])
             mock_tm.assert_awaited_once_with("t-id", "c-id", "saved-teams-sec")
 
+    def test_google_meet_bot_session_upload_masking_test_delete_and_zoom_isolation(self) -> None:
+        import asyncio as _asyncio
+        future_exp = int(datetime.now(timezone.utc).timestamp()) + 86400 * 30
+        expired_exp = int(datetime.now(timezone.utc).timestamp()) - 3600
+
+        def _make_state(sid_val: str, *, exp: int = future_exp, domain: str = ".google.com") -> str:
+            import json as _json
+            return _json.dumps({
+                "cookies": [
+                    {"name": "SID", "value": sid_val, "domain": domain, "path": "/", "expires": exp},
+                    {"name": "OTZ", "value": "otz_val", "domain": "meet.google.com", "path": "/", "expires": exp},
+                ],
+                "origins": [],
+            })
+
+        with (
+            patch.object(auth_deps, "get_db", return_value=self.db),
+            patch.object(auth_routes, "get_db", return_value=self.db),
+            patch.object(super_admin_routes, "get_db", return_value=self.db),
+            patch.object(platform_settings, "get_db", return_value=self.db),
+            patch.object(
+                super_admin_routes,
+                "test_google_meet_bot_session_via_worker",
+                AsyncMock(side_effect=[
+                    {"signed_in": True, "account": "bot1@example.com", "message": "Signed in! Active Google Meet session (bot1@example.com)."},
+                    {"signed_in": False, "message": "Session expired or invalid: Google redirected to Sign-In."},
+                ]),
+            ),
+        ):
+            sa_tok = self._login("superadmin", "superpass123").json()["access_token"]
+            sa_hdr = {"Authorization": f"Bearer {sa_tok}", "user-agent": "test-agent"}
+
+            # Rejects non-JSON extension, non-Google cookies, and expired auth cookies
+            bad_ext = self.client.post(
+                "/api/super-admin/google-meet/bot-sessions",
+                files={"file": ("bad.txt", b"{}", "text/plain")},
+                headers=sa_hdr,
+            )
+            self.assertEqual(bad_ext.status_code, 400)
+
+            bad_dom = self.client.post(
+                "/api/super-admin/google-meet/bot-sessions",
+                files={"file": ("other.json", _make_state("tok", domain=".example.com").encode(), "application/json")},
+                headers=sa_hdr,
+            )
+            self.assertEqual(bad_dom.status_code, 400)
+
+            bad_exp = self.client.post(
+                "/api/super-admin/google-meet/bot-sessions",
+                files={"file": ("expired.json", _make_state("tok", exp=expired_exp).encode(), "application/json")},
+                headers=sa_hdr,
+            )
+            self.assertEqual(bad_exp.status_code, 400)
+
+            # Upload 2 valid sessions (Bot Pool)
+            up1 = self.client.post(
+                "/api/super-admin/google-meet/bot-sessions",
+                files={"file": ("bot1.json", _make_state("secret_sid_value_1").encode(), "application/json")},
+                headers=sa_hdr,
+            )
+            self.assertEqual(up1.status_code, 200)
+            up2 = self.client.post(
+                "/api/super-admin/google-meet/bot-sessions",
+                files={"file": ("bot2.json", _make_state("secret_sid_value_2").encode(), "application/json")},
+                headers=sa_hdr,
+            )
+            self.assertEqual(up2.status_code, 200)
+            self.assertEqual(len(up2.json()["sessions"]), 2)
+
+            # GET /settings masks raw cookie values completely while exposing safe status metadata
+            get_set = self.client.get("/api/super-admin/settings", headers=sa_hdr)
+            self.assertEqual(get_set.status_code, 200)
+            raw_text = get_set.text
+            self.assertNotIn("secret_sid_value_1", raw_text)
+            self.assertNotIn("secret_sid_value_2", raw_text)
+            self.assertTrue(get_set.json()["secrets_status"]["google_meet_bot_session_configured"])
+            self.assertEqual(get_set.json()["secrets_status"]["google_meet_bot_session_count"], 2)
+
+            # Round-robin alternates cleanly between uploaded sessions
+            p1 = platform_settings.pick_google_meet_storage_state(self.db)
+            p2 = platform_settings.pick_google_meet_storage_state(self.db)
+            assert p1 is not None and p2 is not None
+            self.assertNotEqual(p1["cookies"][0]["value"], p2["cookies"][0]["value"])
+
+            # Verify test endpoint active + expired
+            t_ok = self.client.post("/api/super-admin/google-meet/bot-sessions/test", json={}, headers=sa_hdr)
+            self.assertEqual(t_ok.status_code, 200)
+            self.assertTrue(t_ok.json()["signed_in"])
+
+            t_fail = self.client.post("/api/super-admin/google-meet/bot-sessions/test", json={}, headers=sa_hdr)
+            self.assertEqual(t_fail.status_code, 400)
+
+            # Verify prepare_and_dispatch_meeting passes storage_state ONLY for google_meet, NEVER for zoom
+            self.db.tenants.insert_one({"tenant_id": "acme", "org_name": "Acme", "is_active": True})
+            self.db.users.insert_one({
+                "tenant_id": "acme",
+                "username": "stu1",
+                "name": "Stu One",
+                "role": "student",
+                "face_registered": True,
+                "attempts_taken": 0,
+            })
+            dispatched: List[Dict[str, Any]] = []
+
+            async def _fake_launch(payload: Dict[str, Any]) -> Dict[str, Any]:
+                dispatched.append(copy.deepcopy(payload))
+                return {"dispatched": True, "session_id": payload["session_id"]}
+
+            with (
+                patch.object(meeting_routes, "get_org_exam_settings", return_value={"conferencing_provider": "zoom", "zoom_meeting_link": "https://zoom.us/j/9911223344", "google_meet_link": "https://meet.google.com/abc-defg-hij"}),
+                patch.object(meeting_routes, "get_effective_settings", return_value={"zoom_bot_join_as_host": False, "bot_max_concurrent": 5}),
+                patch.object(meeting_routes, "select_interview_questions_for_student", return_value={"questions": [{"question_id": 1, "question": "Q1"}]}),
+                patch.object(meeting_routes, "launch_bot_worker_session", side_effect=_fake_launch),
+                patch.object(exam_session_service, "resolve_effective_student_settings", return_value={"max_attempts": 3, "question_timer_sec": 300}),
+                patch.object(exam_session_service, "resolve_student_timetable", return_value={"can_take_exam": True, "schedule": {"conferencing_provider": "zoom"}}),
+                patch.object(exam_session_service.admin_ws_manager, "schedule_broadcast", return_value=None),
+                patch.object(meeting_routes.admin_ws_manager, "schedule_broadcast", return_value=None),
+            ):
+                stu_doc = self.db.users.find_one({"tenant_id": "acme", "username": "stu1"})
+                assert stu_doc is not None
+
+                async def _dispatch_both() -> None:
+                    await meeting_routes.prepare_and_dispatch_meeting(
+                        db=self.db,
+                        tenant_id="acme",
+                        username="stu1",
+                        student_doc=stu_doc,
+                        effective={"max_attempts": 3, "question_timer_sec": 300},
+                        sched_info={"can_take_exam": True, "schedule": {"conferencing_provider": "zoom", "meeting_link": "https://zoom.us/j/9911223344"}},
+                    )
+                    self.db.live_exams.delete_one({"tenant_id": "acme", "username": "stu1"})
+                    await meeting_routes.prepare_and_dispatch_meeting(
+                        db=self.db,
+                        tenant_id="acme",
+                        username="stu1",
+                        student_doc=stu_doc,
+                        effective={"max_attempts": 3, "question_timer_sec": 300},
+                        sched_info={"can_take_exam": True, "schedule": {"conferencing_provider": "google_meet", "meeting_link": "https://meet.google.com/abc-defg-hij"}},
+                    )
+
+                _asyncio.run(_dispatch_both())
+
+            self.assertEqual(len(dispatched), 2)
+            self.assertNotIn("storage_state", dispatched[0])
+            self.assertIn("storage_state", dispatched[1])
+
+            # Delete one session cleanly
+            sid1 = up1.json()["session"]["id"]
+            del_res = self.client.delete(f"/api/super-admin/google-meet/bot-sessions/{sid1}", headers=sa_hdr)
+            self.assertEqual(del_res.status_code, 200)
+            self.assertEqual(len(del_res.json()["sessions"]), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

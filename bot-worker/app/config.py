@@ -1,6 +1,7 @@
 """Bot Worker Pool configuration loaded from root .env."""
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any, Dict, Optional
 import os
 from dotenv import load_dotenv
 
@@ -40,6 +41,7 @@ class BotWorkerSettings:
     screencast_interval_sec: float = max(0.15, _get_float("BOT_SCREENCAST_INTERVAL_SEC", 0.45))
     identity_verify_interval_sec: float = max(2.0, _get_float("BOT_IDENTITY_VERIFY_INTERVAL_SEC", 5.0))
     storage_state_path: str = os.getenv("BOT_STORAGE_STATE_PATH", "").strip()
+    storage_state: Optional[Dict[str, Any]] = None
     headless: bool = _get_bool("BOT_HEADLESS", True)
     browser_channel: str = os.getenv("BOT_CHANNEL", "chrome")
     canvas_width: int = 1280

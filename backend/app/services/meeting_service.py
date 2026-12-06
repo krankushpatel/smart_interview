@@ -565,3 +565,25 @@ async def send_bot_webrtc_signal(tenant_id: str, username: str, signal: Dict[str
         return resp.status_code < 400
     except Exception:
         return False
+
+
+async def test_google_meet_bot_session_via_worker(storage_state: Dict[str, Any]) -> Dict[str, Any]:
+    """Ask bot-worker to verify a Playwright Google Meet storage_state JSON against meet.google.com."""
+    url = f"{settings.bot_worker_url}/google-meet/test-session"
+    try:
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            resp = await client.post(
+                url,
+                json={"storage_state": storage_state},
+                headers={"X-Bot-Secret": bot_internal_secret()},
+            )
+    except Exception as exc:
+        raise RuntimeError(f"Bot Worker (7501) is not reachable: {exc}")
+    data: Dict[str, Any] = {}
+    try:
+        data = resp.json() if resp.content else {}
+    except Exception:
+        data = {}
+    if resp.status_code >= 400:
+        raise RuntimeError(str(data.get("detail") or f"Bot worker returned HTTP {resp.status_code}"))
+    return data

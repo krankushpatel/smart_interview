@@ -19,6 +19,7 @@ if str(_WORKER_DIR) not in sys.path:
 import httpx
 from fastapi import Body, FastAPI, Header, HTTPException, status
 
+from app.browser_worker import test_google_meet_storage_state
 from app.config import BotWorkerSettings, bot_settings
 from app.orchestrator import InterviewOrchestrator
 
@@ -148,6 +149,7 @@ class MultiTenantBotPool:
                 screencast_interval_sec=bot_settings.screencast_interval_sec,
                 identity_verify_interval_sec=bot_settings.identity_verify_interval_sec,
                 storage_state_path=str(payload.get("storage_state_path") or bot_settings.storage_state_path),
+                storage_state=payload.get("storage_state") if isinstance(payload.get("storage_state"), dict) else None,
                 default_time_limit_sec=int(payload.get("default_time_limit_sec") or bot_settings.default_time_limit_sec),
                 silence_timeout_sec=int(payload.get("silence_timeout_sec") or bot_settings.silence_timeout_sec),
                 warn_before_sec=int(payload.get("warn_before_sec") or bot_settings.warn_before_sec),
@@ -314,6 +316,18 @@ async def launch_session(payload: dict = Body(...), x_bot_secret: Optional[str] 
     if not payload.get("username") or not payload.get("meeting_url"):
         raise HTTPException(status_code=400, detail="username and meeting_url are required.")
     return pool.launch(payload)
+
+
+@app.post("/google-meet/test-session")
+async def test_google_meet_session(body: dict = Body(...), x_bot_secret: Optional[str] = Header(default=None)):
+    _check_secret(x_bot_secret)
+    state = body.get("storage_state")
+    if not isinstance(state, dict) or not isinstance(state.get("cookies"), list):
+        raise HTTPException(status_code=400, detail="Valid Playwright storage_state dict is required.")
+    try:
+        return await test_google_meet_storage_state(state, bot_settings)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Session verification error: {exc}")
 
 
 @app.post("/sessions/{tenant_id}/{username}/stop")

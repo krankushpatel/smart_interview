@@ -23,7 +23,7 @@ from app import main as pool_main
 from app import transcriber
 from app.adapters import GoogleMeetAdapter, TeamsWebAdapter, create_adapter_for_url
 from app.adapters.zoom_web import ZoomWebAdapter, to_zoom_web_client_url
-from app.browser_worker import _crop_and_encode_jpeg, _get_launch_semaphore
+from app.browser_worker import _crop_and_encode_jpeg, _get_launch_semaphore, resolve_runtime_user_agent
 from app.config import BotWorkerSettings
 
 
@@ -304,6 +304,54 @@ class TestBotWorkerIssues2To7(unittest.IsolatedAsyncioTestCase):
             )
         self.assertTrue(ok)
         self.assertEqual(attempts["n"], 2)
+
+    async def test_google_meet_adapter_signed_in_guest_fallback_and_dynamic_ua(self) -> None:
+        # 1. Pre-join "Ready to join?" must not trigger false waiting-room block once in call
+        prejoin_only = _FakeFrameOrPage(
+            url="https://meet.google.com/abc-defg-hij",
+            body="Ready to join?",
+            visible_selectors={'button[aria-label*="Leave call" i]'},
+        )
+        gm = GoogleMeetAdapter(_make_worker(prejoin_only))
+        self.assertFalse(await gm._is_in_waiting_room())
+        self.assertTrue(await gm.is_in_call())
+
+        # 2. Anonymous headless "Continue as guest / Or sign in to join" is NOT blocked falsely
+        guest_prompt = _FakeFrameOrPage(
+            url="https://meet.google.com/abc-defg-hij",
+            body="Continue as guest\nOr sign in to join\nSign in with Google",
+        )
+        gm_guest = GoogleMeetAdapter(_make_worker(guest_prompt))
+        self.assertFalse(await gm_guest._check_join_blocked())
+
+        # 3. Signed-in session showing "Or sign in to join" reports expired-session auth_required cleanly
+        cfg_with_state = BotWorkerSettings(storage_state={"cookies": [{"name": "SID", "value": "x", "domain": ".google.com"}], "origins": []})
+        gm_expired = GoogleMeetAdapter(SimpleNamespace(config=cfg_with_state, page=guest_prompt))
+        self.assertTrue(await gm_expired._check_join_blocked())
+        self.assertEqual(gm_expired.last_join_error_code, "auth_required")
+        self.assertIn("expired", gm_expired.last_join_error.lower())
+
+        # 4. Runtime UA resolver strips HeadlessChrome/ without pinning stale Chrome/131
+        class _FakeProbePage:
+            async def evaluate(self, _js):
+                return "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.0.0 Safari/537.36"
+
+        class _FakeProbeCtx:
+            async def new_page(self):
+                return _FakeProbePage()
+
+            async def close(self):
+                pass
+
+        class _FakeBrowser:
+            version = "158.0.7204.99"
+
+            async def new_context(self):
+                return _FakeProbeCtx()
+
+        ua = await resolve_runtime_user_agent(_FakeBrowser(), headless=True)
+        self.assertIn("Chrome/158.0.0.0", ua)
+        self.assertNotIn("HeadlessChrome", ua)
 
 
 if __name__ == "__main__":

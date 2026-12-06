@@ -280,6 +280,9 @@
         <span class="secret-pill" [class.ok]="secretsStatus.smtp_configured">
           SMTP Email: {{ secretsStatus.smtp_configured ? 'Configured' : 'Not Set' }}
         </span>
+        <span class="secret-pill" [class.ok]="secretsStatus.google_meet_bot_session_configured">
+          Meet Bot Session: {{ secretsStatus.google_meet_bot_session_configured ? (secretsStatus.google_meet_bot_session_count + ' Active') : 'Not Set' }}
+        </span>
       </div>
 
       <h3 class="settings-group-title">Branding &amp; Notifications</h3>
@@ -659,6 +662,89 @@
         <span *ngIf="googleMeetTestResult" [style.color]="googleMeetTestResult.success ? '#10b981' : 'var(--danger)'" style="font-size:0.88rem;font-weight:600;">
           {{ googleMeetTestResult.message }}
         </span>
+      </div>
+
+      <div style="padding:14px 16px;border:1px solid var(--border-color);border-radius:10px;background:var(--bg-primary);margin-bottom:18px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:8px;">
+          <div>
+            <strong style="font-size:0.9rem;color:var(--text-primary);">Google Meet Bot Browser Sessions (.json Sign-In Pool)</strong>
+            <div style="font-size:0.8rem;color:var(--text-secondary);margin-top:2px;">
+              Run <code>save_gmeet_session.bat</code> once on your PC to sign into a Google account, then upload 1 or more <code>.json</code> files here (stored in MongoDB for Local &amp; AWS; Google Meet sessions only).
+            </div>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <label class="btn-upload-logo" style="margin:0;">
+              {{ uploadingMeetSession ? 'Uploading...' : 'Upload .json Session' }}
+              <input type="file" accept=".json,application/json" (change)="onGoogleMeetSessionSelected($event)" hidden [disabled]="uploadingMeetSession" />
+            </label>
+            <button
+              type="button"
+              class="btn-refresh"
+              (click)="testGoogleMeetBotSession()"
+              [disabled]="testingMeetSessionId !== null || !(platformSettings.google_meet_bot_sessions?.length)"
+            >
+              {{ testingMeetSessionId === '__default__' ? 'Testing Session...' : 'Test Bot Session' }}
+            </button>
+            <button
+              *ngIf="(platformSettings.google_meet_bot_sessions?.length || 0) > 1"
+              type="button"
+              class="btn-del-key"
+              style="font-size:0.78rem;padding:6px 10px;"
+              (click)="removeGoogleMeetSession('all')"
+            >
+              Clear All
+            </button>
+          </div>
+        </div>
+
+        <div *ngIf="(platformSettings.google_meet_bot_sessions?.length || 0) === 0" style="font-size:0.82rem;color:var(--text-secondary);padding:6px 0;">
+          No Google Meet bot session uploaded yet. Without a signed-in session, Google Meet blocks anonymous bots with "You can't join this video call".
+        </div>
+
+        <div *ngIf="(platformSettings.google_meet_bot_sessions?.length || 0) > 0" style="display:flex;flex-direction:column;gap:8px;margin-top:10px;">
+          <div
+            *ngFor="let s of platformSettings.google_meet_bot_sessions"
+            style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;padding:8px 12px;border:1px solid var(--border-color);border-radius:8px;background:var(--bg-secondary);"
+          >
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+              <strong style="font-size:0.85rem;">{{ s.label }}</strong>
+              <span
+                class="secret-pill"
+                [class.ok]="s.has_auth_cookies && !s.is_expired"
+                style="padding:2px 8px;font-size:0.72rem;"
+              >
+                {{ s.is_expired ? 'Expired' : 'Active' }}
+              </span>
+              <span style="font-size:0.78rem;color:var(--text-secondary);">
+                {{ s.google_cookie_count }} Google cookies
+              </span>
+            </div>
+            <div style="display:flex;align-items:center;gap:6px;">
+              <button
+                type="button"
+                class="btn-refresh"
+                style="padding:4px 10px;font-size:0.76rem;"
+                (click)="testGoogleMeetBotSession(s.id)"
+                [disabled]="testingMeetSessionId !== null"
+              >
+                {{ testingMeetSessionId === s.id ? 'Testing...' : 'Test' }}
+              </button>
+              <button
+                type="button"
+                class="btn-del-key"
+                style="padding:2px 8px;font-size:1rem;"
+                (click)="removeGoogleMeetSession(s.id)"
+                title="Remove session"
+              >
+                &times;
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div *ngIf="meetSessionMsg" [style.color]="meetSessionMsg.success ? '#10b981' : 'var(--danger)'" style="font-size:0.84rem;font-weight:600;margin-top:8px;">
+          {{ meetSessionMsg.message }}
+        </div>
       </div>
 
       <h3 class="settings-group-title">Microsoft Teams Graph API Credentials (Auto-Create Concurrent Rooms)</h3>

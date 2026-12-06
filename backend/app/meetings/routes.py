@@ -44,7 +44,11 @@ from app.services.meeting_service import (
     stop_bot_worker_session,
     verify_face_page_token,
 )
-from app.services.platform_settings import get_effective_settings, get_public_base_url
+from app.services.platform_settings import (
+    get_effective_settings,
+    get_public_base_url,
+    pick_google_meet_storage_state,
+)
 from app.services.proctoring_service import record_proctor_event
 from app.services.question_service import select_interview_questions_for_student
 from app.services.settings_resolver import get_org_exam_settings, resolve_effective_student_settings
@@ -439,6 +443,10 @@ async def prepare_and_dispatch_meeting(
         "frame_url": f"http://localhost:{settings.backend_port}/meetings/bot-frame",
         "secret": bot_internal_secret(),
     }
+    if provider == "google_meet":
+        gm_storage_state = pick_google_meet_storage_state(db)
+        if gm_storage_state:
+            bot_payload["storage_state"] = gm_storage_state
 
     dispatch_res = await launch_bot_worker_session(bot_payload)
     if not dispatch_res.get("dispatched"):

@@ -1,5 +1,6 @@
 """Super Admin routes: Demo Requests management + Company/Institution Tenant creation."""
 import html
+import json
 import os
 import re
 from datetime import datetime, timezone
@@ -8,7 +9,7 @@ from typing import Any, Dict, List, Literal, Optional
 
 from bson import ObjectId
 import httpx
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
+from fastapi import APIRouter, Body, Depends, File, HTTPException, UploadFile, status
 from pydantic import BaseModel, Field, field_validator
 
 from app.auth.dependencies import require_super_admin
@@ -21,11 +22,16 @@ from app.services.meeting_service import (
     exchange_google_meet_access_token,
     exchange_teams_access_token,
     stop_bot_worker_session,
+    test_google_meet_bot_session_via_worker,
 )
 from app.services.platform_settings import (
     PlatformSettingsPayload,
+    add_google_meet_bot_session,
     build_secrets_status,
+    delete_google_meet_bot_session,
     get_effective_settings,
+    get_google_meet_storage_state_by_id,
+    mask_google_meet_bot_sessions,
     mask_platform_settings,
     save_platform_settings,
 )
@@ -715,6 +721,80 @@ async def test_google_meet_connection(body: GoogleMeetTestPayload):
         return {"success": True, "message": "Connected! Google Meet OAuth token verified."}
     except Exception as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Google Meet connection failed: {exc}")
+
+
+@router.post("/google-meet/bot-sessions")
+async def upload_google_meet_bot_session(
+    file: UploadFile = File(...),
+    admin: dict = Depends(require_super_admin),
+):
+    """Upload and validate a Playwright storage_state .json file for Google Meet bots."""
+    raw_name = Path(file.filename or "google_meet_session.json").name
+    if not raw_name.lower().endswith(".json"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Please upload a valid .json session file.")
+    content = await file.read()
+    if len(content) > 1024 * 1024:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Session JSON file must be under 1MB.")
+    try:
+        parsed_json = json.loads(content.decode("utf-8"))
+    except Exception:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid JSON file syntax.")
+
+    created = add_google_meet_bot_session(
+        parsed_json,
+        label=raw_name,
+        uploaded_by=admin.get("username", "superadmin"),
+    )
+    eff = get_effective_settings()
+    return {
+        "success": True,
+        "session": created,
+        "sessions": mask_google_meet_bot_sessions(),
+        "secrets_status": build_secrets_status(eff),
+    }
+
+
+@router.delete("/google-meet/bot-sessions/{session_id}")
+async def remove_google_meet_bot_session(
+    session_id: str,
+    admin: dict = Depends(require_super_admin),
+):
+    """Delete one stored Google Meet bot session (or 'all') from platform settings."""
+    remaining = delete_google_meet_bot_session(session_id, updated_by=admin.get("username", "superadmin"))
+    eff = get_effective_settings()
+    return {
+        "success": True,
+        "sessions": remaining,
+        "secrets_status": build_secrets_status(eff),
+    }
+
+
+@router.post("/google-meet/bot-sessions/test")
+async def test_google_meet_bot_session_endpoint(
+    body: Optional[Dict[str, Any]] = Body(default=None),
+):
+    """Verify an uploaded Google Meet Playwright session against live meet.google.com via bot-worker."""
+    sid = str((body or {}).get("session_id") or "").strip() or None
+    state = get_google_meet_storage_state_by_id(sid)
+    if not state:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="No Google Meet bot session JSON uploaded yet.",
+        )
+    try:
+        res = await test_google_meet_bot_session_via_worker(state)
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Google Meet bot session test failed: {exc}")
+    if not res.get("signed_in"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(res.get("message") or "Session is expired or not signed into Google Meet. Re-upload a fresh session JSON."),
+        )
+    return {
+        "success": True,
+        "signed_in": True,
+        "message": str(res.get("message") or "Signed in! Google Meet session is active."),
+    }
 
 
 @router.post("/teams/test")

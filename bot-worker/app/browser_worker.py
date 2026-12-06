@@ -6,12 +6,14 @@ import base64
 import io
 import json
 import logging
+import re
+import sys
 import threading
 import time
 import uuid
 from collections import deque
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Dict, List, Optional
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 from playwright.async_api import Browser, BrowserContext, Page, Playwright, async_playwright
 
@@ -25,6 +27,150 @@ _FACE_MODELS_DIR = ROOT_DIR / "frontend" / "src" / "assets" / "face-models"
 
 _LAUNCH_SEM_LOCK = threading.Lock()
 _LAUNCH_SEMS: Dict[int, threading.Semaphore] = {}
+_UA_CACHE_LOCK = threading.Lock()
+_UA_CACHE: Dict[Tuple[str, bool], str] = {}
+
+
+def _fallback_native_user_agent(browser_version: str = "") -> str:
+    major = (browser_version or "").split(".", 1)[0].strip()
+    if not major.isdigit():
+        major = "136"
+    if sys.platform.startswith("win"):
+        platform_tok = "Windows NT 10.0; Win64; x64"
+    elif sys.platform == "darwin":
+        platform_tok = "Macintosh; Intel Mac OS X 10_15_7"
+    else:
+        platform_tok = "X11; Linux x86_64"
+    return (
+        f"Mozilla/5.0 ({platform_tok}) AppleWebKit/537.36 "
+        f"(KHTML, like Gecko) Chrome/{major}.0.0.0 Safari/537.36"
+    )
+
+
+async def resolve_runtime_user_agent(browser: Browser, *, headless: bool) -> str:
+    """Resolve the launched Chrome binary's native UA and strip any HeadlessChrome marker."""
+    ver = str(getattr(browser, "version", "") or "")
+    cache_key = (ver, bool(headless))
+    with _UA_CACHE_LOCK:
+        cached = _UA_CACHE.get(cache_key)
+    if cached:
+        return cached
+
+    resolved = ""
+    probe_ctx: Optional[BrowserContext] = None
+    try:
+        probe_ctx = await browser.new_context()
+        probe_pg = await probe_ctx.new_page()
+        raw_ua = str(await probe_pg.evaluate("() => navigator.userAgent") or "").strip()
+        if raw_ua:
+            resolved = raw_ua.replace("HeadlessChrome/", "Chrome/").replace("HeadlessChrome", "Chrome")
+    except Exception:
+        resolved = ""
+    finally:
+        if probe_ctx is not None:
+            try:
+                await probe_ctx.close()
+            except Exception:
+                pass
+
+    if not resolved:
+        resolved = _fallback_native_user_agent(ver)
+    with _UA_CACHE_LOCK:
+        _UA_CACHE[cache_key] = resolved
+    return resolved
+
+
+def _candidate_browser_channels_for(preferred: str = "") -> list[Optional[str]]:
+    channels: list[Optional[str]] = []
+    if preferred and preferred != "chromium":
+        channels.append(preferred)
+    for fb in ("chrome", "msedge", None):
+        if fb not in channels:
+            channels.append(fb)
+    return channels
+
+
+async def test_google_meet_storage_state(storage_state: Dict[str, Any], config: BotWorkerSettings) -> Dict[str, Any]:
+    """Open meet.google.com/landing inside Playwright using storage_state and check auth status."""
+    pw = await async_playwright().start()
+    browser: Optional[Browser] = None
+    ctx: Optional[BrowserContext] = None
+    try:
+        channels = _candidate_browser_channels_for(config.browser_channel)
+        launch_args = [
+            "--mute-audio",
+            "--disable-blink-features=AutomationControlled",
+            "--no-sandbox",
+            "--disable-dev-shm-usage",
+        ]
+        last_exc: Optional[Exception] = None
+        for ch in channels:
+            try:
+                kw: Dict[str, Any] = {"headless": True, "args": launch_args}
+                if ch:
+                    kw["channel"] = ch
+                browser = await pw.chromium.launch(**kw)
+                break
+            except Exception as exc:
+                last_exc = exc
+        if browser is None:
+            raise RuntimeError(f"Could not launch Chrome browser: {last_exc}")
+
+        ua = await resolve_runtime_user_agent(browser, headless=True)
+        ctx = await browser.new_context(
+            viewport={"width": 1280, "height": 720},
+            user_agent=ua,
+            storage_state=storage_state,
+        )
+        await ctx.add_init_script("try { Object.defineProperty(navigator, 'webdriver', { get: () => undefined }); } catch {}")
+        page = await ctx.new_page()
+        await page.goto("https://meet.google.com/landing", wait_until="domcontentloaded", timeout=30000)
+        await asyncio.sleep(2.5)
+        cur_url = (page.url or "").lower()
+        if any(tok in cur_url for tok in ("accounts.google.com", "/v3/signin", "/signin")):
+            return {
+                "signed_in": False,
+                "message": "Session expired or invalid: Google redirected to Sign-In.",
+            }
+        probe = await page.evaluate(
+            """() => {
+                const txt = (document.body ? document.body.innerText : '') || '';
+                const acctBtn = document.querySelector('[aria-label*="Google Account" i], a[href*="SignOutOptions"]');
+                const signInBtn = Array.from(document.querySelectorAll('a, button')).find(
+                    (el) => (el.offsetWidth || el.offsetHeight) && /^(sign in|sign in to meet)$/i.test((el.innerText || '').trim())
+                );
+                return {
+                    acctLabel: acctBtn ? (acctBtn.getAttribute('aria-label') || '').trim() : '',
+                    hasSignInBtn: Boolean(signInBtn),
+                    hasNewMeeting: /new meeting/i.test(txt),
+                };
+            }"""
+        )
+        if probe.get("hasSignInBtn") and not probe.get("acctLabel") and not probe.get("hasNewMeeting"):
+            return {
+                "signed_in": False,
+                "message": "Session not signed in: Google Meet still shows a Sign In button.",
+            }
+        acct_hint = str(probe.get("acctLabel") or "").replace("Google Account:", "").strip()
+        m_email = re.search(r"[\w.+-]+@[\w.-]+\.[a-zA-Z]{2,}", acct_hint)
+        account_display = m_email.group(0) if m_email else acct_hint
+        msg = f"Signed in! Active Google Meet session ({account_display})." if account_display else "Signed in! Google Meet session is active."
+        return {"signed_in": True, "account": account_display, "message": msg}
+    finally:
+        if ctx is not None:
+            try:
+                await ctx.close()
+            except Exception:
+                pass
+        if browser is not None:
+            try:
+                await browser.close()
+            except Exception:
+                pass
+        try:
+            await pw.stop()
+        except Exception:
+            pass
 
 
 def _get_launch_semaphore(concurrency: int) -> threading.Semaphore:
@@ -138,13 +284,7 @@ class BrowserWorker:
         ]
 
     def _candidate_browser_channels(self) -> list[Optional[str]]:
-        channels: list[Optional[str]] = []
-        if self.config.browser_channel and self.config.browser_channel != "chromium":
-            channels.append(self.config.browser_channel)
-        for fb in ("chrome", "msedge", None):
-            if fb not in channels:
-                channels.append(fb)
-        return channels
+        return _candidate_browser_channels_for(self.config.browser_channel)
 
     async def _ensure_aux_context(self) -> Optional[BrowserContext]:
         """Lazily launch a headless helper context for internal canvas/face-api work so no about:blank tabs appear in the visible window."""
@@ -193,16 +333,16 @@ class BrowserWorker:
             ctx_kwargs: Dict[str, Any] = {
                 "viewport": {"width": 1280, "height": 720},
                 "permissions": ["camera", "microphone"],
-                "user_agent": (
-                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-                ),
             }
-            state_raw = (self.config.storage_state_path or "").strip()
-            if state_raw:
-                state_path = Path(state_raw)
-                if state_path.is_file():
-                    ctx_kwargs["storage_state"] = str(state_path)
+            inline_state = getattr(self.config, "storage_state", None)
+            if isinstance(inline_state, dict) and isinstance(inline_state.get("cookies"), list):
+                ctx_kwargs["storage_state"] = inline_state
+            else:
+                state_raw = (self.config.storage_state_path or "").strip()
+                if state_raw:
+                    state_path = Path(state_raw)
+                    if state_path.is_file():
+                        ctx_kwargs["storage_state"] = str(state_path)
 
             for ch in channels:
                 try:
@@ -210,7 +350,12 @@ class BrowserWorker:
                     if ch:
                         kw["channel"] = ch
                     self._browser = await self._pw.chromium.launch(**kw)
-                    self._context = await self._browser.new_context(**ctx_kwargs)
+                    run_ctx_kwargs = dict(ctx_kwargs)
+                    run_ctx_kwargs["user_agent"] = await resolve_runtime_user_agent(
+                        self._browser,
+                        headless=bool(self.config.headless),
+                    )
+                    self._context = await self._browser.new_context(**run_ctx_kwargs)
                     break
                 except Exception as exc:
                     last_err = exc

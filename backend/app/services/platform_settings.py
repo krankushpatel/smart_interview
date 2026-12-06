@@ -2,10 +2,13 @@
 from __future__ import annotations
 
 import copy
+import json
 import os
+import threading
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Literal
+from typing import Any, Dict, List, Literal, Optional
 from fastapi import HTTPException, status
 from pydantic import BaseModel, Field
 
@@ -101,6 +104,17 @@ SECRET_SETTINGS_KEYS = frozenset({
     "teams_client_secret",
 })
 _MASKED_SENTINELS = frozenset({"***", "********", "••••••••", "__MASKED__"})
+GOOGLE_AUTH_COOKIE_NAMES = frozenset({
+    "SID",
+    "HSID",
+    "SSID",
+    "APISID",
+    "SAPISID",
+    "__Secure-1PSID",
+    "__Secure-3PSID",
+})
+_gmeet_rr_lock = threading.Lock()
+_gmeet_rr_idx = 0
 
 
 def _is_masked_or_blank(val: Any) -> bool:
@@ -108,10 +122,206 @@ def _is_masked_or_blank(val: Any) -> bool:
     return (not s) or (s in _MASKED_SENTINELS) or (set(s) <= {"*", "•"})
 
 
+def validate_google_meet_storage_state(raw_obj: Any, *, label: str = "") -> Dict[str, Any]:
+    """Validate and normalize a Playwright storage_state JSON object for Google Meet."""
+    if not isinstance(raw_obj, dict):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid session file: expected a JSON object with Playwright cookies.",
+        )
+    raw_cookies = raw_obj.get("cookies")
+    if not isinstance(raw_cookies, list) or not raw_cookies:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid session file: 'cookies' array is missing or empty.",
+        )
+
+    cleaned_cookies: List[Dict[str, Any]] = []
+    google_cookie_count = 0
+    auth_names = set()
+    expiries: List[float] = []
+
+    for c in raw_cookies:
+        if not isinstance(c, dict):
+            continue
+        name = str(c.get("name") or "").strip()
+        value = str(c.get("value") or "")
+        domain = str(c.get("domain") or "").strip()
+        if not name or not domain:
+            continue
+        cleaned_cookies.append(dict(c))
+        dom_l = domain.lower()
+        if "google.com" in dom_l or "meet.google.com" in dom_l:
+            google_cookie_count += 1
+            if name in GOOGLE_AUTH_COOKIE_NAMES and value:
+                auth_names.add(name)
+                try:
+                    exp_val = float(c.get("expires") or 0)
+                    if exp_val > 0:
+                        expiries.append(exp_val)
+                except (TypeError, ValueError):
+                    pass
+
+    if google_cookie_count == 0:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Uploaded JSON has no google.com / meet.google.com cookies. Generate it using save_gmeet_session.",
+        )
+    if not auth_names:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Uploaded JSON is not signed into a Google account (missing Google auth cookies). Sign in completely before saving.",
+        )
+
+    now_ts = datetime.now(timezone.utc).timestamp()
+    earliest_expiry = min(expiries) if expiries else None
+    if earliest_expiry is not None and earliest_expiry <= now_ts:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Uploaded Google session cookies are already expired. Generate a fresh session JSON.",
+        )
+
+    raw_origins = raw_obj.get("origins")
+    cleaned_origins = [o for o in raw_origins if isinstance(o, dict)] if isinstance(raw_origins, list) else []
+    normalized_state = {"cookies": cleaned_cookies, "origins": cleaned_origins}
+    if len(json.dumps(normalized_state)) > 1024 * 1024:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Session JSON exceeds 1MB limit.",
+        )
+
+    clean_label = (label or "google_meet_session.json").strip()[:80] or "google_meet_session.json"
+    return {
+        "label": clean_label,
+        "cookie_count": len(cleaned_cookies),
+        "google_cookie_count": google_cookie_count,
+        "auth_cookie_count": len(auth_names),
+        "has_auth_cookies": True,
+        "earliest_expiry": int(earliest_expiry) if earliest_expiry else None,
+        "storage_state": normalized_state,
+    }
+
+
+def _read_raw_google_meet_sessions(db: Any = None) -> List[Dict[str, Any]]:
+    try:
+        conn = db if db is not None else get_db()
+        doc = conn.platform_settings.find_one({"_id": "global"}, {"google_meet_bot_sessions": 1, "_id": 0})
+        raw = (doc or {}).get("google_meet_bot_sessions")
+        if isinstance(raw, list):
+            return [s for s in raw if isinstance(s, dict) and isinstance(s.get("storage_state"), dict)]
+    except Exception:
+        pass
+    return []
+
+
+def mask_google_meet_bot_sessions(raw_sessions: Optional[List[Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
+    """Return safe session metadata without exposing cookie values to browser UI."""
+    sessions = raw_sessions if raw_sessions is not None else _read_raw_google_meet_sessions()
+    now_ts = datetime.now(timezone.utc).timestamp()
+    out: List[Dict[str, Any]] = []
+    for s in sessions:
+        exp = s.get("earliest_expiry")
+        is_expired = bool(isinstance(exp, (int, float)) and exp > 0 and exp <= now_ts)
+        out.append({
+            "id": str(s.get("id") or ""),
+            "label": str(s.get("label") or "google_meet_session.json"),
+            "cookie_count": int(s.get("cookie_count") or 0),
+            "google_cookie_count": int(s.get("google_cookie_count") or 0),
+            "auth_cookie_count": int(s.get("auth_cookie_count") or 0),
+            "has_auth_cookies": bool(s.get("has_auth_cookies")),
+            "earliest_expiry": exp,
+            "is_expired": is_expired,
+            "uploaded_at": str(s.get("uploaded_at") or ""),
+        })
+    return out
+
+
+def add_google_meet_bot_session(
+    raw_obj: Any,
+    *,
+    label: str = "",
+    uploaded_by: str = "superadmin",
+    db: Any = None,
+) -> Dict[str, Any]:
+    parsed = validate_google_meet_storage_state(raw_obj, label=label)
+    conn = db if db is not None else get_db()
+    existing = _read_raw_google_meet_sessions(conn)
+    now_iso = datetime.now(timezone.utc).isoformat()
+    entry = {
+        "id": f"gm_{uuid.uuid4().hex[:10]}",
+        "label": parsed["label"],
+        "cookie_count": parsed["cookie_count"],
+        "google_cookie_count": parsed["google_cookie_count"],
+        "auth_cookie_count": parsed["auth_cookie_count"],
+        "has_auth_cookies": parsed["has_auth_cookies"],
+        "earliest_expiry": parsed["earliest_expiry"],
+        "uploaded_at": now_iso,
+        "uploaded_by": uploaded_by,
+        "storage_state": parsed["storage_state"],
+    }
+    # Replace existing entry with same filename label so re-uploading updates cleanly; cap at 20 pool accounts.
+    updated = [s for s in existing if str(s.get("label") or "").lower() != parsed["label"].lower()]
+    updated.append(entry)
+    if len(updated) > 20:
+        updated = updated[-20:]
+    conn.platform_settings.update_one(
+        {"_id": "global"},
+        {"$set": {"google_meet_bot_sessions": updated, "updated_by": uploaded_by, "updated_at": datetime.now(timezone.utc)}},
+        upsert=True,
+    )
+    return mask_google_meet_bot_sessions([entry])[0]
+
+
+def delete_google_meet_bot_session(session_id: str, *, updated_by: str = "superadmin", db: Any = None) -> List[Dict[str, Any]]:
+    conn = db if db is not None else get_db()
+    if (session_id or "").strip().lower() == "all":
+        updated: List[Dict[str, Any]] = []
+    else:
+        existing = _read_raw_google_meet_sessions(conn)
+        updated = [s for s in existing if str(s.get("id") or "") != session_id]
+    conn.platform_settings.update_one(
+        {"_id": "global"},
+        {"$set": {"google_meet_bot_sessions": updated, "updated_by": updated_by, "updated_at": datetime.now(timezone.utc)}},
+        upsert=True,
+    )
+    return mask_google_meet_bot_sessions(updated)
+
+
+def get_google_meet_storage_state_by_id(session_id: Optional[str] = None, db: Any = None) -> Optional[Dict[str, Any]]:
+    sessions = _read_raw_google_meet_sessions(db)
+    if not sessions:
+        return None
+    if session_id:
+        for s in sessions:
+            if str(s.get("id") or "") == session_id:
+                return copy.deepcopy(s["storage_state"])
+        return None
+    return copy.deepcopy(sessions[0]["storage_state"])
+
+
+def pick_google_meet_storage_state(db: Any = None) -> Optional[Dict[str, Any]]:
+    """Select an active non-expired Google Meet storage_state dict round-robin from the pool."""
+    global _gmeet_rr_idx
+    sessions = _read_raw_google_meet_sessions(db)
+    if not sessions:
+        return None
+    now_ts = datetime.now(timezone.utc).timestamp()
+    active = [
+        s for s in sessions
+        if not (isinstance(s.get("earliest_expiry"), (int, float)) and s["earliest_expiry"] > 0 and s["earliest_expiry"] <= now_ts)
+    ]
+    pool = active or sessions
+    with _gmeet_rr_lock:
+        chosen = pool[_gmeet_rr_idx % len(pool)]
+        _gmeet_rr_idx = (_gmeet_rr_idx + 1) % len(pool)
+    return copy.deepcopy(chosen["storage_state"])
+
+
 def mask_platform_settings(eff: Dict[str, Any]) -> Dict[str, Any]:
     """Return a deep copy of settings with all raw secrets stripped for browser UI responses."""
     out = copy.deepcopy(eff)
     out.pop("clear_secrets", None)
+    out.pop("google_meet_bot_sessions", None)
     for k in SECRET_SETTINGS_KEYS:
         if k in out:
             out[k] = ""
@@ -124,11 +334,14 @@ def mask_platform_settings(eff: Dict[str, Any]) -> Dict[str, Any]:
                 cp_copy["api_key"] = ""
                 masked_cps.append(cp_copy)
         out["custom_providers"] = masked_cps
+    out["google_meet_bot_sessions"] = mask_google_meet_bot_sessions()
     return out
 
 
 def build_secrets_status(eff: Dict[str, Any]) -> Dict[str, Any]:
     """Return boolean configuration status flags without exposing raw secret characters."""
+    gm_sessions = mask_google_meet_bot_sessions()
+    active_gm_sessions = [s for s in gm_sessions if s.get("has_auth_cookies") and not s.get("is_expired")]
     return {
         "gemini_api_key": bool(eff.get("gemini_api_key")),
         "openrouter_api_key": bool(eff.get("openrouter_api_key")),
@@ -139,6 +352,8 @@ def build_secrets_status(eff: Dict[str, Any]) -> Dict[str, Any]:
         "zoom_video_sdk_secret": bool(eff.get("zoom_video_sdk_secret")),
         "google_meet_client_secret": bool(eff.get("google_meet_client_secret")),
         "google_meet_refresh_token": bool(eff.get("google_meet_refresh_token")),
+        "google_meet_bot_session_configured": bool(active_gm_sessions),
+        "google_meet_bot_session_count": len(active_gm_sessions),
         "teams_client_secret": bool(eff.get("teams_client_secret")),
         "smtp_configured": bool(eff.get("smtp_user") and eff.get("smtp_password")),
         "zoom_configured": bool(eff.get("zoom_account_id") and eff.get("zoom_client_id") and eff.get("zoom_client_secret")),

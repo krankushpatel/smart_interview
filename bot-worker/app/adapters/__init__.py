@@ -14,13 +14,21 @@ log = logging.getLogger("bot_worker.adapters.meet_teams")
 class GoogleMeetAdapter(BasePlatformAdapter):
     platform_name = "google_meet"
 
+    def _has_google_session_configured(self) -> bool:
+        cfg = getattr(self.worker, "config", None)
+        if not cfg:
+            return False
+        return bool(
+            isinstance(getattr(cfg, "storage_state", None), dict)
+            or (getattr(cfg, "storage_state_path", "") or "").strip()
+        )
+
     async def _is_in_waiting_room(self) -> bool:
         return await self._any_body_phrase(
             (
                 "asking to be let in",
                 "you'll join the call when someone lets you in",
                 "someone will let you in soon",
-                "ready to join?",
             )
         )
 
@@ -31,10 +39,12 @@ class GoogleMeetAdapter(BasePlatformAdapter):
         except Exception:
             cur_url = ""
         if any(tok in cur_url for tok in ("accounts.google.com", "/v3/signin", "/signin")):
-            self._set_join_error(
-                "auth_required",
-                "Google Meet redirected to Google Sign-In (guest access disabled by organizer).",
+            msg = (
+                "Google Meet redirected to Google Sign-In (uploaded bot session expired — please re-upload session JSON in Super Admin)."
+                if self._has_google_session_configured()
+                else "Google Meet redirected to Google Sign-In (guest access disabled by organizer)."
             )
+            self._set_join_error("auth_required", msg)
             return True
         fatal_phrases = (
             ("you can't join this video call", "join_blocked", "Google Meet blocked the bot from joining this video call."),
@@ -43,11 +53,28 @@ class GoogleMeetAdapter(BasePlatformAdapter):
             ("your request to join was denied", "admit_denied", "Host denied the bot's request to join Google Meet."),
             ("check your meeting code", "invalid_meeting", "Google Meet reported an invalid meeting code."),
             ("this call has ended", "meeting_ended", "Google Meet call has already ended."),
-            ("sign in to join", "auth_required", "Google Meet requires a signed-in Google account."),
             ("verify it's you", "captcha_blocked", "Google requested account verification."),
             ("not a robot", "captcha_blocked", "Google triggered a CAPTCHA / anti-bot verification check."),
         )
-        return await self._match_blocker_phrases(fatal_phrases)
+        if await self._match_blocker_phrases(fatal_phrases):
+            return True
+
+        try:
+            body_l = (await self.page.evaluate("() => (document.body ? document.body.innerText : '')") or "").lower()
+        except Exception:
+            body_l = ""
+        if "sign in to join" in body_l:
+            has_guest_btn = "continue as guest" in body_l
+            if self._has_google_session_configured():
+                self._set_join_error(
+                    "auth_required",
+                    "Google Meet bot session expired or not signed in — re-upload fresh session JSON in Super Admin.",
+                )
+                return True
+            if not has_guest_btn:
+                self._set_join_error("auth_required", "Google Meet requires a signed-in Google account.")
+                return True
+        return False
 
     async def join(self, meeting_url: str, bot_name: Optional[str] = None, lobby_timeout_sec: int = 180) -> bool:
         self.bot_name = bot_name or self.worker.config.bot_name
@@ -59,20 +86,43 @@ class GoogleMeetAdapter(BasePlatformAdapter):
             return False
         await self._click_first(['button:has-text("Got it")', 'button:has-text("Dismiss")'], timeout_ms=1500)
 
-        deadline = asyncio.get_running_loop().time() + 20.0
-        while asyncio.get_running_loop().time() < deadline:
+        name_selectors = [
+            'input[aria-label="Your name"]',
+            'input[aria-label="Enter your name"]',
+            'input[placeholder*="Your name" i]',
+            'input[placeholder*="Enter your name" i]',
+            'input[type="text"]',
+        ]
+        join_btn_selectors = [
+            'button:has-text("Join now")',
+            'button:has-text("Ask to join")',
+            'button:has-text("Join anyway")',
+            'button[jsname="Qx7uuf"]',
+        ]
+
+        loop = asyncio.get_running_loop()
+        started_at = loop.time()
+        deadline = started_at + 20.0
+        while loop.time() < deadline:
             if self._is_aborted() or await self._check_join_blocked():
                 return False
-            if await self._fill_first(['input[aria-label="Your name"]', 'input[placeholder*="Your name" i]', 'input[type="text"]'], self.bot_name, timeout_ms=800):
+            if not self._has_google_session_configured():
+                if await self._click_first(['button:has-text("Continue as guest")', '[role="button"]:has-text("Continue as guest")'], timeout_ms=400):
+                    await asyncio.sleep(0.6)
+            if await self._fill_first(name_selectors, self.bot_name, timeout_ms=800):
                 break
-            if await self._any_visible(['button:has-text("Join now")', 'button:has-text("Ask to join")'], timeout_ms=400):
+            still_loading = await self._any_body_phrase(("getting ready...",))
+            if (not still_loading or (loop.time() - started_at) >= 3.0) and await self._any_visible(
+                ['button:has-text("Join now")', 'button:has-text("Ask to join")'],
+                timeout_ms=400,
+            ):
                 break
             await asyncio.sleep(0.4)
 
         if self._is_aborted() or await self._check_join_blocked():
             return False
 
-        await self._click_first(['button:has-text("Join now")', 'button:has-text("Ask to join")', 'button:has-text("Join anyway")', 'button[jsname="Qx7uuf"]'], timeout_ms=5000)
+        await self._click_first(join_btn_selectors, timeout_ms=5000)
         if not await self._wait_for_call_entry(timeout_sec=lobby_timeout_sec):
             return False
         await asyncio.sleep(1.0)

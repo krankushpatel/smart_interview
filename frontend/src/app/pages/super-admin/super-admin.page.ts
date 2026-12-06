@@ -118,6 +118,7 @@ export class SuperAdminPage implements OnInit, OnDestroy {
     google_meet_client_id: '',
     google_meet_client_secret: '',
     google_meet_refresh_token: '',
+    google_meet_bot_sessions: [] as any[],
     teams_tenant_id: '',
     teams_client_id: '',
     teams_client_secret: '',
@@ -132,6 +133,9 @@ export class SuperAdminPage implements OnInit, OnDestroy {
   zoomTestResult: { success: boolean; message: string } | null = null;
   googleMeetTesting = false;
   googleMeetTestResult: { success: boolean; message: string } | null = null;
+  uploadingMeetSession = false;
+  testingMeetSessionId: string | null = null;
+  meetSessionMsg: { success: boolean; message: string } | null = null;
   teamsTesting = false;
   teamsTestResult: { success: boolean; message: string } | null = null;
   smtpTesting = false;
@@ -561,6 +565,78 @@ export class SuperAdminPage implements OnInit, OnDestroy {
     }
   }
 
+  async onGoogleMeetSessionSelected(event: Event): Promise<void> {
+    const input = event.target as HTMLInputElement;
+    const file = input.files?.[0];
+    if (!file) return;
+
+    this.uploadingMeetSession = true;
+    this.meetSessionMsg = null;
+    try {
+      const fd = new FormData();
+      fd.append('file', file);
+      const res = await lastValueFrom(
+        this.http.post<any>(`${environment.apiUrl}/api/super-admin/google-meet/bot-sessions`, fd)
+      );
+      if (Array.isArray(res?.sessions)) {
+        this.platformSettings.google_meet_bot_sessions = res.sessions;
+      }
+      if (res?.secrets_status) {
+        this.secretsStatus = res.secrets_status;
+      }
+      const label = res?.session?.label || file.name;
+      this.meetSessionMsg = { success: true, message: `Uploaded "${label}" cleanly. Click Test Bot Session to verify.` };
+    } catch (err: any) {
+      this.meetSessionMsg = {
+        success: false,
+        message: err?.error?.detail || 'Failed to upload Google Meet session JSON.',
+      };
+    } finally {
+      this.uploadingMeetSession = false;
+      input.value = '';
+    }
+  }
+
+  async removeGoogleMeetSession(sessionId: string): Promise<void> {
+    this.meetSessionMsg = null;
+    try {
+      const res = await lastValueFrom(
+        this.http.delete<any>(`${environment.apiUrl}/api/super-admin/google-meet/bot-sessions/${encodeURIComponent(sessionId)}`)
+      );
+      if (Array.isArray(res?.sessions)) {
+        this.platformSettings.google_meet_bot_sessions = res.sessions;
+      }
+      if (res?.secrets_status) {
+        this.secretsStatus = res.secrets_status;
+      }
+      this.meetSessionMsg = { success: true, message: sessionId === 'all' ? 'Cleared all Google Meet bot sessions.' : 'Session removed.' };
+    } catch (err: any) {
+      this.meetSessionMsg = { success: false, message: err?.error?.detail || 'Failed to remove session.' };
+    }
+  }
+
+  async testGoogleMeetBotSession(sessionId?: string): Promise<void> {
+    const key = sessionId || '__default__';
+    this.testingMeetSessionId = key;
+    this.meetSessionMsg = null;
+    try {
+      const res = await lastValueFrom(
+        this.http.post<{ success: boolean; signed_in: boolean; message: string }>(
+          `${environment.apiUrl}/api/super-admin/google-meet/bot-sessions/test`,
+          { session_id: sessionId || '' }
+        )
+      );
+      this.meetSessionMsg = { success: true, message: res.message || 'Google Meet bot session is signed in!' };
+    } catch (err: any) {
+      this.meetSessionMsg = {
+        success: false,
+        message: err?.error?.detail || 'Google Meet bot session check failed.',
+      };
+    } finally {
+      this.testingMeetSessionId = null;
+    }
+  }
+
   async testTeamsConnection(): Promise<void> {
     this.teamsTesting = true;
     this.teamsTestResult = null;
@@ -697,8 +773,9 @@ export class SuperAdminPage implements OnInit, OnDestroy {
     this.settingsErr = '';
     try {
       const clearList = Object.keys(this.clearSecrets).filter((k) => this.clearSecrets[k]);
+      const { google_meet_bot_sessions: _gmSessions, ...restSettings } = this.platformSettings;
       const payload = {
-        ...this.platformSettings,
+        ...restSettings,
         gemini_model: String(this.platformSettings.gemini_model ?? '').trim(),
         gemini_model_fallback: String(this.platformSettings.gemini_model_fallback ?? '').trim(),
         bot_headless: this.platformSettings.bot_headless === true || this.platformSettings.bot_headless === 'true',
