@@ -63,6 +63,7 @@
     <app-admin-overview
       *ngIf="activeView === 'overview'"
       [stats]="stats"
+      [examSettings]="examSettings"
       (navigate)="setView($event)"
     ></app-admin-overview>
 
@@ -78,6 +79,7 @@
       [categories]="categories"
       [classes]="classes"
       [tenantId]="auth.getTenantId()"
+      [initialSubTab]="studentsSubTab"
       (changed)="loadAll()"
     ></app-admin-students>
 

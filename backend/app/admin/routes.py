@@ -5,7 +5,7 @@ import io
 import re
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import List, Literal, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
 from fastapi.responses import FileResponse
@@ -168,6 +168,124 @@ def admin_profile(admin: dict = Depends(require_admin)):
     return {"success": True, "admin": admin}
 
 
+def _compute_grade_breakdown(db: Any, tid: str) -> Dict[str, Any]:
+    """Aggregate per-candidate latest graded or terminated outcome against org thresholds."""
+    org_settings = get_org_exam_settings(db, tid)
+    pass_th = int(org_settings.get("pass_score_threshold", 55))
+    exc_th = max(pass_th + 1, int(org_settings.get("excellent_score_threshold", 70)))
+
+    counts = {
+        "excellent": 0,
+        "pass": 0,
+        "needs_review": 0,
+        "flagged_terminated": 0,
+    }
+
+    students = list(
+        db.users.find(
+            {"tenant_id": tid, "role": "student"},
+            {"_id": 0, "username": 1},
+        )
+    )
+    student_names = {str(s.get("username") or "").strip() for s in students if s.get("username")}
+    if not student_names:
+        return {
+            **counts,
+            "total_graded": 0,
+            "pass_threshold": pass_th,
+            "excellent_threshold": exc_th,
+        }
+
+    exam_sessions_coll = getattr(db, "exam_sessions", None)
+    evals_coll = getattr(db, "evaluations", None)
+
+    latest_sess_by_user: Dict[str, Dict[str, Any]] = {}
+    if exam_sessions_coll is not None:
+        for s in exam_sessions_coll.find(
+            {"tenant_id": tid},
+            {"_id": 0, "username": 1, "session_id": 1, "status": 1, "score": 1, "decision": 1, "started_at": 1, "ended_at": 1},
+        ):
+            uname = str(s.get("username") or "").strip()
+            st = str(s.get("status") or "").strip().lower()
+            if uname not in student_names or st not in ("completed", "terminated"):
+                continue
+            ts = str(s.get("ended_at") or s.get("started_at") or "")
+            prev = latest_sess_by_user.get(uname)
+            prev_ts = str((prev or {}).get("ended_at") or (prev or {}).get("started_at") or "")
+            if prev is None or ts >= prev_ts:
+                latest_sess_by_user[uname] = s
+
+    eval_by_sid: Dict[str, Dict[str, Any]] = {}
+    latest_eval_by_user: Dict[str, Dict[str, Any]] = {}
+    if evals_coll is not None:
+        for ev in evals_coll.find(
+            {"tenant_id": tid},
+            {"_id": 0, "username": 1, "session_id": 1, "status": 1, "done": 1, "final_result": 1, "evaluated_at": 1, "started_at": 1},
+        ):
+            uname = str(ev.get("username") or "").strip()
+            if uname not in student_names:
+                continue
+            if str(ev.get("status") or "").lower() != "done" and not ev.get("done"):
+                continue
+            sid = str(ev.get("session_id") or "").strip()
+            if sid:
+                eval_by_sid[sid] = ev
+            ts = str(ev.get("evaluated_at") or ev.get("started_at") or "")
+            prev = latest_eval_by_user.get(uname)
+            prev_ts = str((prev or {}).get("evaluated_at") or (prev or {}).get("started_at") or "")
+            if prev is None or ts >= prev_ts:
+                latest_eval_by_user[uname] = ev
+
+    for uname in student_names:
+        sess = latest_sess_by_user.get(uname)
+        if sess and str(sess.get("status") or "").lower() == "terminated":
+            counts["flagged_terminated"] += 1
+            continue
+
+        sid = str((sess or {}).get("session_id") or "").strip()
+        ev = eval_by_sid.get(sid) if sid else None
+        if ev is None and sess is None:
+            ev = latest_eval_by_user.get(uname)
+        if sess is None and ev is None:
+            continue
+
+        fr = (ev or {}).get("final_result") or {}
+        decision = str(fr.get("decision") or (sess or {}).get("decision") or "").strip()
+        grade = str(fr.get("grade") or "").strip()
+        raw_score = fr.get("adjusted_score")
+        if raw_score is None and sess is not None:
+            raw_score = sess.get("score")
+
+        if decision == "Needs Review" or grade in ("Pending", "Incomplete"):
+            counts["needs_review"] += 1
+            continue
+
+        try:
+            score_val = float(raw_score) if raw_score is not None else None
+        except (TypeError, ValueError):
+            score_val = None
+
+        if score_val is not None:
+            if score_val >= exc_th:
+                counts["excellent"] += 1
+            elif score_val >= pass_th:
+                counts["pass"] += 1
+            else:
+                counts["needs_review"] += 1
+        elif decision == "Selected":
+            counts["pass"] += 1
+        else:
+            counts["needs_review"] += 1
+
+    total_graded = sum(counts.values())
+    return {
+        **counts,
+        "total_graded": total_graded,
+        "pass_threshold": pass_th,
+        "excellent_threshold": exc_th,
+    }
+
+
 @router.get("/dashboard-stats")
 def dashboard_stats(admin: dict = Depends(require_admin)):
     db = get_db()
@@ -186,6 +304,7 @@ def dashboard_stats(admin: dict = Depends(require_admin)):
         "total_submissions": len(subs),
         "active_exams": db.live_exams.count_documents({"tenant_id": tid, "is_live": True}),
         "average_score": avg_score,
+        "grade_breakdown": _compute_grade_breakdown(db, tid),
     }
 
 
