@@ -8,6 +8,7 @@ if str(_BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(_BACKEND_DIR))
 
 from app.auth.password import hash_password
+from app.config import settings
 from app.db import ensure_indexes, get_db
 
 
@@ -15,10 +16,11 @@ def seed_default_users() -> None:
     ensure_indexes()
     db = get_db()
     now = datetime.now(timezone.utc).isoformat()
+    sa_tenant = settings.super_admin_tenant_id
 
     defaults = [
         {
-            "tenant_id": "default",
+            "tenant_id": sa_tenant,
             "username": "superadmin",
             "name": "Ankush",
             "email": "krankushpatel@gmail.com",
@@ -50,12 +52,14 @@ def seed_default_users() -> None:
     ]
 
     for user in defaults:
+        if user.get("role") == "super_admin" and db.users.find_one({"role": "super_admin"}):
+            continue
         db.users.update_one(
             {"tenant_id": user["tenant_id"], "username": user["username"]},
             {"$setOnInsert": user},
             upsert=True,
         )
-    print("[seed] Default users ensured: superadmin/superadmin123, admin/admin123, student1/student123")
+    print(f"[seed] Default users ensured: {sa_tenant}/superadmin, default/admin, default/student1")
 
 
 if __name__ == "__main__":

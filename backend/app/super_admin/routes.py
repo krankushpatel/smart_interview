@@ -75,8 +75,11 @@ class CreateTenantRequest(BaseModel):
     @classmethod
     def validate_tenant(cls, v: str) -> str:
         cleaned = v.strip().lower()
-        if cleaned == "default" or not TENANT_RE.match(cleaned):
-            raise ValueError("Organization ID must be 2-40 lowercase letters, numbers, _ or - (not 'default')")
+        reserved = {"default", settings.super_admin_tenant_id}
+        if cleaned in reserved or not TENANT_RE.match(cleaned):
+            raise ValueError(
+                f"Organization ID must be 2-40 lowercase letters, numbers, _ or - (cannot use reserved ID '{cleaned}')"
+            )
         return cleaned
 
     @field_validator("admin_username")
@@ -337,7 +340,7 @@ async def list_tenants():
     admin_by_tenant: Dict[str, Dict[str, Any]] = {}
     for u in db.users.find({"role": "admin"}, {"_id": 0, "tenant_id": 1, "username": 1, "name": 1, "email": 1}):
         tid_key = str(u.get("tenant_id") or "").strip().lower()
-        if tid_key and tid_key != "default" and tid_key not in admin_by_tenant:
+        if tid_key and tid_key not in {"default", settings.super_admin_tenant_id} and tid_key not in admin_by_tenant:
             admin_by_tenant[tid_key] = u
 
     tenants = []
@@ -412,8 +415,8 @@ async def update_tenant(tenant_id: str, body: UpdateTenantRequest):
     """Update organization details, bot limit, admin credentials, or active status."""
     db = get_db()
     tid = tenant_id.strip().lower()
-    if not tid or tid == "default":
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot edit default system tenant")
+    if not tid or tid in {"default", settings.super_admin_tenant_id}:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot edit reserved system tenant")
 
     existing = db.tenants.find_one({"tenant_id": tid})
     if not existing:

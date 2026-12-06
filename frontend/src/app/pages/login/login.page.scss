@@ -72,7 +72,7 @@
 
 .portal-tabs {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(2, 1fr);
   gap: 6px;
   background: var(--bg-primary);
   padding: 4px;
@@ -122,20 +122,43 @@
 
 .password-box {
   position: relative;
-  input { padding-right: 60px; }
+  input {
+    padding-right: 40px;
+    &::-ms-reveal,
+    &::-ms-clear {
+      display: none;
+    }
+  }
 }
 
 .toggle-btn {
   position: absolute;
-  right: 8px;
+  right: 6px;
   top: 50%;
   transform: translateY(-50%);
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   background: transparent;
   border: none;
-  color: var(--accent-text);
+  border-radius: 6px;
+  color: var(--text-secondary);
   cursor: pointer;
-  font-size: 0.8rem;
-  font-weight: 600;
+  transition: color 0.15s, background-color 0.15s;
+
+  &:hover {
+    color: var(--text-primary);
+    background: rgba(148, 163, 184, 0.14);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+    color: var(--accent-text);
+  }
 }
 
 .btn-submit {

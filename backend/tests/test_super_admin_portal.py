@@ -644,6 +644,63 @@ class TestSuperAdminPortal(unittest.TestCase):
             self.assertEqual(del_res.status_code, 200)
             self.assertEqual(len(del_res.json()["sessions"]), 1)
 
+    def test_super_admin_190307_global_access_and_reserved_tenant(self) -> None:
+        self.db.users.update_one(
+            {"tenant_id": "default", "username": "superadmin", "role": "super_admin"},
+            {"$set": {"tenant_id": "190307"}},
+        )
+        self.db.tenants.insert_one(
+            {
+                "tenant_id": "acme",
+                "org_name": "Acme Corp",
+                "org_type": "company",
+                "max_concurrent_bots": 5,
+                "is_active": True,
+                "created_at": datetime.now(timezone.utc),
+            }
+        )
+        with (
+            patch.object(auth_deps, "get_db", return_value=self.db),
+            patch.object(auth_routes, "get_db", return_value=self.db),
+            patch.object(super_admin_routes, "get_db", return_value=self.db),
+        ):
+            login_res = self._login("superadmin", "superpass123", tenant_id="190307")
+            self.assertEqual(login_res.status_code, 200)
+            body = login_res.json()
+            self.assertEqual(body["role"], "super_admin")
+            self.assertEqual(body["tenant_id"], "190307")
+            hdr = {"Authorization": f"Bearer {body['access_token']}", "user-agent": "test-agent"}
+
+            # Global access across all organizations preserved
+            tenants_res = self.client.get("/api/super-admin/tenants", headers=hdr)
+            self.assertEqual(tenants_res.status_code, 200)
+            self.assertTrue(any(t["tenant_id"] == "acme" for t in tenants_res.json()["tenants"]))
+
+            # Old default tenant no longer authenticates moved superadmin
+            self.assertEqual(self._login("superadmin", "superpass123", tenant_id="default").status_code, 401)
+
+            # Reserved ID 190307 cannot be created or edited as a regular company tenant
+            create_reserved = self.client.post(
+                "/api/super-admin/tenants",
+                json={
+                    "tenant_id": "190307",
+                    "org_name": "Reserved Test",
+                    "org_type": "company",
+                    "admin_username": "adm",
+                    "admin_name": "Admin",
+                    "admin_email": "adm@example.com",
+                    "admin_password": "password123",
+                },
+                headers=hdr,
+            )
+            self.assertEqual(create_reserved.status_code, 422)
+            edit_reserved = self.client.patch(
+                "/api/super-admin/tenants/190307",
+                json={"org_name": "Nope"},
+                headers=hdr,
+            )
+            self.assertEqual(edit_reserved.status_code, 400)
+
 
 if __name__ == "__main__":
     unittest.main()

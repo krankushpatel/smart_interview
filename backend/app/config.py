@@ -41,6 +41,7 @@ class Settings:
     jwt_algorithm: str = os.getenv("JWT_ALGORITHM", "HS256")
     jwt_expire_minutes: int = _get_int("JWT_EXPIRE_MINUTES", 480)
     single_session_per_user: bool = os.getenv("SINGLE_SESSION_PER_USER", "false").strip().lower() in ("true", "1", "yes")
+    super_admin_tenant_id: str = os.getenv("SUPER_ADMIN_TENANT_ID", "190307").strip().lower() or "190307"
 
     # Email / SMTP
     smtp_host: str = os.getenv("SMTP_HOST", "smtp.gmail.com").strip()

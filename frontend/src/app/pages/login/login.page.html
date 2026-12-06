@@ -14,27 +14,25 @@
       </div>
       <h2>Sign In</h2>
 
-      <!-- 3 Role Portals -->
+      <!-- 2 Role Portals -->
       <div class="portal-tabs">
         <button type="button" [class.active]="activePortal === 'student'" (click)="selectPortal('student')">
           Student
         </button>
         <button type="button" [class.active]="activePortal === 'admin'" (click)="selectPortal('admin')">
-          Company / College
-        </button>
-        <button type="button" [class.active]="activePortal === 'super_admin'" (click)="selectPortal('super_admin')">
-          Super Admin
+          Company / Institution
         </button>
       </div>
 
-      <div class="form-group" *ngIf="activePortal !== 'super_admin'">
+      <div class="form-group">
         <label for="tenantId">Organization ID</label>
         <input
           id="tenantId"
           type="text"
           [(ngModel)]="tenantId"
-          placeholder="e.g. default or acme_corp"
+          placeholder="Enter organization ID"
           (keydown.enter)="attemptLogin()"
+          required
         />
       </div>
 
@@ -47,6 +45,7 @@
           placeholder="Enter username"
           (keydown.enter)="attemptLogin()"
           autocomplete="username"
+          required
         />
       </div>
 
@@ -60,9 +59,48 @@
             placeholder="••••••••"
             (keydown.enter)="attemptLogin()"
             autocomplete="current-password"
+            required
           />
-          <button type="button" class="toggle-btn" (click)="togglePassword()">
-            {{ showPassword ? 'Hide' : 'Show' }}
+          <button
+            type="button"
+            class="toggle-btn"
+            (click)="togglePassword()"
+            [attr.aria-label]="showPassword ? 'Hide password' : 'Show password'"
+            [attr.title]="showPassword ? 'Hide password' : 'Show password'"
+            [attr.aria-pressed]="showPassword"
+          >
+            <svg
+              *ngIf="!showPassword"
+              width="18"
+              height="18"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z" />
+              <circle cx="12" cy="12" r="3" />
+            </svg>
+            <svg
+              *ngIf="showPassword"
+              width="18"
+              height="18"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M9.88 9.88a3 3 0 1 0 4.24 4.24" />
+              <path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68" />
+              <path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61" />
+              <line x1="2" x2="22" y1="2" y2="22" />
+            </svg>
           </button>
         </div>
       </div>

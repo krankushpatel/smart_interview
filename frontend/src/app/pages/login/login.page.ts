@@ -6,7 +6,7 @@ import { AuthService } from '../../services/auth.service';
 import { BrandService } from '../../services/brand.service';
 import { ThemeService } from '../../services/theme.service';
 
-export type LoginPortal = 'student' | 'admin' | 'super_admin';
+export type LoginPortal = 'student' | 'admin';
 
 @Component({
   selector: 'app-login',
@@ -22,7 +22,7 @@ export class LoginPage {
   private router = inject(Router);
 
   activePortal: LoginPortal = 'student';
-  tenantId = 'default';
+  tenantId = '';
   username = '';
   password = '';
   showPassword = false;
@@ -32,9 +32,6 @@ export class LoginPage {
   selectPortal(portal: LoginPortal): void {
     this.activePortal = portal;
     this.errorMessage = '';
-    if (portal === 'super_admin') {
-      this.tenantId = 'default';
-    }
   }
 
   togglePassword(): void {
@@ -42,30 +39,26 @@ export class LoginPage {
   }
 
   async attemptLogin(): Promise<void> {
-    if (!this.username.trim() || !this.password) {
-      this.errorMessage = 'Please enter both username and password.';
+    const cleanTenant = this.tenantId.trim();
+    const cleanUser = this.username.trim();
+    if (!cleanTenant || !cleanUser || !this.password) {
+      this.errorMessage = 'Please enter organization ID, username, and password.';
       return;
     }
 
-    const effectiveTenant = this.activePortal === 'super_admin' ? 'default' : (this.tenantId || 'default');
     this.isLoading = true;
     this.errorMessage = '';
 
     try {
-      const res = await this.auth.login(this.username, this.password, effectiveTenant);
-      if (this.activePortal === 'super_admin' && res.role !== 'super_admin') {
-        await this.auth.logout(false);
-        this.errorMessage = 'This portal is for Super Admin only.';
-        return;
-      }
+      const res = await this.auth.login(cleanUser, this.password, cleanTenant);
       if (this.activePortal === 'admin' && res.role !== 'admin' && res.role !== 'super_admin') {
         await this.auth.logout(false);
-        this.errorMessage = 'This portal is for Company / College Admins only.';
+        this.errorMessage = 'Please use the Student tab for this account.';
         return;
       }
       if (this.activePortal === 'student' && res.role !== 'student') {
         await this.auth.logout(false);
-        this.errorMessage = 'Please use the Admin or Super Admin tab for this account.';
+        this.errorMessage = 'Please use the Company / Institution tab for this account.';
         return;
       }
 
