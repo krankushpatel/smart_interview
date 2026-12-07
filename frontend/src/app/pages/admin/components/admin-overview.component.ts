@@ -23,7 +23,6 @@ interface GradeBarItem {
       <div class="stat-card"><span>Question Bank</span><strong>{{ stats.total_questions || 0 }}</strong></div>
       <div class="stat-card"><span>Submissions</span><strong>{{ stats.total_submissions || 0 }}</strong></div>
       <div class="stat-card"><span>Live Exams</span><strong>{{ stats.active_exams || 0 }}</strong></div>
-      <div class="stat-card"><span>Categories</span><strong>{{ stats.total_categories || 0 }}</strong></div>
       <div class="stat-card"><span>Total Group</span><strong>{{ stats.total_groups || 0 }}</strong></div>
     </div>
 
@@ -49,44 +48,42 @@ interface GradeBarItem {
             <span *ngFor="let tick of yTicks">{{ tick }}</span>
           </div>
 
-          <div class="chart-main">
-            <div class="plot-area">
-              <div class="grid-lines" aria-hidden="true">
-                <div class="grid-line" *ngFor="let tick of yTicks"></div>
-              </div>
+          <div class="plot-area">
+            <div class="grid-lines" aria-hidden="true">
+              <div class="grid-line" *ngFor="let tick of yTicks"></div>
+            </div>
 
-              <div class="bars-grid">
-                <div
-                  class="bar-col"
-                  *ngFor="let bar of bars"
-                  [title]="bar.label + ' (' + bar.range + '): ' + bar.count + ' (' + bar.percent + '%)'"
-                >
-                  <div class="bar-track" [style.background]="bar.tintBg">
-                    <div class="bar-value-row">
-                      <span class="bar-count" [style.color]="bar.count > 0 ? bar.barColor : 'var(--text-muted)'">
-                        {{ bar.count }}
-                      </span>
-                      <span class="bar-pct" *ngIf="totalOutcomes > 0">{{ bar.percent }}%</span>
-                    </div>
-                    <div
-                      class="bar-fill"
-                      [class.zero]="bar.count === 0"
-                      [style.height.%]="bar.count > 0 ? bar.heightPct : 0"
-                      [style.background]="bar.count > 0 ? bar.barGradient : bar.barColor"
-                    ></div>
+            <div class="bars-grid">
+              <div
+                class="bar-col"
+                *ngFor="let bar of bars"
+                [title]="bar.label + ' (' + bar.range + '): ' + bar.count + ' (' + bar.percent + '%)'"
+              >
+                <div class="bar-track" [style.background]="bar.tintBg">
+                  <div class="bar-value-row">
+                    <span class="bar-count" [style.color]="bar.count > 0 ? bar.barColor : 'var(--text-muted)'">
+                      {{ bar.count }}
+                    </span>
+                    <span class="bar-pct" *ngIf="totalOutcomes > 0">{{ bar.percent }}%</span>
                   </div>
+                  <div
+                    class="bar-fill"
+                    [class.zero]="bar.count === 0"
+                    [style.height.%]="bar.count > 0 ? bar.heightPct : 0"
+                    [style.background]="bar.count > 0 ? bar.barGradient : bar.barColor"
+                  ></div>
                 </div>
               </div>
             </div>
+          </div>
 
-            <div class="x-axis">
-              <div class="x-label-col" *ngFor="let bar of bars">
-                <span class="x-title">
-                  <span class="x-dot" [style.background]="bar.barColor"></span>
-                  <span>{{ bar.label }}</span>
-                </span>
-                <span class="x-range">{{ bar.range }}</span>
-              </div>
+          <div class="x-axis">
+            <div class="x-label-col" *ngFor="let bar of bars">
+              <span class="x-title">
+                <span class="x-dot" [style.background]="bar.barColor"></span>
+                <span>{{ bar.label }}</span>
+              </span>
+              <span class="x-range">{{ bar.range }}</span>
             </div>
           </div>
         </div>
@@ -95,32 +92,43 @@ interface GradeBarItem {
   `,
   styles: [`
     :host {
-      flex: 1;
-      min-height: 0;
-      display: flex;
-      flex-direction: column;
+      @media (min-width: 861px) {
+        flex: 1;
+        min-height: 0;
+        display: flex;
+        flex-direction: column;
+      }
     }
 
     .stats-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(min(100%, 165px), 1fr));
+      grid-template-columns: repeat(5, minmax(0, 1fr));
       gap: 12px;
-      margin-bottom: 16px;
+      margin-bottom: 14px;
+      flex-shrink: 0;
+
+      @media (max-width: 980px) {
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 155px), 1fr));
+      }
     }
 
     .stat-card {
       background: var(--bg-secondary);
       border: 1px solid var(--border-color);
       border-radius: 12px;
-      padding: 15px 16px;
+      padding: 14px 16px;
+      min-width: 0;
       span {
         display: block;
         font-size: 0.8rem;
         color: var(--text-secondary);
         margin-bottom: 4px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
       }
       strong {
-        font-size: 1.45rem;
+        font-size: 1.4rem;
         line-height: 1.15;
         color: var(--text-primary);
       }
@@ -130,7 +138,7 @@ interface GradeBarItem {
       background: var(--bg-secondary);
       border: 1px solid var(--border-color);
       border-radius: 14px;
-      padding: 18px 20px;
+      padding: 16px 20px;
     }
 
     .chart-panel {
@@ -141,18 +149,19 @@ interface GradeBarItem {
     }
 
     .panel-header {
-      margin-bottom: 14px;
+      margin-bottom: 12px;
+      flex-shrink: 0;
 
       h2 {
-        margin: 0 0 4px;
-        font-size: 1.12rem;
+        margin: 0 0 3px;
+        font-size: 1.1rem;
         color: var(--text-primary);
       }
 
       .sub {
         margin: 0;
         color: var(--text-secondary);
-        font-size: 0.86rem;
+        font-size: 0.85rem;
       }
     }
 
@@ -164,7 +173,7 @@ interface GradeBarItem {
       background: var(--bg-primary);
       border: 1px solid var(--border-color);
       border-radius: 12px;
-      padding: 16px 18px;
+      padding: 14px 18px;
     }
 
     .breakdown-head {
@@ -173,11 +182,12 @@ interface GradeBarItem {
       justify-content: space-between;
       gap: 10px;
       flex-wrap: wrap;
-      margin-bottom: 12px;
+      margin-bottom: 8px;
+      flex-shrink: 0;
     }
 
     .breakdown-title {
-      font-size: 0.95rem;
+      font-size: 0.94rem;
       font-weight: 700;
       color: var(--text-primary);
     }
@@ -206,15 +216,17 @@ interface GradeBarItem {
     .bar-chart-shell {
       flex: 1;
       min-height: 0;
-      display: flex;
-      align-items: flex-start;
-      gap: 12px;
+      display: grid;
+      grid-template-columns: 30px minmax(0, 1fr);
+      grid-template-rows: minmax(140px, 1fr) auto;
+      column-gap: 12px;
+      padding-top: 24px;
     }
 
     .y-axis {
-      width: 30px;
-      height: clamp(150px, 24vh, 225px);
-      margin-top: 26px;
+      grid-column: 1;
+      grid-row: 1;
+      height: 100%;
       display: flex;
       flex-direction: column;
       justify-content: space-between;
@@ -223,22 +235,20 @@ interface GradeBarItem {
       font-size: 0.74rem;
       font-weight: 600;
       color: var(--text-muted);
-      flex-shrink: 0;
       user-select: none;
     }
 
-    .chart-main {
-      flex: 1;
-      min-width: 0;
-      display: flex;
-      flex-direction: column;
-    }
-
     .plot-area {
+      grid-column: 2;
+      grid-row: 1;
       position: relative;
-      height: clamp(150px, 24vh, 225px);
-      margin-top: 26px;
+      height: 100%;
+      min-height: 140px;
       border-bottom: 1px solid var(--border-color);
+
+      @media (max-width: 860px) {
+        height: 190px;
+      }
     }
 
     .grid-lines {
@@ -298,7 +308,7 @@ interface GradeBarItem {
 
     .bar-value-row {
       flex: 0 0 auto;
-      height: 22px;
+      height: 20px;
       margin-bottom: 4px;
       display: flex;
       align-items: center;
@@ -308,7 +318,7 @@ interface GradeBarItem {
     }
 
     .bar-count {
-      font-size: 0.92rem;
+      font-size: 0.9rem;
       font-weight: 800;
     }
 
@@ -338,14 +348,16 @@ interface GradeBarItem {
     }
 
     .x-axis {
+      grid-column: 2;
+      grid-row: 2;
       display: grid;
       grid-template-columns: repeat(4, minmax(0, 1fr));
       gap: 18px;
-      padding: 10px 12px 2px;
+      padding: 8px 12px 0;
 
       @media (max-width: 640px) {
         gap: 8px;
-        padding: 10px 4px 2px;
+        padding: 8px 4px 0;
       }
     }
 

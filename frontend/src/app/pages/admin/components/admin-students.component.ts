@@ -273,8 +273,8 @@ import { AdminQuestionsComponent } from './admin-questions.component';
     ></app-question-modal>
   `,
   styles: [`
-    .panel { background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: 14px; padding: 20px; }
-    .subtab-bar { display: flex; gap: 8px; margin-bottom: 16px; border-bottom: 1px solid var(--border-color); padding-bottom: 10px; }
+    .panel { background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: 14px; padding: 18px 20px; }
+    .subtab-bar { display: flex; gap: 8px; margin-bottom: 14px; border-bottom: 1px solid var(--border-color); padding-bottom: 10px; }
     .subtab { padding: 8px 16px; border: 1px solid var(--border-color); border-radius: 8px; background: var(--bg-primary); color: var(--text-secondary); font-weight: 600; cursor: pointer; &.active { background: var(--accent); color: #fff; border-color: var(--accent); } }
     .panel-top { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 14px; }
     .search-input { flex: 1; min-width: 200px; padding: 9px 12px; border-radius: 8px; border: 1px solid var(--border-color); background: var(--bg-primary); color: var(--text-primary); }

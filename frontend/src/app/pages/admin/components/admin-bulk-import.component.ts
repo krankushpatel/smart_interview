@@ -92,8 +92,8 @@ import { AdminService } from '../../../services/admin.service';
     </div>
   `,
   styles: [`
-    .import-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 18px; }
-    .panel { background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: 14px; padding: 20px; display: flex; flex-direction: column; gap: 12px; .sub { margin: 0; color: var(--text-secondary); font-size: 0.86rem; } code { background: var(--bg-elevated); padding: 2px 6px; border-radius: 4px; } }
+    .import-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 16px; align-items: stretch; }
+    .panel { background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: 14px; padding: 18px 20px; display: flex; flex-direction: column; gap: 12px; min-height: 0; .sub { margin: 0; color: var(--text-secondary); font-size: 0.86rem; } code { background: var(--bg-elevated); padding: 2px 6px; border-radius: 4px; } }
     .panel-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; h3 { margin: 0; } }
     .btn-sm { padding: 6px 12px; border: 1px solid var(--border-color); border-radius: 7px; background: var(--bg-primary); color: var(--accent); font-weight: 600; font-size: 0.8rem; cursor: pointer; &:hover { border-color: var(--accent); } }
     .btn-primary { padding: 10px 18px; border: none; border-radius: 8px; background: var(--accent); color: #fff; font-weight: 600; cursor: pointer; &:disabled { opacity: 0.6; cursor: not-allowed; } }
@@ -104,7 +104,7 @@ import { AdminService } from '../../../services/admin.service';
     .result-note { font-size: 0.83rem; line-height: 1.4; }
     .error-block { border-top: 1px solid rgba(148,163,184,0.25); padding-top: 8px; }
     .error-title { font-weight: 700; font-size: 0.82rem; margin-bottom: 4px; }
-    .error-list { margin: 0; padding-left: 18px; max-height: 180px; overflow-y: auto; font-size: 0.82rem; line-height: 1.45; color: var(--text-primary); }
+    .error-list { margin: 0; padding-left: 18px; max-height: 180px; overflow-y: auto; font-size: 0.82rem; line-height: 1.45; color: var(--text-primary); scrollbar-width: none; -ms-overflow-style: none; &::-webkit-scrollbar { display: none; } }
   `],
 })
 export class AdminBulkImportComponent implements OnInit {

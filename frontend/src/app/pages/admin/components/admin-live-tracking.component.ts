@@ -83,10 +83,10 @@ import { LiveViewModalComponent } from './live-view-modal.component';
     ></app-live-view-modal>
   `,
   styles: [`
-    .panel { background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: 14px; padding: 20px; }
-    .panel-head { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 16px; h2 { margin: 0 0 4px; font-size: 1.15rem; } .sub { margin: 0; color: var(--text-secondary); font-size: 0.88rem; } }
+    .panel { background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: 14px; padding: 18px 20px; }
+    .panel-head { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 14px; h2 { margin: 0 0 4px; font-size: 1.15rem; } .sub { margin: 0; color: var(--text-secondary); font-size: 0.88rem; } }
     .live-pill { padding: 5px 12px; border-radius: 999px; background: rgba(16,185,129,0.16); color: #10b981; font-weight: 700; font-size: 0.84rem; }
-    .kpi-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin-bottom: 16px; }
+    .kpi-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin-bottom: 14px; }
     .kpi-card { background: var(--bg-primary); border: 1px solid var(--border-color); border-radius: 10px; padding: 14px; &.clickable { cursor: pointer; } &.alert { border-color: rgba(239,68,68,0.45); } }
     .kpi-val { display: block; font-size: 1.45rem; font-weight: 800; &.green { color: #10b981; } &.indigo { color: var(--accent); } &.red { color: var(--danger); } }
     .kpi-lbl { font-size: 0.8rem; color: var(--text-secondary); }

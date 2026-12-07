@@ -62,7 +62,7 @@ import { environment } from '../../../../environments/environment';
     <app-video-modal [open]="!!videoUrl" [videoUrl]="videoUrl" title="Submission Video Playback" (closed)="videoUrl = ''"></app-video-modal>
   `,
   styles: [`
-    .panel { background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: 14px; padding: 20px; }
+    .panel { background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: 14px; padding: 18px 20px; }
     .panel-top { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 14px; }
     .search-input { flex: 1.5; min-width: 200px; padding: 9px 12px; border-radius: 8px; border: 1px solid var(--border-color); background: var(--bg-primary); color: var(--text-primary); }
     .filter-select { flex: 1; min-width: 150px; padding: 9px 10px; border-radius: 8px; border: 1px solid var(--border-color); background: var(--bg-primary); color: var(--text-primary); }

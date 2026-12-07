@@ -12,7 +12,7 @@ import { environment } from '../../../../environments/environment';
   standalone: true,
   imports: [CommonModule, FormsModule, ConfirmDeleteModalComponent, QuestionModalComponent],
   template: `
-    <div class="panel" style="margin-bottom: 16px;">
+    <div class="panel filter-panel">
       <div class="panel-top">
         <input
           type="text"
@@ -61,7 +61,7 @@ import { environment } from '../../../../environments/environment';
       </div>
     </div>
 
-    <div class="panel">
+    <div class="panel list-panel">
       <div *ngIf="filtered.length === 0" class="empty-state">
         {{ lockedGroupId ? 'No questions assigned to this group yet. Click "+ Add Question" to add or bulk import questions.' : 'No questions match your filters.' }}
       </div>
@@ -159,13 +159,14 @@ import { environment } from '../../../../environments/environment';
     </div>
   `,
   styles: [`
-    .panel { background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: 14px; padding: 20px; }
+    :host { display: flex; flex-direction: column; gap: 14px; }
+    .panel { background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: 14px; padding: 18px 20px; }
     .panel-top { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
     .filter-select { flex: 1; min-width: 150px; padding: 9px 10px; border-radius: 8px; border: 1px solid var(--border-color); background: var(--bg-primary); color: var(--text-primary); }
     .search-box { flex: 1.4; min-width: 200px; }
     .scope-bar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border-color); font-size: 0.85rem; color: var(--text-secondary); }
     .scope-check { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; font-weight: 600; input { width: auto; } }
-    .tags-bar { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 14px; }
+    .tags-bar { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 12px; }
     .inline-add { display: flex; gap: 8px; input { padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border-color); background: var(--bg-primary); color: var(--text-primary); } }
     .list-grid { display: grid; gap: 10px; }
     .item-card { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; padding: 14px; border-radius: 10px; background: var(--bg-primary); border: 1px solid var(--border-color); }
@@ -175,7 +176,7 @@ import { environment } from '../../../../environments/environment';
     .item-actions { display: flex; gap: 8px; }
     .btn-primary { padding: 10px 18px; border: none; border-radius: 8px; background: var(--accent); color: #fff; font-weight: 600; cursor: pointer; }
     .btn-sm { padding: 6px 12px; border: 1px solid var(--border-color); border-radius: 7px; background: var(--bg-secondary); color: var(--text-primary); font-weight: 600; cursor: pointer; &.primary { background: var(--accent); color: #fff; border-color: var(--accent); } &.danger { border-color: rgba(239,68,68,0.35); color: var(--danger); } &:disabled { opacity: 0.45; cursor: not-allowed; } }
-    .pagination-bar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 14px; padding-bottom: 12px; border-bottom: 1px solid var(--border-color); font-size: 0.85rem; color: var(--text-secondary); &.bottom { margin-bottom: 0; margin-top: 14px; padding-bottom: 0; padding-top: 12px; border-bottom: none; border-top: 1px solid var(--border-color); } }
+    .pagination-bar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 12px; padding-bottom: 10px; border-bottom: 1px solid var(--border-color); font-size: 0.85rem; color: var(--text-secondary); flex-shrink: 0; &.bottom { margin-bottom: 0; margin-top: 12px; padding-bottom: 0; padding-top: 10px; border-bottom: none; border-top: 1px solid var(--border-color); } }
     .page-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
     .page-size-wrap { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; }
     .page-size-select { padding: 5px 8px; border-radius: 7px; border: 1px solid var(--border-color); background: var(--bg-primary); color: var(--text-primary); font-weight: 600; }

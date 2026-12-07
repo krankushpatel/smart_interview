@@ -1,3 +1,14 @@
+:host ::ng-deep * {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+
+  &::-webkit-scrollbar {
+    width: 0;
+    height: 0;
+    display: none;
+  }
+}
+
 .admin-shell {
   min-height: calc(100vh - 64px);
   display: flex;
@@ -5,19 +16,29 @@
   background: var(--bg-primary);
   color: var(--text-primary);
   position: relative;
+
+  @media (min-width: 861px) {
+    height: calc(100vh - 64px);
+    overflow: hidden;
+  }
 }
 
 .admin-sidebar {
-  width: 250px;
-  min-width: 250px;
+  width: 244px;
+  min-width: 244px;
   background: var(--bg-secondary);
   border-right: 1px solid var(--border-color);
-  padding: 20px 14px;
+  padding: 14px 12px;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 10px;
   flex-shrink: 0;
   transition: transform 0.25s ease;
+
+  @media (min-width: 861px) {
+    height: 100%;
+    overflow: hidden;
+  }
 
   @media (max-width: 860px) {
     position: fixed;
@@ -28,6 +49,9 @@
     transform: translateX(-100%);
     box-shadow: 4px 0 24px rgba(0, 0, 0, 0.3);
     overflow-y: auto;
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+    &::-webkit-scrollbar { display: none; }
 
     &.open {
       transform: translateX(0);
@@ -47,12 +71,13 @@
 }
 
 .sidebar-head {
-  padding: 14px;
+  padding: 11px 12px;
   border-radius: 12px;
   background: var(--bg-primary);
   border: 1px solid var(--border-color);
-  strong { display: block; margin-top: 6px; font-size: 1rem; }
-  small { color: var(--text-muted); font-size: 0.8rem; }
+  flex-shrink: 0;
+  strong { display: block; margin-top: 4px; font-size: 0.96rem; }
+  small { color: var(--text-muted); font-size: 0.78rem; }
 }
 
 .org-badge {
@@ -68,19 +93,19 @@
 .admin-nav {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 3px;
   button {
     display: flex;
     align-items: center;
     gap: 10px;
     width: 100%;
-    padding: 10px 12px;
+    padding: 8px 11px;
     border: 1px solid transparent;
     border-radius: 9px;
     background: transparent;
     color: var(--text-secondary);
     font-weight: 600;
-    font-size: 0.9rem;
+    font-size: 0.87rem;
     cursor: pointer;
     white-space: nowrap;
     text-align: left;
@@ -90,12 +115,12 @@
 }
 
 .nav-section {
-  font-size: 0.72rem;
+  font-size: 0.7rem;
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.06em;
   color: var(--text-muted);
-  padding: 10px 10px 4px;
+  padding: 7px 10px 3px;
 }
 
 .nav-count {
@@ -110,11 +135,25 @@
 .admin-main {
   flex: 1;
   min-width: 0;
+  min-height: 0;
   width: 100%;
-  padding: 18px 26px;
+  padding: 16px 24px;
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
+
+  @media (min-width: 861px) {
+    height: 100%;
+    overflow-y: auto;
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+    &::-webkit-scrollbar {
+      width: 0;
+      height: 0;
+      display: none;
+    }
+  }
+
   @media (max-width: 640px) { padding: 16px 14px; }
 }
 
@@ -122,9 +161,10 @@
   display: flex;
   align-items: center;
   gap: 14px;
-  margin-bottom: 16px;
-  h1 { margin: 0 0 4px; font-size: clamp(1.3rem, 3vw, 1.65rem); }
-  p { margin: 0; color: var(--text-secondary); font-size: 0.9rem; }
+  margin-bottom: 14px;
+  flex-shrink: 0;
+  h1 { margin: 0 0 2px; font-size: clamp(1.25rem, 2.6vw, 1.55rem); }
+  p { margin: 0; color: var(--text-secondary); font-size: 0.88rem; }
   code { background: var(--bg-elevated); padding: 2px 6px; border-radius: 4px; }
 }
 

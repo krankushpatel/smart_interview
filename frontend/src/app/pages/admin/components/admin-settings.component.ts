@@ -155,8 +155,8 @@ import { AdminService } from '../../../services/admin.service';
     </div>
   `,
   styles: [`
-    .settings-stack { display: flex; flex-direction: column; gap: 18px; }
-    .panel { background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: 14px; padding: 20px; h2 { margin: 0 0 4px; font-size: 1.15rem; } .sub { margin: 0 0 16px; color: var(--text-secondary); font-size: 0.88rem; } }
+    .settings-stack { display: flex; flex-direction: column; gap: 14px; padding-bottom: 6px; }
+    .panel { background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: 14px; padding: 18px 20px; h2 { margin: 0 0 4px; font-size: 1.12rem; } .sub { margin: 0 0 14px; color: var(--text-secondary); font-size: 0.86rem; } }
     .card-head { display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 12px; margin-bottom: 10px; }
     .active-chip { font-size: 0.78rem; font-weight: 700; padding: 5px 12px; border-radius: 999px; background: var(--accent-soft); color: var(--accent-text); }
     .clock-preview { font-family: monospace; font-size: 1.35rem; font-weight: 700; padding: 6px 14px; border-radius: 10px; background: var(--bg-primary); border: 1px solid var(--border-color); color: var(--accent-text); }
