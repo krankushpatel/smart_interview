@@ -287,7 +287,6 @@ import { environment } from '../../../../environments/environment';
 export class QuestionModalComponent implements OnChanges {
   @Input() open = false;
   @Input() editing: QuestionRow | null = null;
-  @Input() questions: QuestionRow[] = [];
   @Input() categories: string[] = [];
   @Input() classes: string[] = [];
   @Input() groups: GroupRow[] = [];

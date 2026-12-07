@@ -134,7 +134,6 @@ import { environment } from '../../../../environments/environment';
       [editing]="editingQuestion"
       [lockedGroupId]="lockedGroupId"
       [lockedGroupName]="lockedGroupName"
-      [questions]="questions"
       [categories]="categories"
       [classes]="classes"
       [groups]="groups"

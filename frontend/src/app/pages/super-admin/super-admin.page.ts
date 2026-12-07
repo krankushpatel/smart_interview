@@ -65,7 +65,7 @@ export class SuperAdminPage implements OnInit, OnDestroy {
   activeTab: 'overview' | 'company' | 'settings' = 'overview';
   sidebarOpen = false;
   demoRequests: DemoRequestRow[] = [];
-  demoFilterTab: 'new_request' | 'completed' | 'rejected' | 'all' = 'new_request';
+  demoFilterTab: 'new_request' | 'contacted' | 'rejected' | 'archived' | 'all' = 'new_request';
   tenants: TenantRow[] = [];
   publicConfig: any = null;
   botSummary: BotSummary = {
@@ -220,30 +220,41 @@ export class SuperAdminPage implements OnInit, OnDestroy {
       .reduce((sum, t) => sum + Number(t.max_concurrent_bots || 0), 0);
   }
 
+  private normalizeDemoStatus(status?: string): string {
+    const cleaned = String(status || 'pending').trim().toLowerCase();
+    return cleaned === 'converted' ? 'contacted' : cleaned || 'pending';
+  }
+
   get pendingDemosCount(): number {
-    return this.demoRequests.filter((r) => (r.status || 'pending') === 'pending').length;
+    return this.demoRequests.filter((r) => this.normalizeDemoStatus(r.status) === 'pending').length;
   }
 
   get newDemoRequestsCount(): number {
-    return this.demoRequests.filter((r) => (r.status || 'pending') === 'pending').length;
+    return this.demoRequests.filter((r) => this.normalizeDemoStatus(r.status) === 'pending').length;
   }
 
-  get completedDemoRequestsCount(): number {
-    return this.demoRequests.filter((r) => r.status === 'contacted' || r.status === 'converted').length;
+  get contactedDemoRequestsCount(): number {
+    return this.demoRequests.filter((r) => this.normalizeDemoStatus(r.status) === 'contacted').length;
   }
 
   get rejectedDemoRequestsCount(): number {
-    return this.demoRequests.filter((r) => r.status === 'rejected').length;
+    return this.demoRequests.filter((r) => this.normalizeDemoStatus(r.status) === 'rejected').length;
+  }
+
+  get archivedDemoRequestsCount(): number {
+    return this.demoRequests.filter((r) => this.normalizeDemoStatus(r.status) === 'archived').length;
   }
 
   get filteredDemoRequests(): DemoRequestRow[] {
     switch (this.demoFilterTab) {
       case 'new_request':
-        return this.demoRequests.filter((r) => (r.status || 'pending') === 'pending');
-      case 'completed':
-        return this.demoRequests.filter((r) => r.status === 'contacted' || r.status === 'converted');
+        return this.demoRequests.filter((r) => this.normalizeDemoStatus(r.status) === 'pending');
+      case 'contacted':
+        return this.demoRequests.filter((r) => this.normalizeDemoStatus(r.status) === 'contacted');
       case 'rejected':
-        return this.demoRequests.filter((r) => r.status === 'rejected');
+        return this.demoRequests.filter((r) => this.normalizeDemoStatus(r.status) === 'rejected');
+      case 'archived':
+        return this.demoRequests.filter((r) => this.normalizeDemoStatus(r.status) === 'archived');
       case 'all':
       default:
         return this.demoRequests;
@@ -251,13 +262,11 @@ export class SuperAdminPage implements OnInit, OnDestroy {
   }
 
   getDemoStatusLabel(status: string): string {
-    switch (status) {
+    switch (this.normalizeDemoStatus(status)) {
       case 'pending':
         return 'New Request';
       case 'contacted':
         return 'Contacted';
-      case 'converted':
-        return 'Converted';
       case 'rejected':
         return 'Rejected';
       case 'archived':
@@ -290,7 +299,10 @@ export class SuperAdminPage implements OnInit, OnDestroy {
         lastValueFrom(this.http.get<any>(`${environment.apiUrl}/api/super-admin/settings`)).catch(() => null),
         lastValueFrom(this.http.get<{ active_users?: number }>(`${environment.apiUrl}/api/super-admin/stats`)).catch(() => null),
       ]);
-      this.demoRequests = demosRes.requests || [];
+      this.demoRequests = (demosRes.requests || []).map((r) => ({
+        ...r,
+        status: this.normalizeDemoStatus(r.status),
+      }));
       this.tenants = tenantsRes.tenants || [];
       this.publicConfig = cfgRes;
       this.activeUsersCount = statsRes?.active_users ?? 0;
@@ -321,10 +333,13 @@ export class SuperAdminPage implements OnInit, OnDestroy {
 
   async updateDemoStatus(req: DemoRequestRow, status: string): Promise<void> {
     try {
-      await lastValueFrom(
-        this.http.patch(`${environment.apiUrl}/api/super-admin/demo-requests/${req.id}`, { status })
+      const res = await lastValueFrom(
+        this.http.patch<{ success: boolean; status?: string }>(
+          `${environment.apiUrl}/api/super-admin/demo-requests/${req.id}`,
+          { status }
+        )
       );
-      req.status = status;
+      req.status = this.normalizeDemoStatus(res?.status || status);
     } catch (err) {
       console.error('Failed to update demo status', err);
     }
@@ -377,7 +392,7 @@ export class SuperAdminPage implements OnInit, OnDestroy {
           mark_contacted: this.replyMarkContacted,
         })
       );
-      target.status = res.status;
+      target.status = this.normalizeDemoStatus(res.status);
       target.replies = res.replies || [];
       target.last_replied_at = res.last_replied_at;
       this.expandedReplies[target.id] = true;

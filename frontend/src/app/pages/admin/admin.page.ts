@@ -53,6 +53,7 @@ export class AdminPage implements OnInit, OnDestroy {
   private isDestroyed = false;
 
   activeView: AdminTab = 'overview';
+  studentsSubTab: 'individual' | 'groups' = 'individual';
   sidebarOpen = false;
   stats: any = {};
   submissions: any[] = [];
@@ -77,7 +78,15 @@ export class AdminPage implements OnInit, OnDestroy {
   };
 
   setView(view: string): void {
-    this.activeView = view as AdminTab;
+    if (view === 'students:groups') {
+      this.activeView = 'students';
+      this.studentsSubTab = 'groups';
+    } else {
+      this.activeView = view as AdminTab;
+      if (this.activeView === 'students') {
+        this.studentsSubTab = 'individual';
+      }
+    }
     this.sidebarOpen = false;
     if (this.activeView === 'live') {
       void this.refreshLiveOnly();

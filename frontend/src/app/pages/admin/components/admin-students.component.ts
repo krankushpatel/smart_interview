@@ -1,4 +1,4 @@
-import { Component, EventEmitter, Input, OnInit, Output, inject } from '@angular/core';
+import { Component, EventEmitter, Input, OnChanges, OnInit, Output, SimpleChanges, inject } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { AdminService, GroupRow, QuestionRow, StudentRow, TimetableRow } from '../../../services/admin.service';
@@ -265,7 +265,6 @@ import { AdminQuestionsComponent } from './admin-questions.component';
       [open]="showGroupQuestionModal"
       [lockedGroupId]="questionTargetGroupId"
       [lockedGroupName]="questionTargetGroupName"
-      [questions]="questions"
       [initialMode]="'single'"
       [categories]="categories"
       [classes]="classes"
@@ -306,12 +305,13 @@ import { AdminQuestionsComponent } from './admin-questions.component';
     .msg-err { margin-bottom: 12px; padding: 10px 12px; border-radius: 8px; background: rgba(239,68,68,0.14); color: var(--danger); font-size: 0.86rem; }
   `],
 })
-export class AdminStudentsComponent implements OnInit {
+export class AdminStudentsComponent implements OnInit, OnChanges {
   @Input() students: StudentRow[] = [];
   @Input() questions: QuestionRow[] = [];
   @Input() categories: string[] = [];
   @Input() classes: string[] = [];
   @Input() tenantId = 'default';
+  @Input() initialSubTab: 'individual' | 'groups' = 'individual';
   @Output() changed = new EventEmitter<void>();
 
   private adminService = inject(AdminService);
@@ -364,7 +364,15 @@ export class AdminStudentsComponent implements OnInit {
   questionTargetGroupName: string | null = null;
 
   ngOnInit(): void {
+    this.subTab = this.initialSubTab || 'individual';
     this.loadGroups();
+  }
+
+  ngOnChanges(changes: SimpleChanges): void {
+    if (changes['initialSubTab'] && changes['initialSubTab'].currentValue) {
+      this.subTab = changes['initialSubTab'].currentValue;
+      this.selectedGroup = null;
+    }
   }
 
   async loadGroups(): Promise<void> {

@@ -146,11 +146,11 @@
             <button
               type="button"
               class="demo-tab-btn"
-              [class.active]="demoFilterTab === 'completed'"
-              (click)="demoFilterTab = 'completed'"
+              [class.active]="demoFilterTab === 'contacted'"
+              (click)="demoFilterTab = 'contacted'"
             >
-              <span>Completed</span>
-              <span class="tab-badge">{{ completedDemoRequestsCount }}</span>
+              <span>Contacted</span>
+              <span class="tab-badge">{{ contactedDemoRequestsCount }}</span>
             </button>
             <button
               type="button"
@@ -160,6 +160,15 @@
             >
               <span>Rejected</span>
               <span class="tab-badge">{{ rejectedDemoRequestsCount }}</span>
+            </button>
+            <button
+              type="button"
+              class="demo-tab-btn"
+              [class.active]="demoFilterTab === 'archived'"
+              (click)="demoFilterTab = 'archived'"
+            >
+              <span>Archived</span>
+              <span class="tab-badge">{{ archivedDemoRequestsCount }}</span>
             </button>
             <button
               type="button"
@@ -188,11 +197,13 @@
             {{
               demoFilterTab === 'new_request'
                 ? 'No new demo requests'
-                : demoFilterTab === 'completed'
-                  ? 'No completed demo requests yet'
+                : demoFilterTab === 'contacted'
+                  ? 'No contacted demo requests yet'
                   : demoFilterTab === 'rejected'
                     ? 'No rejected demo requests'
-                    : 'No demo requests yet'
+                    : demoFilterTab === 'archived'
+                      ? 'No archived demo requests'
+                      : 'No demo requests yet'
             }}
           </strong>
           <p>When visitors request a demo from your landing page, they will show up here.</p>
@@ -219,7 +230,6 @@
                 <select [ngModel]="req.status" (ngModelChange)="updateDemoStatus(req, $event)" class="status-select" aria-label="Update demo status">
                   <option value="pending">New Request</option>
                   <option value="contacted">Contacted</option>
-                  <option value="converted">Converted</option>
                   <option value="rejected">Rejected</option>
                   <option value="archived">Archived</option>
                 </select>
@@ -965,7 +975,7 @@
 
         <label class="checkbox-row">
           <input type="checkbox" [(ngModel)]="replyMarkContacted" />
-          <span>Mark request as Contacted (Completed) after sending</span>
+          <span>Mark request as Contacted after sending</span>
         </label>
 
         <div class="msg-err" *ngIf="replyErr">{{ replyErr }}</div>

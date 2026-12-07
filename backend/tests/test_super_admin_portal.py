@@ -160,6 +160,10 @@ class _FakeDB:
         self.timetables = _FakeCollection()
         self.batches = _FakeCollection()
         self.questions = _FakeCollection()
+        self.categories = _FakeCollection()
+        self.classes = _FakeCollection()
+        self.submissions = _FakeCollection()
+        self.evaluations = _FakeCollection()
 
 
 class TestSuperAdminPortal(unittest.TestCase):
@@ -314,14 +318,19 @@ class TestSuperAdminPortal(unittest.TestCase):
                 self.assertEqual(rep1.json()["status"], "contacted")
                 self.assertEqual(len(rep1.json()["replies"]), 1)
 
-                self.client.patch(f"/api/super-admin/demo-requests/{oid}", json={"status": "converted"}, headers=hdr)
+                conv_patch = self.client.patch(f"/api/super-admin/demo-requests/{oid}", json={"status": "converted"}, headers=hdr)
+                self.assertEqual(conv_patch.status_code, 200)
+                self.assertEqual(conv_patch.json()["status"], "contacted")
+                arch_patch = self.client.patch(f"/api/super-admin/demo-requests/{oid}", json={"status": "archived"}, headers=hdr)
+                self.assertEqual(arch_patch.status_code, 200)
+                self.assertEqual(arch_patch.json()["status"], "archived")
                 rep2 = self.client.post(
                     f"/api/super-admin/demo-requests/{oid}/reply",
                     json={"subject": "Follow-up", "message": "Sharing onboarding steps.", "mark_contacted": True},
                     headers=hdr,
                 )
                 self.assertEqual(rep2.status_code, 200)
-                self.assertEqual(rep2.json()["status"], "converted")
+                self.assertEqual(rep2.json()["status"], "contacted")
                 self.assertEqual(len(rep2.json()["replies"]), 2)
 
             self.assertEqual(send_mock.await_count, 2)
@@ -700,6 +709,45 @@ class TestSuperAdminPortal(unittest.TestCase):
                 headers=hdr,
             )
             self.assertEqual(edit_reserved.status_code, 400)
+
+    def test_admin_dashboard_grade_breakdown_respects_thresholds_and_terminations(self) -> None:
+        from app.admin import routes as admin_routes
+
+        self.db.tenant_settings.insert_one(
+            {"tenant_id": "acme", "pass_score_threshold": 50, "excellent_score_threshold": 80}
+        )
+        for idx in range(1, 6):
+            self.db.users.insert_one({"tenant_id": "acme", "username": f"s{idx}", "role": "student"})
+
+        # s1: Excellent (85 >= 80)
+        self.db.exam_sessions.insert_one({"tenant_id": "acme", "username": "s1", "session_id": "s1_1", "status": "completed", "started_at": "2026-12-06T10:00:00Z"})
+        self.db.evaluations.insert_one({"tenant_id": "acme", "username": "s1", "session_id": "s1_1", "status": "done", "final_result": {"adjusted_score": 85, "decision": "Selected", "grade": "Excellent"}})
+
+        # s2: Pass (65 in 50..79)
+        self.db.exam_sessions.insert_one({"tenant_id": "acme", "username": "s2", "session_id": "s2_1", "status": "completed", "started_at": "2026-12-06T10:00:00Z"})
+        self.db.evaluations.insert_one({"tenant_id": "acme", "username": "s2", "session_id": "s2_1", "status": "done", "final_result": {"adjusted_score": 65, "decision": "Selected", "grade": "Good"}})
+
+        # s3: Needs Review (score 40 < 50)
+        self.db.exam_sessions.insert_one({"tenant_id": "acme", "username": "s3", "session_id": "s3_1", "status": "completed", "started_at": "2026-12-06T10:00:00Z"})
+        self.db.evaluations.insert_one({"tenant_id": "acme", "username": "s3", "session_id": "s3_1", "status": "done", "final_result": {"adjusted_score": 40, "decision": "Rejected", "grade": "Fair"}})
+
+        # s4: Terminated session takes latest status even if earlier session passed; s5 abandoned only -> excluded
+        self.db.exam_sessions.insert_one({"tenant_id": "acme", "username": "s4", "session_id": "s4_1", "status": "completed", "started_at": "2026-12-05T10:00:00Z"})
+        self.db.evaluations.insert_one({"tenant_id": "acme", "username": "s4", "session_id": "s4_1", "status": "done", "final_result": {"adjusted_score": 90, "decision": "Selected"}})
+        self.db.exam_sessions.insert_one({"tenant_id": "acme", "username": "s4", "session_id": "s4_2", "status": "terminated", "started_at": "2026-12-06T10:00:00Z"})
+        self.db.exam_sessions.insert_one({"tenant_id": "acme", "username": "s5", "session_id": "s5_1", "status": "abandoned", "started_at": "2026-12-06T10:00:00Z"})
+
+        with patch.object(admin_routes, "get_db", return_value=self.db):
+            res = admin_routes.dashboard_stats({"tenant_id": "acme", "role": "admin"})
+
+        gb = res["grade_breakdown"]
+        self.assertEqual(gb["excellent"], 1)
+        self.assertEqual(gb["pass"], 1)
+        self.assertEqual(gb["needs_review"], 1)
+        self.assertEqual(gb["flagged_terminated"], 1)
+        self.assertEqual(gb["total_graded"], 4)
+        self.assertEqual(gb["pass_threshold"], 50)
+        self.assertEqual(gb["excellent_threshold"], 80)
 
 
 if __name__ == "__main__":
