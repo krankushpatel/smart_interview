@@ -13,25 +13,16 @@ import { environment } from '../../../../environments/environment';
     <div class="modal-backdrop" *ngIf="open" (click)="closed.emit()">
       <div class="modal-box" (click)="$event.stopPropagation()">
         <div class="modal-head">
-          <h3>{{ activeEditing ? 'Edit Question #' + activeEditing.question_id : 'Add Question' }}</h3>
+          <h3>{{ editing ? 'Edit Question #' + editing.question_id : 'Add Question' }}</h3>
           <span class="context-pill">{{ lockedGroupName ? 'Group: ' + lockedGroupName : (selectedGroupName ? 'Group: ' + selectedGroupName : 'Org-Wide (Group: None)') }}</span>
         </div>
 
-        <div class="mode-tabs" *ngIf="!activeEditing">
+        <div class="mode-tabs" *ngIf="!editing">
           <button type="button" class="mode-tab" [class.active]="mode === 'single'" (click)="mode = 'single'; err = ''">
             Single Question
           </button>
           <button type="button" class="mode-tab" [class.active]="mode === 'bulk'" (click)="mode = 'bulk'; err = ''">
             Bulk Import (Excel / CSV)
-          </button>
-          <button
-            type="button"
-            class="mode-tab"
-            *ngIf="lockedGroupId"
-            [class.active]="mode === 'list'"
-            (click)="mode = 'list'; err = ''"
-          >
-            Group Questions ({{ groupQuestions.length }})
           </button>
         </div>
 
@@ -161,9 +152,9 @@ import { environment } from '../../../../environments/environment';
 
           <div class="msg-err" *ngIf="err">{{ err }}</div>
           <div class="modal-actions">
-            <button type="button" class="btn-secondary" (click)="cancelSingle()">Cancel</button>
+            <button type="button" class="btn-secondary" (click)="closed.emit()">Cancel</button>
             <button type="button" class="btn-primary" [disabled]="saving" (click)="submitSingle()">
-              {{ saving ? 'Saving...' : (activeEditing ? 'Update Question' : 'Save Question') }}
+              {{ saving ? 'Saving...' : (editing ? 'Update Question' : 'Save Question') }}
             </button>
           </div>
         </div>
@@ -218,56 +209,6 @@ import { environment } from '../../../../environments/environment';
             <button type="button" class="btn-primary" [disabled]="!bulkFile || importing" (click)="uploadBulk()">
               {{ importing ? 'Importing...' : 'Import Questions' }}
             </button>
-          </div>
-        </div>
-
-        <!-- GROUP QUESTIONS LIST TAB -->
-        <div class="tab-body" *ngIf="mode === 'list'">
-          <div class="field" style="margin-bottom: 10px;">
-            <input type="text" [(ngModel)]="groupSearchText" placeholder="Search questions in this group..." />
-          </div>
-
-          <div class="q-scroll-list" *ngIf="filteredGroupQuestions.length > 0">
-            <div class="q-mini-card" *ngFor="let q of filteredGroupQuestions; let i = index">
-              <div class="q-mini-main">
-                <strong>{{ i + 1 }}. {{ q.question }}</strong>
-                <div class="q-mini-pills">
-                  <span class="mini-pill">{{ q.class_name || 'General' }}</span>
-                  <span class="mini-pill">{{ q.category || 'General' }}</span>
-                  <span class="mini-pill">{{ q.difficulty }}</span>
-                </div>
-              </div>
-              <div class="q-mini-actions">
-                <button type="button" class="btn-sm" (click)="editInlineQuestion(q)">Edit</button>
-                <button
-                  type="button"
-                  class="btn-sm danger"
-                  *ngIf="confirmDeleteId !== q.question_id"
-                  (click)="confirmDeleteId = q.question_id"
-                >
-                  Delete
-                </button>
-                <button
-                  type="button"
-                  class="btn-sm danger"
-                  *ngIf="confirmDeleteId === q.question_id"
-                  [disabled]="deletingId === q.question_id"
-                  (click)="deleteGroupQuestion(q)"
-                >
-                  {{ deletingId === q.question_id ? '...' : 'Confirm' }}
-                </button>
-              </div>
-            </div>
-          </div>
-
-          <div class="empty-inline" *ngIf="filteredGroupQuestions.length === 0">
-            No questions assigned to this group yet. Use Single Question or Bulk Import to add some.
-          </div>
-
-          <div class="msg-err" *ngIf="err">{{ err }}</div>
-          <div class="modal-actions">
-            <button type="button" class="btn-secondary" (click)="mode = 'single'">+ Add Single</button>
-            <button type="button" class="btn-primary" (click)="closed.emit()">Done</button>
           </div>
         </div>
       </div>
@@ -338,13 +279,6 @@ import { environment } from '../../../../environments/environment';
     .msg-err { margin-bottom: 10px; padding: 10px; border-radius: 8px; background: rgba(239,68,68,0.14); color: var(--danger); font-size: 0.86rem; }
     .result-box { margin-bottom: 10px; padding: 10px 12px; border-radius: 8px; background: rgba(16,185,129,0.14); color: #10b981; font-size: 0.86rem; &.warn { background: rgba(245,158,11,0.14); color: #f59e0b; } &.err { background: rgba(239,68,68,0.14); color: #ef4444; } }
     .modal-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: auto; padding-top: 12px; }
-    .q-scroll-list { display: grid; gap: 8px; max-height: 290px; overflow-y: auto; margin-bottom: 10px; padding-right: 4px; }
-    .q-mini-card { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 10px; background: var(--bg-primary); border: 1px solid var(--border-color); }
-    .q-mini-main { flex: 1; min-width: 0; strong { display: block; font-size: 0.86rem; margin-bottom: 5px; line-height: 1.35; } }
-    .q-mini-pills { display: flex; flex-wrap: wrap; gap: 5px; }
-    .mini-pill { font-size: 0.72rem; font-weight: 600; padding: 2px 7px; border-radius: 999px; background: var(--bg-secondary); border: 1px solid var(--border-color); color: var(--text-secondary); }
-    .q-mini-actions { display: flex; gap: 6px; flex-shrink: 0; }
-    .empty-inline { padding: 24px; text-align: center; color: var(--text-muted); border: 1px dashed var(--border-color); border-radius: 10px; font-size: 0.86rem; }
     .btn-primary { padding: 9px 16px; border: none; border-radius: 8px; background: var(--accent); color: #fff; font-weight: 600; cursor: pointer; &:disabled { opacity: 0.6; } }
     .btn-secondary { padding: 9px 16px; border: 1px solid var(--border-color); border-radius: 8px; background: var(--bg-primary); color: var(--text-primary); font-weight: 600; cursor: pointer; }
     .btn-sm { padding: 5px 10px; border: 1px solid var(--border-color); border-radius: 7px; background: var(--bg-primary); font-size: 0.8rem; cursor: pointer; &.danger { color: var(--danger); border-color: rgba(239,68,68,0.35); } }
@@ -359,18 +293,14 @@ export class QuestionModalComponent implements OnChanges {
   @Input() groups: GroupRow[] = [];
   @Input() lockedGroupId: string | null = null;
   @Input() lockedGroupName: string | null = null;
-  @Input() initialMode: 'single' | 'bulk' | 'list' = 'single';
+  @Input() initialMode: 'single' | 'bulk' = 'single';
   @Output() closed = new EventEmitter<void>();
   @Output() saved = new EventEmitter<void>();
 
   private adminService = inject(AdminService);
   private auth = inject(AuthService);
 
-  mode: 'single' | 'bulk' | 'list' = 'single';
-  inlineEditing: QuestionRow | null = null;
-  groupSearchText = '';
-  confirmDeleteId: number | null = null;
-  deletingId: number | null = null;
+  mode: 'single' | 'bulk' = 'single';
   qText = '';
   category = 'General';
   className = 'General';
@@ -398,10 +328,6 @@ export class QuestionModalComponent implements OnChanges {
   importing = false;
   err = '';
 
-  get activeEditing(): QuestionRow | null {
-    return this.editing || this.inlineEditing;
-  }
-
   get bulkSkippedCount(): number {
     if (!this.bulkResult) return 0;
     return this.bulkResult.skipped ?? (this.bulkResult.skipped_reasons?.length || 0);
@@ -415,22 +341,6 @@ export class QuestionModalComponent implements OnChanges {
   get bulkTotalCount(): number {
     if (!this.bulkResult) return 0;
     return this.bulkResult.total ?? ((this.bulkResult.created || 0) + this.bulkSkippedCount + this.bulkFailedCount);
-  }
-
-  get groupQuestions(): QuestionRow[] {
-    if (!this.lockedGroupId) return [];
-    return this.questions.filter((q) => q.group_id === this.lockedGroupId);
-  }
-
-  get filteredGroupQuestions(): QuestionRow[] {
-    const qLower = this.groupSearchText.trim().toLowerCase();
-    const list = this.groupQuestions;
-    if (!qLower) return list;
-    return list.filter((q) =>
-      `${q.question} ${q.category || ''} ${q.class_name || ''} ${(q.keywords || []).join(' ')}`
-        .toLowerCase()
-        .includes(qLower)
-    );
   }
 
   private loadIntoForm(row: QuestionRow): void {
@@ -455,9 +365,6 @@ export class QuestionModalComponent implements OnChanges {
     this.bulkFile = null;
     this.selectedImage = null;
     this.clearExistingImage = false;
-    this.inlineEditing = null;
-    this.confirmDeleteId = null;
-    this.groupSearchText = '';
 
     if (this.editing) {
       this.mode = 'single';
@@ -583,23 +490,18 @@ export class QuestionModalComponent implements OnChanges {
     fd.append('keywords', this.keywords);
     fd.append('hide_from_student', String(this.hideFromStudent));
     fd.append('send_text_only_to_ai', String(this.sendTextOnlyToAi));
-    if (this.activeEditing) fd.append('clear_image', String(this.clearExistingImage));
+    if (this.editing) fd.append('clear_image', String(this.clearExistingImage));
     if (this.selectedImage) fd.append('image', this.selectedImage);
 
     this.saving = true;
     try {
-      if (this.activeEditing) {
-        await this.adminService.updateQuestion(this.activeEditing.question_id, fd);
+      if (this.editing) {
+        await this.adminService.updateQuestion(this.editing.question_id, fd);
       } else {
         await this.adminService.createQuestion(fd);
       }
       this.saved.emit();
-      if (this.inlineEditing) {
-        this.inlineEditing = null;
-        this.mode = 'list';
-      } else {
-        this.closed.emit();
-      }
+      this.closed.emit();
     } catch (e: any) {
       this.err = e?.error?.detail?.[0]?.msg || e?.error?.detail || 'Could not save question.';
     } finally {
@@ -635,41 +537,6 @@ export class QuestionModalComponent implements OnChanges {
       this.err = e?.error?.detail || 'Bulk import failed.';
     } finally {
       this.importing = false;
-    }
-  }
-
-  cancelSingle(): void {
-    if (this.inlineEditing) {
-      this.inlineEditing = null;
-      this.err = '';
-      this.imageErr = '';
-      this.mode = 'list';
-      return;
-    }
-    this.closed.emit();
-  }
-
-  editInlineQuestion(q: QuestionRow): void {
-    this.err = '';
-    this.imageErr = '';
-    this.selectedImage = null;
-    this.clearExistingImage = false;
-    this.inlineEditing = q;
-    this.loadIntoForm(q);
-    this.mode = 'single';
-  }
-
-  async deleteGroupQuestion(q: QuestionRow): Promise<void> {
-    this.err = '';
-    this.deletingId = q.question_id;
-    try {
-      await this.adminService.deleteQuestion(q.question_id);
-      this.confirmDeleteId = null;
-      this.saved.emit();
-    } catch (e: any) {
-      this.err = e?.error?.detail || 'Could not delete question.';
-    } finally {
-      this.deletingId = null;
     }
   }
 }

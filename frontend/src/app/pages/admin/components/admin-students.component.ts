@@ -139,14 +139,6 @@ import { AdminQuestionsComponent } from './admin-questions.component';
             </div>
             <div class="item-actions">
               <button type="button" class="btn-sm" (click)="openGroupModal(selectedGroup!)">Edit Group</button>
-              <button
-                type="button"
-                class="btn-sm"
-                [class.primary]="groupDetailTab === 'questions'"
-                (click)="groupDetailTab = 'questions'"
-              >
-                View Questions ({{ selectedGroupQuestionCount }})
-              </button>
               <button type="button" class="btn-sm primary" (click)="openGroupQuestionModal(selectedGroup!)">+ Add Question</button>
               <button type="button" class="btn-primary" (click)="openAddStudent(selectedGroup!.group_id, selectedGroup!.name)">+ Add Student to Group</button>
             </div>

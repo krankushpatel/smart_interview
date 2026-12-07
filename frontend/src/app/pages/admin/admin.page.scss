@@ -111,8 +111,10 @@
   flex: 1;
   min-width: 0;
   width: 100%;
-  padding: 24px 28px;
+  padding: 18px 26px;
   box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
   @media (max-width: 640px) { padding: 16px 14px; }
 }
 
@@ -120,7 +122,7 @@
   display: flex;
   align-items: center;
   gap: 14px;
-  margin-bottom: 20px;
+  margin-bottom: 16px;
   h1 { margin: 0 0 4px; font-size: clamp(1.3rem, 3vw, 1.65rem); }
   p { margin: 0; color: var(--text-secondary); font-size: 0.9rem; }
   code { background: var(--bg-elevated); padding: 2px 6px; border-radius: 4px; }

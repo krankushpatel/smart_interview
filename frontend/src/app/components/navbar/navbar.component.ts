@@ -44,7 +44,13 @@ import { AuthService } from '../../services/auth.service';
           </ng-container>
 
           <ng-container *ngIf="auth.isLoggedIn()">
-            <span class="user-pill">{{ auth.getName() }} ({{ auth.getRole() }})</span>
+            <span class="user-pill">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"></path>
+                <circle cx="12" cy="7" r="4"></circle>
+              </svg>
+              <span>{{ auth.getName() }}</span>
+            </span>
             <button type="button" class="btn-nav-danger" (click)="logout()">Logout</button>
           </ng-container>
         </nav>
@@ -96,7 +102,7 @@ import { AuthService } from '../../services/auth.service';
         </ng-container>
 
         <ng-container *ngIf="auth.isLoggedIn()">
-          <div class="drawer-user">{{ auth.getName() }} ({{ auth.getRole() }})</div>
+          <div class="drawer-user">{{ auth.getName() }}</div>
           <button type="button" class="btn-nav-danger drawer-btn" (click)="logout()">Logout</button>
         </ng-container>
       </div>
@@ -189,6 +195,9 @@ import { AuthService } from '../../services/auth.service';
       text-align: center;
     }
     .user-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
       font-size: 0.84rem;
       font-weight: 600;
       color: var(--text-secondary);

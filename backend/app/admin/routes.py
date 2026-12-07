@@ -168,6 +168,116 @@ def admin_profile(admin: dict = Depends(require_admin)):
     return {"success": True, "admin": admin}
 
 
+def _compute_grade_breakdown(db, tid: str) -> dict:
+    """Compute candidate/attempt grading distribution and terminated counts for an org."""
+    org_settings = get_org_exam_settings(db, tid)
+    pass_threshold = int(org_settings.get("pass_score_threshold", 55))
+    excellent_threshold = max(pass_threshold + 1, int(org_settings.get("excellent_score_threshold", 70)))
+
+    sessions = list(
+        db.exam_sessions.find(
+            {"tenant_id": tid},
+            {
+                "_id": 0,
+                "username": 1,
+                "session_id": 1,
+                "status": 1,
+                "termination_reason": 1,
+                "score": 1,
+                "decision": 1,
+            },
+        )
+    )
+    evals = list(
+        db.evaluations.find(
+            {"tenant_id": tid},
+            {
+                "_id": 0,
+                "username": 1,
+                "session_id": 1,
+                "final_result": 1,
+                "evaluation_incomplete": 1,
+            },
+        )
+    )
+    terminated_users = {
+        u["username"]
+        for u in db.users.find(
+            {"tenant_id": tid, "role": "student", "is_terminated": True},
+            {"_id": 0, "username": 1},
+        )
+        if u.get("username")
+    }
+
+    terminated_sids = set()
+    terminated_session_users = set()
+    flagged_terminated = 0
+    for sess in sessions:
+        is_term = sess.get("status") == "terminated" or bool(str(sess.get("termination_reason") or "").strip())
+        if is_term:
+            flagged_terminated += 1
+            if sess.get("session_id"):
+                terminated_sids.add(sess["session_id"])
+            if sess.get("username"):
+                terminated_session_users.add(sess["username"])
+
+    for uname in terminated_users:
+        if uname not in terminated_session_users:
+            flagged_terminated += 1
+
+    excellent = 0
+    passed = 0
+    needs_review = 0
+    seen_sids = set(terminated_sids)
+
+    def _bucket_score(score_val, decision_val, grade_val=None, incomplete=False):
+        nonlocal excellent, passed, needs_review
+        if incomplete or decision_val == "Needs Review" or grade_val in ("Pending", "Incomplete"):
+            needs_review += 1
+            return
+        if isinstance(score_val, (int, float)):
+            num = float(score_val)
+            if num >= excellent_threshold:
+                excellent += 1
+            elif num >= pass_threshold:
+                passed += 1
+            else:
+                needs_review += 1
+        else:
+            needs_review += 1
+
+    for ev in evals:
+        sid = ev.get("session_id")
+        if sid and sid in terminated_sids:
+            continue
+        if sid:
+            seen_sids.add(sid)
+        fin = ev.get("final_result") or {}
+        _bucket_score(
+            fin.get("adjusted_score"),
+            fin.get("decision"),
+            fin.get("grade"),
+            bool(ev.get("evaluation_incomplete")),
+        )
+
+    for sess in sessions:
+        sid = sess.get("session_id")
+        if sid and sid in seen_sids:
+            continue
+        if isinstance(sess.get("score"), (int, float)):
+            _bucket_score(sess.get("score"), sess.get("decision"))
+
+    return {
+        "excellent": excellent,
+        "passed": passed,
+        "needs_review": needs_review,
+        "flagged_terminated": flagged_terminated,
+        "graded_candidates": excellent + passed + needs_review + flagged_terminated,
+        "pass_threshold": pass_threshold,
+        "excellent_threshold": excellent_threshold,
+    }
+
+
 @router.get("/dashboard-stats")
 def dashboard_stats(admin: dict = Depends(require_admin)):
     db = get_db()
@@ -186,6 +296,7 @@ def dashboard_stats(admin: dict = Depends(require_admin)):
         "total_submissions": len(subs),
         "active_exams": db.live_exams.count_documents({"tenant_id": tid, "is_live": True}),
         "average_score": avg_score,
+        "grade_breakdown": _compute_grade_breakdown(db, tid),
     }
 
 
