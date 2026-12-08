@@ -6,8 +6,6 @@ import { AuthService } from '../../services/auth.service';
 import { BrandService } from '../../services/brand.service';
 import { ThemeService } from '../../services/theme.service';
 
-export type LoginPortal = 'student' | 'admin';
-
 @Component({
   selector: 'app-login',
   standalone: true,
@@ -21,18 +19,12 @@ export class LoginPage {
   private auth = inject(AuthService);
   private router = inject(Router);
 
-  activePortal: LoginPortal = 'student';
   tenantId = '';
   username = '';
   password = '';
   showPassword = false;
   isLoading = false;
   errorMessage = '';
-
-  selectPortal(portal: LoginPortal): void {
-    this.activePortal = portal;
-    this.errorMessage = '';
-  }
 
   togglePassword(): void {
     this.showPassword = !this.showPassword;
@@ -50,15 +42,11 @@ export class LoginPage {
     this.errorMessage = '';
 
     try {
-      const res = await this.auth.login(cleanUser, this.password, cleanTenant);
-      if (this.activePortal === 'admin' && res.role !== 'admin' && res.role !== 'super_admin') {
+      await this.auth.login(cleanUser, this.password, cleanTenant);
+      const role = this.auth.getRole();
+      if (!role) {
         await this.auth.logout(false);
-        this.errorMessage = 'Please use the Student tab for this account.';
-        return;
-      }
-      if (this.activePortal === 'student' && res.role !== 'student') {
-        await this.auth.logout(false);
-        this.errorMessage = 'Please use the Company / Institution tab for this account.';
+        this.errorMessage = 'Your account role is not recognized. Please contact support.';
         return;
       }
 

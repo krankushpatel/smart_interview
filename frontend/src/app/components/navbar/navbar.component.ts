@@ -44,7 +44,7 @@ import { AuthService } from '../../services/auth.service';
           </ng-container>
 
           <ng-container *ngIf="auth.isLoggedIn()">
-            <span class="user-pill">
+            <span class="user-pill" *ngIf="showUserInNavbar">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"></path>
                 <circle cx="12" cy="7" r="4"></circle>
@@ -102,7 +102,7 @@ import { AuthService } from '../../services/auth.service';
         </ng-container>
 
         <ng-container *ngIf="auth.isLoggedIn()">
-          <div class="drawer-user">{{ auth.getName() }}</div>
+          <div class="drawer-user" *ngIf="showUserInNavbar">{{ auth.getName() }}</div>
           <button type="button" class="btn-nav-danger drawer-btn" (click)="logout()">Logout</button>
         </ng-container>
       </div>
@@ -250,6 +250,16 @@ export class NavbarComponent {
 
   get isLoginPage(): boolean {
     return this.router.url.startsWith('/login');
+  }
+
+  get showUserInNavbar(): boolean {
+    const path = this.router.url.split(/[?#]/)[0];
+    return (
+      path !== '/admin' &&
+      !path.startsWith('/admin/') &&
+      path !== '/super-admin' &&
+      !path.startsWith('/super-admin/')
+    );
   }
 
   get brandLink(): string {

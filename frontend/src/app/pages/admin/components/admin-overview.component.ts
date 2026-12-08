@@ -427,13 +427,21 @@ export class AdminOverviewComponent {
     return Math.max(this.passThreshold + 1, val);
   }
 
+  private get passCount(): number {
+    const b = this.breakdown;
+    return Number(b.pass ?? b.passed ?? 0);
+  }
+
   get totalOutcomes(): number {
     const b = this.breakdown;
-    const explicit = Number(b.graded_candidates);
-    if (Number.isFinite(explicit)) return explicit;
+    const rawExplicit = b.total_graded ?? b.graded_candidates;
+    if (rawExplicit !== undefined && rawExplicit !== null) {
+      const explicit = Number(rawExplicit);
+      if (Number.isFinite(explicit)) return explicit;
+    }
     return (
       Number(b.excellent || 0) +
-      Number(b.passed || 0) +
+      this.passCount +
       Number(b.needs_review || 0) +
       Number(b.flagged_terminated || 0)
     );
@@ -443,7 +451,7 @@ export class AdminOverviewComponent {
     const b = this.breakdown;
     const maxVal = Math.max(
       Number(b.excellent || 0),
-      Number(b.passed || 0),
+      this.passCount,
       Number(b.needs_review || 0),
       Number(b.flagged_terminated || 0),
       0
@@ -484,7 +492,7 @@ export class AdminOverviewComponent {
         key: 'pass',
         label: 'Pass',
         range: `${this.passThreshold}%–${this.excellentThreshold - 1}%`,
-        count: Number(b.passed || 0),
+        count: this.passCount,
         barColor: 'var(--accent)',
         barGradient: 'linear-gradient(180deg, var(--accent) 0%, var(--accent-hover) 100%)',
         tintBg: 'var(--accent-soft)',

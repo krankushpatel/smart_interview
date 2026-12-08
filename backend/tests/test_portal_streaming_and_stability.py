@@ -675,6 +675,43 @@ class TestPortalStreamingAndStability(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(updated["is_terminated"])
         self.assertEqual(updated["termination_reason"], "")
 
+    def test_update_student_max_attempts_respects_attempts_taken_and_bounds(self) -> None:
+        from fastapi import HTTPException
+        from app.services.student_service import update_student_record
+
+        db = _FakeDB()
+        db.users.insert_one(
+            {
+                "tenant_id": "12345",
+                "username": "stu_taken",
+                "role": "student",
+                "attempts_taken": 4,
+                "max_attempts": 4,
+            }
+        )
+
+        # Cannot decrease max_attempts below attempts_taken (4)
+        with self.assertRaises(HTTPException) as ctx_low:
+            update_student_record(db, "12345", "stu_taken", max_attempts=3)
+        self.assertEqual(ctx_low.exception.status_code, 400)
+        self.assertIn("4", ctx_low.exception.detail)
+
+        # Cannot exceed 20
+        with self.assertRaises(HTTPException) as ctx_high:
+            update_student_record(db, "12345", "stu_taken", max_attempts=21)
+        self.assertEqual(ctx_high.exception.status_code, 400)
+
+        # Can increase and decrease back down to attempts_taken (4)
+        inc = update_student_record(db, "12345", "stu_taken", max_attempts=6)
+        self.assertEqual(inc["max_attempts"], 6)
+        dec = update_student_record(db, "12345", "stu_taken", max_attempts=4)
+        self.assertEqual(dec["max_attempts"], 4)
+
+        # Resetting attempts allows lowering max_attempts back to 1
+        reset = update_student_record(db, "12345", "stu_taken", max_attempts=1, reset_attempts=True)
+        self.assertEqual(reset["attempts_taken"], 0)
+        self.assertEqual(reset["max_attempts"], 1)
+
     async def test_webrtc_ws_intercom_two_way_binary_relay_and_tenant_isolation(self) -> None:
         from app.realtime.webrtc_signaling import WebRtcSignalingManager
 

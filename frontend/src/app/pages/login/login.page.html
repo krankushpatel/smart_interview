@@ -14,16 +14,6 @@
       </div>
       <h2>Sign In</h2>
 
-      <!-- 2 Role Portals -->
-      <div class="portal-tabs">
-        <button type="button" [class.active]="activePortal === 'student'" (click)="selectPortal('student')">
-          Student
-        </button>
-        <button type="button" [class.active]="activePortal === 'admin'" (click)="selectPortal('admin')">
-          Company / Institution
-        </button>
-      </div>
-
       <div class="form-group">
         <label for="tenantId">Organization ID</label>
         <input

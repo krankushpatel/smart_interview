@@ -70,34 +70,6 @@
   color: var(--text-primary);
 }
 
-.portal-tabs {
-  display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: 6px;
-  background: var(--bg-primary);
-  padding: 4px;
-  border-radius: 10px;
-  border: 1px solid var(--border-color);
-  margin-bottom: 14px;
-
-  button {
-    border: none;
-    background: transparent;
-    color: var(--text-secondary);
-    padding: 7px 6px;
-    border-radius: 7px;
-    font-size: 0.76rem;
-    font-weight: 600;
-    cursor: pointer;
-    transition: background-color 0.15s, color 0.15s;
-
-    &.active {
-      background: var(--accent);
-      color: #ffffff;
-    }
-  }
-}
-
 .form-group {
   margin-bottom: 12px;
   label {

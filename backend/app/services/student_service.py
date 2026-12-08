@@ -166,6 +166,18 @@ def update_student_record(
     if email is not None and email.strip():
         set_fields["email"] = target_email
     if max_attempts is not None:
+        taken = max(0, int(existing.get("attempts_taken") or 0))
+        min_allowed = 1 if reset_attempts else max(1, taken)
+        if max_attempts < min_allowed or max_attempts > 20:
+            if not reset_attempts and max_attempts < taken:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Max attempts cannot be less than attempts already taken ({taken}).",
+                )
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Max attempts must be between 1 and 20.",
+            )
         set_fields["max_attempts"] = max_attempts
     if is_terminated is not None:
         set_fields["is_terminated"] = is_terminated

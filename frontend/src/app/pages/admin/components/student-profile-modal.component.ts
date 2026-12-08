@@ -1,4 +1,4 @@
-import { Component, EventEmitter, HostListener, Input, OnChanges, Output, inject } from '@angular/core';
+import { Component, EventEmitter, HostListener, Input, OnChanges, Output, SimpleChanges, inject } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { AdminService, CategoryOption, DifficultyCounts, QuestionAvailability, StudentProfileResponse, StudentRow } from '../../../services/admin.service';
 import { AuthService } from '../../../services/auth.service';
@@ -69,11 +69,65 @@ import { AttemptPreviewModalComponent } from './attempt-preview-modal.component'
               </div>
             </div>
             <div class="ph-actions">
-              <button type="button" class="btn-sm primary" (click)="addOneAttempt()">+1 Attempt</button>
-              <button type="button" class="btn-sm" *ngIf="data.profile.is_terminated" (click)="resetTermination()">Reset Termination</button>
-              <button type="button" class="btn-sm" *ngIf="data.profile.face_registered" (click)="resetFaceId()">Reset Face ID</button>
+              <div class="attempt-control" [class.busy]="updatingAttempts">
+                <span class="ac-label">Max Attempts</span>
+                <div class="ac-box" [title]="'Allowed range: ' + minAllowedAttempts + ' to ' + maxAllowedAttempts">
+                  <span class="ac-value" [attr.aria-label]="'Max attempts: ' + currentMaxAttempts">
+                    {{ currentMaxAttempts }}
+                  </span>
+                  <div class="ac-arrows">
+                    <button
+                      type="button"
+                      class="ac-arrow up"
+                      [disabled]="updatingAttempts || currentMaxAttempts >= maxAllowedAttempts"
+                      (click)="stepAttempts(1)"
+                      [title]="currentMaxAttempts >= maxAllowedAttempts ? 'Maximum limit (20) reached' : 'Increase max attempts (+1)'"
+                      aria-label="Increase max attempts"
+                    >
+                      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="m18 15-6-6-6 6" />
+                      </svg>
+                    </button>
+                    <button
+                      type="button"
+                      class="ac-arrow down"
+                      [disabled]="updatingAttempts || currentMaxAttempts <= minAllowedAttempts"
+                      (click)="stepAttempts(-1)"
+                      [title]="currentMaxAttempts <= minAllowedAttempts ? 'Cannot be lower than ' + minAllowedAttempts + (attemptsTaken > 0 ? ' (attempts taken)' : '') : 'Decrease max attempts (-1)'"
+                      aria-label="Decrease max attempts"
+                    >
+                      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="m6 9 6 6 6-6" />
+                      </svg>
+                    </button>
+                  </div>
+                </div>
+                <span class="ac-hint">
+                  {{ updatingAttempts ? 'Saving...' : 'Min ' + minAllowedAttempts + ' · Max ' + maxAllowedAttempts }}
+                </span>
+              </div>
+              <button
+                type="button"
+                class="btn-sm"
+                *ngIf="data.profile.is_terminated"
+                [disabled]="!!actionBusy"
+                (click)="resetTermination()"
+              >
+                {{ actionBusy === 'termination' ? 'Resetting...' : 'Reset Termination' }}
+              </button>
+              <button
+                type="button"
+                class="btn-sm"
+                *ngIf="data.profile.face_registered"
+                [disabled]="!!actionBusy"
+                (click)="resetFaceId()"
+              >
+                {{ actionBusy === 'face' ? 'Resetting...' : 'Reset Face ID' }}
+              </button>
             </div>
           </div>
+
+          <div class="msg-err" *ngIf="actionErr">{{ actionErr }}</div>
 
           <!-- Preferred Categories & Difficulty Distribution -->
           <div class="section-card">
@@ -222,7 +276,14 @@ import { AttemptPreviewModalComponent } from './attempt-preview-modal.component'
     .ph-info { flex: 1; min-width: 220px; h4 { margin: 0 0 3px; font-size: 1.15rem; } p { margin: 0 0 8px; font-size: 0.88rem; color: var(--text-secondary); } }
     .ph-tags { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
     .meta-date { font-size: 0.78rem; color: var(--text-muted); }
-    .ph-actions { display: flex; flex-direction: column; gap: 6px; }
+    .ph-actions { display: flex; flex-direction: column; gap: 8px; align-items: stretch; min-width: 148px; }
+    .attempt-control { display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; border-radius: 10px; background: var(--bg-secondary); border: 1px solid var(--border-color); &.busy { opacity: 0.78; } }
+    .ac-label { font-size: 0.72rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-muted); }
+    .ac-box { display: flex; align-items: stretch; border: 1px solid var(--border-color); border-radius: 8px; overflow: hidden; background: var(--bg-primary); }
+    .ac-value { flex: 1; min-width: 54px; padding: 6px 10px; display: flex; align-items: center; justify-content: center; background: var(--bg-primary); color: var(--text-primary); font-size: 0.96rem; font-weight: 700; font-variant-numeric: tabular-nums; user-select: none; }
+    .ac-arrows { display: flex; flex-direction: column; border-left: 1px solid var(--border-color); width: 28px; flex-shrink: 0; }
+    .ac-arrow { flex: 1; display: flex; align-items: center; justify-content: center; padding: 0; border: none; background: transparent; color: var(--text-primary); cursor: pointer; line-height: 1; transition: background-color 0.14s, color 0.14s; &.up { border-bottom: 1px solid var(--border-color); } &:hover:not(:disabled) { background: var(--accent); color: #fff; } &:disabled { opacity: 0.35; cursor: not-allowed; } }
+    .ac-hint { font-size: 0.71rem; color: var(--text-muted); }
     .section-card { padding: 14px 16px; border-radius: 12px; background: var(--bg-primary); border: 1px solid var(--border-color); margin-bottom: 12px; h5 { margin: 0 0 10px; font-size: 0.95rem; } }
     .sec-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 10px; h5 { margin: 0; } }
     .chips { display: flex; flex-wrap: wrap; gap: 8px; }
@@ -249,6 +310,9 @@ export class StudentProfileModalComponent implements OnChanges {
   apiUrl = environment.apiUrl;
 
   loading = false;
+  updatingAttempts = false;
+  actionBusy: '' | 'termination' | 'face' = '';
+  actionErr = '';
   savingCats = false;
   confirmDeleteOpen = false;
   deleting = false;
@@ -290,9 +354,25 @@ export class StudentProfileModalComponent implements OnChanges {
     }
   }
 
-  ngOnChanges(): void {
+  readonly maxAllowedAttempts = 20;
+
+  get attemptsTaken(): number {
+    return Math.max(0, Number(this.data?.profile?.attempts_taken ?? 0));
+  }
+
+  get minAllowedAttempts(): number {
+    return Math.max(1, this.attemptsTaken);
+  }
+
+  get currentMaxAttempts(): number {
+    const raw = Number(this.data?.profile?.max_attempts ?? 3);
+    return Number.isFinite(raw) ? raw : 3;
+  }
+
+  ngOnChanges(changes: SimpleChanges): void {
     this.photoZoomOpen = false;
-    if (this.open && this.username) {
+    if ((changes['open'] || changes['username']) && this.open && this.username) {
+      this.actionErr = '';
       this.loadProfile();
     }
   }
@@ -400,26 +480,86 @@ export class StudentProfileModalComponent implements OnChanges {
     }
   }
 
-  async addOneAttempt(): Promise<void> {
-    if (!this.data) return;
-    const nextMax = Math.min(20, (this.data.profile.max_attempts || 3) + 1);
-    await this.adminService.updateStudent(this.data.profile.username, { max_attempts: nextMax });
-    await this.loadProfile();
-    this.updated.emit();
+  stepAttempts(delta: 1 | -1): void {
+    if (!this.data || this.updatingAttempts) return;
+    const candidate =
+      delta > 0
+        ? Math.min(this.maxAllowedAttempts, Math.max(this.minAllowedAttempts, this.currentMaxAttempts + 1))
+        : Math.max(this.minAllowedAttempts, this.currentMaxAttempts - 1);
+    void this.applyMaxAttempts(candidate);
+  }
+
+  private async applyMaxAttempts(nextMax: number): Promise<void> {
+    if (!this.data || this.updatingAttempts) return;
+    if (
+      !Number.isInteger(nextMax) ||
+      nextMax < this.minAllowedAttempts ||
+      nextMax > this.maxAllowedAttempts ||
+      nextMax === this.currentMaxAttempts
+    ) {
+      return;
+    }
+
+    this.updatingAttempts = true;
+    this.actionErr = '';
+    try {
+      const res = await this.adminService.updateStudent(this.data.profile.username, { max_attempts: nextMax });
+      this.patchProfileInPlace(res?.student, { max_attempts: nextMax });
+      this.updated.emit();
+    } catch (e: any) {
+      this.actionErr = this.extractError(e, 'Could not update max attempts.');
+    } finally {
+      this.updatingAttempts = false;
+    }
   }
 
   async resetTermination(): Promise<void> {
-    if (!this.data) return;
-    await this.adminService.updateStudent(this.data.profile.username, { is_terminated: false });
-    await this.loadProfile();
-    this.updated.emit();
+    if (!this.data || this.actionBusy) return;
+    this.actionBusy = 'termination';
+    this.actionErr = '';
+    try {
+      const res = await this.adminService.updateStudent(this.data.profile.username, { is_terminated: false });
+      this.patchProfileInPlace(res?.student, { is_terminated: false });
+      this.updated.emit();
+    } catch (e: any) {
+      this.actionErr = this.extractError(e, 'Could not reset termination status.');
+    } finally {
+      this.actionBusy = '';
+    }
   }
 
   async resetFaceId(): Promise<void> {
+    if (!this.data || this.actionBusy) return;
+    this.actionBusy = 'face';
+    this.actionErr = '';
+    try {
+      const res = await this.adminService.updateStudent(this.data.profile.username, { reset_face_id: true });
+      this.patchProfileInPlace(res?.student, { face_registered: false, face_photo_path: '' });
+      this.updated.emit();
+    } catch (e: any) {
+      this.actionErr = this.extractError(e, 'Could not reset Face ID.');
+    } finally {
+      this.actionBusy = '';
+    }
+  }
+
+  private patchProfileInPlace(updatedStudent?: Partial<StudentRow>, fallback: Partial<StudentRow> = {}): void {
     if (!this.data) return;
-    await this.adminService.updateStudent(this.data.profile.username, { reset_face_id: true });
-    await this.loadProfile();
-    this.updated.emit();
+    this.data = {
+      ...this.data,
+      profile: {
+        ...this.data.profile,
+        ...fallback,
+        ...(updatedStudent || {}),
+      },
+    };
+  }
+
+  private extractError(e: any, fallback: string): string {
+    const detail = e?.error?.detail;
+    if (Array.isArray(detail) && detail[0]?.msg) return String(detail[0].msg);
+    if (typeof detail === 'string' && detail.trim()) return detail;
+    return fallback;
   }
 
   async deleteStudent(): Promise<void> {
