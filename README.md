@@ -1,9 +1,9 @@
 # Smart Interview — AI Interview & Proctoring Platform
 
-A multi-tenant AI interview, live proctoring, and automated evaluation platform with three isolated portals:
-- **Super Admin** (`/super-admin`) — Platform settings, API keys, SMTP/Ngrok, demo requests, and organization provisioning.
-- **Company / College Admin** (`/admin`) — Question bank, students & batch groups, scheduling, live monitoring, recordings & reports.
-- **Student Portal** (`/student`) — Verification wizard (Face ID + Voiceprint + Camera Unlock), full-screen proctored exam, and instant AI PDF report.
+A platform for companies, colleges, and institutes to run automated AI interviews, live monitoring, and scoring across isolated organization workspaces:
+- **Super Admin** (`/super-admin`) — Platform settings, AI/voice keys, email sending, public web link, demo requests, and organization provisioning.
+- **Company / Institution** (`/admin`) — Question bank, candidates & batch groups, 12-hour scheduling, live monitoring, recordings & PDF reports.
+- **Candidate / Student** (`/student`) — 4-step verification (Face ID, Voice Check, Camera Unlock, Ready), full-screen Web Portal or video-call interview, and instant AI PDF scorecard.
 
 ---
 
@@ -74,15 +74,16 @@ start.bat
 
 ## 3. Signing In & Step-by-Step User Guides
 
-Open **`http://localhost:1903/login`** and select your portal tab:
+Open **`http://localhost:1903/login`** on the unified Sign In page and enter your **Organization ID**, **Username**, and **Password** (the platform detects your role automatically):
 
 | Portal | Route | Default Demo Credentials | Detailed Guide |
 | :--- | :--- | :--- | :--- |
-| **Super Admin** | `/super-admin` | `superadmin` / `superadmin123` | [docs/superadmin.md](./docs/superadmin.md) |
-| **Company / College** | `/admin` | Org ID `default` &middot; `admin` / `admin123` | [docs/admin.md](./docs/admin.md) |
-| **Student** | `/student` | Org ID `default` &middot; `student1` / `student123` | [docs/student.md](./docs/student.md) |
+| **Super Admin** | `/super-admin` | Super Admin Org ID &middot; `superadmin` / `superadmin123` | [docs/superadmin.md](./docs/superadmin.md) |
+| **Company / Institution** | `/admin` | Org ID `default` &middot; `admin` / `admin123` | [docs/admin.md](./docs/admin.md) |
+| **Candidate / Student** | `/student` | Org ID `default` &middot; `student1` / `student123` | [docs/student.md](./docs/student.md) |
 
-> **Full Feature Walkthrough & Screenshots:** See [docs/Smart_Interview_Presentation.pptx](./docs/Smart_Interview_Presentation.pptx).
+> **Full Walkthrough, Presentation & Project Document:** See [docs/Smart_Interview_Presentation.pptx](./docs/Smart_Interview_Presentation.pptx) and [Project Document (.docx)](./docs/AI%20Interview%20&%20Proctoring%20Platform%20%E2%80%93%20Project%20Document.docx).
+> **Recommended Delivery Flow:** Default to the **Built-In Web Portal** for zero third-party setup, strict browser/screen lockdown, interactive diagrams, and live voice + optional typing; use **Zoom**, **Google Meet**, or **Microsoft Teams** only when an organization specifically requires it and Super Admin credentials/sign-ins are tested.
 
 ### Create or Update a Custom Super Admin (Optional)
 - **Windows:** `create_super_admin.bat`
