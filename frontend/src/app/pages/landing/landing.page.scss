@@ -649,11 +649,11 @@
 }
 
 .eval-card {
-  text-align: center;
+  text-align: left;
   display: flex;
   flex-direction: column;
-  align-items: center;
-  padding: 26px 22px;
+  align-items: flex-start;
+  padding: 26px 24px;
   border-radius: 18px;
   background: linear-gradient(160deg, rgba(59, 130, 246, 0.16), var(--bg-secondary) 60%);
   border-color: rgba(99, 102, 241, 0.35);
@@ -664,7 +664,7 @@
   }
 
   h3 {
-    margin: 14px 0 4px;
+    margin: 0 0 4px;
     font-size: 1.15rem;
     font-weight: 700;
   }
@@ -673,19 +673,6 @@
     font-size: 0.9rem;
     line-height: 1.55;
   }
-}
-
-.eval-pill {
-  display: inline-block;
-  font-size: 0.72rem;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  padding: 4px 12px;
-  border-radius: 999px;
-  background: rgba(59, 130, 246, 0.2);
-  color: var(--accent-text);
-  border: 1px solid rgba(59, 130, 246, 0.35);
 }
 
 .eval-subtitle {
