@@ -13,13 +13,13 @@ import { AdminService } from '../../../services/admin.service';
       <div class="panel">
         <div class="card-head">
           <div>
-            <h2>Live Video &amp; Interview Conferencing</h2>
-            <p class="sub">Set your default interview mode and permanent meeting links for all students.</p>
+            <h2>Interview Platforms & Meeting Settings</h2>
+            <p class="sub">Select the default interview method and add meeting links for candidates.</p>
           </div>
           <span class="active-chip">
             {{ settings.conferencing_provider === 'zoom' ? 'Zoom Active' :
                settings.conferencing_provider === 'google_meet' ? 'Google Meet Active' :
-               settings.conferencing_provider === 'teams' ? 'MS Teams Active' : 'Web Portal Active' }}
+               settings.conferencing_provider === 'teams' ? 'MS Teams Active' : ' Active' }}
           </span>
         </div>
 

@@ -120,7 +120,7 @@ export class AdminPage implements OnInit, OnDestroy {
       questions: 'Create, organize, and classify questions by topic, class, and difficulty.',
       live: 'Monitor active candidate interviews, camera feeds, and real-time alerts.',
       bulkimport: 'Import students and question banks in bulk using CSV or Excel templates.',
-      settings: 'Configure conferencing defaults, timers, recording, and evaluation thresholds.',
+      settings: 'Manage interview options, time limits, recording preferences and evaluation settings.',
     };
     return map[this.activeView];
   }
