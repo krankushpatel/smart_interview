@@ -4,7 +4,6 @@ import { FormsModule } from '@angular/forms';
 import { HttpClient } from '@angular/common/http';
 import { RouterModule } from '@angular/router';
 import { lastValueFrom } from 'rxjs';
-import { BrandService } from '../../services/brand.service';
 import { ThemeService } from '../../services/theme.service';
 import { environment } from '../../../environments/environment';
 
@@ -25,7 +24,6 @@ export interface WorkflowNode {
   styleUrls: ['./landing.page.scss'],
 })
 export class LandingPage {
-  readonly brand = inject(BrandService);
   readonly theme = inject(ThemeService);
   private http = inject(HttpClient);
 

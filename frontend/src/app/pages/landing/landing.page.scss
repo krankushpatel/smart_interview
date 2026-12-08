@@ -734,17 +734,9 @@
   margin-top: auto;
   padding: 26px 36px;
   display: flex;
-  justify-content: space-between;
+  justify-content: center;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 12px;
-}
-
-.footer-brand {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  font-weight: 600;
+  text-align: center;
 }
 
 .footer-note {
