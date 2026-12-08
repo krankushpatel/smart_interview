@@ -54,9 +54,6 @@
         <h1>
           {{ activeTab === 'overview' ? 'Overview' : activeTab === 'company' ? 'Companies & Institutions' : 'Platform Settings' }}
         </h1>
-        <p>
-          {{ activeTab === 'overview' ? 'Your platform at a glance. Manage registrations, demos, and configurations.' : 'Manage incoming Book a Demo requests, tenant organizations, and global configuration.' }}
-        </p>
       </div>
     </div>
 
@@ -125,7 +122,7 @@
       <div class="panel overview-panel">
         <div class="demo-panel-head">
           <div>
-            <h2>Book a Demo Requests</h2>
+            <h2>Demo Requests</h2>
             <p class="panel-sub" style="margin-bottom:0;">Submissions from the landing page will appear here.</p>
           </div>
           <div class="demo-tabs" role="tablist" aria-label="Demo request filters">
@@ -144,7 +141,7 @@
               [class.active]="demoFilterTab === 'contacted'"
               (click)="demoFilterTab = 'contacted'"
             >
-              <span>Contacted</span>
+              <span>Accepted</span>
               <span class="tab-badge">{{ contactedDemoRequestsCount }}</span>
             </button>
             <button
@@ -155,15 +152,6 @@
             >
               <span>Rejected</span>
               <span class="tab-badge">{{ rejectedDemoRequestsCount }}</span>
-            </button>
-            <button
-              type="button"
-              class="demo-tab-btn"
-              [class.active]="demoFilterTab === 'archived'"
-              (click)="demoFilterTab = 'archived'"
-            >
-              <span>Archived</span>
-              <span class="tab-badge">{{ archivedDemoRequestsCount }}</span>
             </button>
             <button
               type="button"
@@ -193,12 +181,10 @@
               demoFilterTab === 'new_request'
                 ? 'No new demo requests'
                 : demoFilterTab === 'contacted'
-                  ? 'No contacted demo requests yet'
+                  ? 'No accepted demo requests yet'
                   : demoFilterTab === 'rejected'
                     ? 'No rejected demo requests'
-                    : demoFilterTab === 'archived'
-                      ? 'No archived demo requests'
-                      : 'No demo requests yet'
+                    : 'No demo requests yet'
             }}
           </strong>
           <p>When visitors request a demo from your landing page, they will show up here.</p>
@@ -224,9 +210,8 @@
                 </button>
                 <select [ngModel]="req.status" (ngModelChange)="updateDemoStatus(req, $event)" class="status-select" aria-label="Update demo status">
                   <option value="pending">New Request</option>
-                  <option value="contacted">Contacted</option>
+                  <option value="contacted">Accepted</option>
                   <option value="rejected">Rejected</option>
-                  <option value="archived">Archived</option>
                 </select>
               </div>
             </div>
@@ -972,7 +957,7 @@
 
         <label class="checkbox-row">
           <input type="checkbox" [(ngModel)]="replyMarkContacted" />
-          <span>Mark request as Contacted after sending</span>
+          <span>Mark request as Accepted after sending</span>
         </label>
 
         <div class="msg-err" *ngIf="replyErr">{{ replyErr }}</div>
