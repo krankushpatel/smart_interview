@@ -148,6 +148,7 @@ async def login(body: LoginRequest, request: Request, response: Response):
         "role": role,
         "tenant_id": body.tenant_id,
         "email": user.get("email", ""),
+        "admin_photo_path": str(user.get("admin_photo_path") or ""),
         "session_id": session_id,
         "access_token": access_token,
         "media_token": media_token,

@@ -114,6 +114,15 @@ export class AdminService {
   private http = inject(HttpClient);
   private base = `${environment.apiUrl}/api/admin`;
 
+  getProfile() {
+    return lastValueFrom(
+      this.http.get<{
+        success: boolean;
+        admin: { username?: string; name?: string; email?: string; tenant_id?: string; admin_photo_path?: string };
+      }>(`${this.base}/me`)
+    );
+  }
+
   getStats() {
     return lastValueFrom(this.http.get<any>(`${this.base}/dashboard-stats`));
   }

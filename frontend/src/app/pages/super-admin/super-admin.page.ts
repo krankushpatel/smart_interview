@@ -34,6 +34,7 @@ interface TenantRow {
   admin_username: string;
   admin_name?: string;
   admin_email: string;
+  admin_photo_path?: string;
   max_concurrent_bots: number;
   is_active?: boolean;
   created_at?: string;
@@ -184,9 +185,13 @@ export class SuperAdminPage implements OnInit, OnDestroy {
   adminPassword = '';
   showCreateAdminPassword = false;
   maxConcurrentBots = 5;
+  createPhotoFile: File | null = null;
+  createPhotoPreview = '';
   creating = false;
   createErr = '';
   tenantActionMsg = '';
+  tenantActionErr = '';
+  brokenTenantPhotos: Record<string, boolean> = {};
 
   // Edit Company / College modal form
   showEditTenantModal = false;
@@ -200,6 +205,10 @@ export class SuperAdminPage implements OnInit, OnDestroy {
   editAdminEmail = '';
   editAdminPassword = '';
   showEditAdminPassword = false;
+  editPhotoFile: File | null = null;
+  editPhotoPreview = '';
+  editExistingPhotoPath = '';
+  editRemovePhoto = false;
   savingTenant = false;
   editTenantErr = '';
 
@@ -416,6 +425,8 @@ export class SuperAdminPage implements OnInit, OnDestroy {
     this.adminPassword = '';
     this.showCreateAdminPassword = false;
     this.maxConcurrentBots = 5;
+    this.createPhotoFile = null;
+    this.createPhotoPreview = '';
     this.createErr = '';
     this.showCreateTenantModal = true;
   }
@@ -423,11 +434,93 @@ export class SuperAdminPage implements OnInit, OnDestroy {
   closeCreateTenantModal(): void {
     if (this.creating) return;
     this.showCreateTenantModal = false;
+    this.createPhotoFile = null;
+    this.createPhotoPreview = '';
     this.createErr = '';
+  }
+
+  tenantInitial(primary?: string, fallback?: string): string {
+    const ch = (primary || fallback || 'A').trim().charAt(0);
+    return (ch || 'A').toUpperCase();
+  }
+
+  tenantPhotoUrl(t: TenantRow): string {
+    if (!t?.admin_photo_path || this.brokenTenantPhotos[t.tenant_id]) return '';
+    return this.auth.mediaUrl(t.admin_photo_path);
+  }
+
+  onTenantPhotoError(tenantId: string): void {
+    this.brokenTenantPhotos[tenantId] = true;
+  }
+
+  get editDisplayedPhotoUrl(): string {
+    if (this.editPhotoPreview) return this.editPhotoPreview;
+    if (!this.editRemovePhoto && this.editExistingPhotoPath && !this.brokenTenantPhotos[this.editTenantId]) {
+      return this.auth.mediaUrl(this.editExistingPhotoPath);
+    }
+    return '';
+  }
+
+  onHeadPhotoSelected(event: Event, mode: 'create' | 'edit'): void {
+    const input = event.target as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file) return;
+
+    const extOk = /\.(png|jpe?g|webp)$/i.test(file.name) || ['image/png', 'image/jpeg', 'image/webp'].includes(file.type);
+    if (!extOk) {
+      const msg = 'Please select a PNG, JPG, or WEBP profile photo.';
+      if (mode === 'create') this.createErr = msg;
+      else this.editTenantErr = msg;
+      return;
+    }
+    if (file.size > 2 * 1024 * 1024) {
+      const msg = 'Profile photo must be under 2 MB.';
+      if (mode === 'create') this.createErr = msg;
+      else this.editTenantErr = msg;
+      return;
+    }
+
+    if (mode === 'create') this.createErr = '';
+    else this.editTenantErr = '';
+
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = typeof reader.result === 'string' ? reader.result : '';
+      if (mode === 'create') {
+        this.createPhotoFile = file;
+        this.createPhotoPreview = dataUrl;
+      } else {
+        this.editPhotoFile = file;
+        this.editPhotoPreview = dataUrl;
+        this.editRemovePhoto = false;
+      }
+    };
+    reader.readAsDataURL(file);
+  }
+
+  clearHeadPhoto(mode: 'create' | 'edit'): void {
+    if (mode === 'create') {
+      this.createPhotoFile = null;
+      this.createPhotoPreview = '';
+    } else {
+      this.editPhotoFile = null;
+      this.editPhotoPreview = '';
+      this.editRemovePhoto = true;
+    }
+  }
+
+  private async uploadTenantAdminPhoto(tenantId: string, file: File): Promise<void> {
+    const fd = new FormData();
+    fd.append('file', file);
+    await lastValueFrom(
+      this.http.post(`${environment.apiUrl}/api/super-admin/tenants/${encodeURIComponent(tenantId)}/admin-photo`, fd)
+    );
   }
 
   async createTenant(): Promise<void> {
     this.tenantActionMsg = '';
+    this.tenantActionErr = '';
     this.createErr = '';
     if (!this.tenantId.trim() || !this.orgName.trim() || !this.adminUsername.trim() || !this.adminEmail.trim() || this.adminPassword.length < 6) {
       this.createErr = 'Fill all fields (password minimum 6 characters).';
@@ -436,9 +529,10 @@ export class SuperAdminPage implements OnInit, OnDestroy {
 
     this.creating = true;
     try {
+      const tid = this.tenantId.trim().toLowerCase();
       const res = await lastValueFrom(
         this.http.post<{ success: boolean; tenant: TenantRow }>(`${environment.apiUrl}/api/super-admin/tenants`, {
-          tenant_id: this.tenantId.trim().toLowerCase(),
+          tenant_id: tid,
           org_name: this.orgName.trim(),
           org_type: this.orgType,
           admin_username: this.adminUsername.trim(),
@@ -448,8 +542,24 @@ export class SuperAdminPage implements OnInit, OnDestroy {
           max_concurrent_bots: this.maxConcurrentBots,
         })
       );
+
+      let photoWarn = '';
+      if (this.createPhotoFile) {
+        try {
+          await this.uploadTenantAdminPhoto(res.tenant.tenant_id || tid, this.createPhotoFile);
+          delete this.brokenTenantPhotos[res.tenant.tenant_id || tid];
+        } catch (photoErr: any) {
+          photoWarn = photoErr?.error?.detail || 'Profile photo upload failed (you can retry via Edit).';
+        }
+      }
+
       this.showCreateTenantModal = false;
+      this.createPhotoFile = null;
+      this.createPhotoPreview = '';
       this.tenantActionMsg = `Created "${res.tenant.org_name}" (Org ID: ${res.tenant.tenant_id}, Admin: ${res.tenant.admin_username})`;
+      if (photoWarn) {
+        this.tenantActionErr = `Organization created, but ${photoWarn}`;
+      }
       await this.refreshAll();
     } catch (err: any) {
       this.createErr = err?.error?.detail?.[0]?.msg || err?.error?.detail || 'Failed to create organization.';
@@ -474,6 +584,10 @@ export class SuperAdminPage implements OnInit, OnDestroy {
     this.editAdminEmail = t.admin_email || '';
     this.editAdminPassword = '';
     this.showEditAdminPassword = false;
+    this.editPhotoFile = null;
+    this.editPhotoPreview = '';
+    this.editExistingPhotoPath = t.admin_photo_path || '';
+    this.editRemovePhoto = false;
     this.editTenantErr = '';
     this.showEditTenantModal = true;
   }
@@ -481,12 +595,15 @@ export class SuperAdminPage implements OnInit, OnDestroy {
   closeEditTenantModal(): void {
     if (this.savingTenant) return;
     this.showEditTenantModal = false;
+    this.editPhotoFile = null;
+    this.editPhotoPreview = '';
     this.editTenantErr = '';
   }
 
   async saveTenantEdits(): Promise<void> {
     this.editTenantErr = '';
     this.tenantActionMsg = '';
+    this.tenantActionErr = '';
     if (
       this.editOrgName.trim().length < 2 ||
       this.editAdminUsername.trim().length < 2 ||
@@ -527,8 +644,33 @@ export class SuperAdminPage implements OnInit, OnDestroy {
           payload
         )
       );
+
+      let photoWarn = '';
+      if (this.editPhotoFile) {
+        try {
+          await this.uploadTenantAdminPhoto(this.editTenantId, this.editPhotoFile);
+          delete this.brokenTenantPhotos[this.editTenantId];
+        } catch (photoErr: any) {
+          photoWarn = photoErr?.error?.detail || 'Profile photo update failed.';
+        }
+      } else if (this.editRemovePhoto && this.editExistingPhotoPath) {
+        try {
+          await lastValueFrom(
+            this.http.delete(`${environment.apiUrl}/api/super-admin/tenants/${encodeURIComponent(this.editTenantId)}/admin-photo`)
+          );
+          delete this.brokenTenantPhotos[this.editTenantId];
+        } catch (photoErr: any) {
+          photoWarn = photoErr?.error?.detail || 'Could not remove existing profile photo.';
+        }
+      }
+
       this.showEditTenantModal = false;
+      this.editPhotoFile = null;
+      this.editPhotoPreview = '';
       this.tenantActionMsg = `Updated "${res.tenant.org_name}" (${res.tenant.is_active !== false ? 'Active' : 'Inactive'}).`;
+      if (photoWarn) {
+        this.tenantActionErr = photoWarn;
+      }
       await this.refreshAll();
     } catch (err: any) {
       this.editTenantErr = err?.error?.detail?.[0]?.msg || err?.error?.detail || 'Failed to update organization.';

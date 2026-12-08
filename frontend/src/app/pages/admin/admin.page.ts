@@ -55,6 +55,9 @@ export class AdminPage implements OnInit, OnDestroy {
   activeView: AdminTab = 'overview';
   studentsSubTab: 'individual' | 'groups' = 'individual';
   sidebarOpen = false;
+  adminProfileName = '';
+  adminPhotoPath = '';
+  adminPhotoBroken = false;
   stats: any = {};
   submissions: any[] = [];
   students: StudentRow[] = [];
@@ -211,10 +214,25 @@ export class AdminPage implements OnInit, OnDestroy {
     } catch {}
   }
 
+  get adminDisplayName(): string {
+    return this.adminProfileName || this.auth.getName();
+  }
+
+  get adminInitial(): string {
+    return (this.adminDisplayName.trim().charAt(0) || 'A').toUpperCase();
+  }
+
+  get adminHeadPhotoUrl(): string {
+    if (this.adminPhotoBroken) return '';
+    const raw = this.adminPhotoPath || this.auth.getAdminPhotoPath();
+    return raw ? this.auth.mediaUrl(raw) : '';
+  }
+
   async loadAll(): Promise<void> {
     this.refreshService.setRefreshing(true);
     try {
-      const [stats, subs, stu, q, cat, cls, live, setRes] = await Promise.all([
+      const [meRes, stats, subs, stu, q, cat, cls, live, setRes] = await Promise.all([
+        this.adminService.getProfile().catch(() => null),
         this.adminService.getStats(),
         this.adminService.getSubmissions(),
         this.adminService.getStudents(),
@@ -224,6 +242,15 @@ export class AdminPage implements OnInit, OnDestroy {
         this.adminService.getLiveExams(),
         this.adminService.getExamSettings(),
       ]);
+      if (meRes?.admin) {
+        if (meRes.admin.name) this.adminProfileName = meRes.admin.name;
+        const nextPhoto = String(meRes.admin.admin_photo_path || '').trim();
+        if (nextPhoto !== this.adminPhotoPath) {
+          this.adminPhotoBroken = false;
+        }
+        this.adminPhotoPath = nextPhoto;
+        this.auth.setAdminPhotoPath(nextPhoto);
+      }
       this.stats = stats || {};
       this.submissions = subs.submissions || [];
       this.students = stu.students || [];

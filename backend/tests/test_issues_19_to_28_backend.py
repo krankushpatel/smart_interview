@@ -286,6 +286,7 @@ class TestIssues19To28Backend(unittest.TestCase):
                 ("evidence/org1/alert1.jpg", b"EVIDENCE"),
                 ("recordings/org1/sess1.webm", b"WEBMBYTES123"),
                 ("questions/org1/q1.png", b"QUESTIONPNG"),
+                ("avatars/org1/head_1234.png", b"\x89PNG\r\n\x1a\nAVATAR"),
             ):
                 p = tmp_path / rel
                 p.parent.mkdir(parents=True, exist_ok=True)
@@ -318,6 +319,15 @@ class TestIssues19To28Backend(unittest.TestCase):
 
                     # Cross-tenant admin blocked
                     self.assertEqual(client.get(f"/uploads/questions/org1/q1.png?mt={mt_adm2}").status_code, 403)
+                    self.assertEqual(client.get(f"/uploads/avatars/org1/head_1234.png?mt={mt_adm2}").status_code, 403)
+
+                    # Avatar ACL: student blocked, same-tenant admin & super_admin allowed
+                    self.assertEqual(client.get(f"/uploads/avatars/org1/head_1234.png?mt={mt_alice}").status_code, 403)
+                    self.assertEqual(client.get(f"/uploads/avatars/org1/head_1234.png?mt={mt_adm1}").status_code, 200)
+                    db.users.insert_one({"tenant_id": "190307", "username": "sa", "role": "super_admin", "is_active": True})
+                    db.sessions.insert_one({"session_id": "sid_sa", "tenant_id": "190307", "username": "sa", "is_revoked": False})
+                    mt_sa = create_media_token({"sub": "sa", "role": "super_admin", "tenant_id": "190307", "sid": "sid_sa"})
+                    self.assertEqual(client.get(f"/uploads/avatars/org1/head_1234.png?mt={mt_sa}").status_code, 200)
 
                     # Admin HTTP Range seeking works cleanly
                     r_range = client.get(

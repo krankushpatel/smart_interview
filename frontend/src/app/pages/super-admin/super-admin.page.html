@@ -274,6 +274,7 @@
       </div>
 
       <div class="msg-ok" *ngIf="tenantActionMsg">{{ tenantActionMsg }}</div>
+      <div class="msg-err" *ngIf="tenantActionErr">{{ tenantActionErr }}</div>
 
       <div *ngIf="tenants.length === 0" class="empty-state">
         No organizations created yet. Click <strong>+ Company / Institution</strong> to add your first organization.
@@ -282,9 +283,20 @@
       <div class="tenant-grid-list" *ngIf="tenants.length > 0">
         <div class="tenant-item" *ngFor="let t of tenants" [class.inactive]="t.is_active === false">
           <div class="tenant-top">
-            <div class="tenant-title-group">
-              <strong>{{ t.org_name }}</strong>
-              <span class="type-pill">{{ t.org_type }}</span>
+            <div class="tenant-head-identity">
+              <div class="tenant-avatar">
+                <img
+                  *ngIf="tenantPhotoUrl(t) as photoUrl"
+                  [src]="photoUrl"
+                  [alt]="t.admin_name || t.org_name"
+                  (error)="onTenantPhotoError(t.tenant_id)"
+                />
+                <span *ngIf="!tenantPhotoUrl(t)">{{ tenantInitial(t.admin_name, t.org_name) }}</span>
+              </div>
+              <div class="tenant-title-group">
+                <strong>{{ t.org_name }}</strong>
+                <span class="type-pill">{{ t.org_type }}</span>
+              </div>
             </div>
             <button
               type="button"
@@ -1000,6 +1012,38 @@
           <button type="button" class="close-btn" (click)="closeCreateTenantModal()" [disabled]="creating">&times;</button>
         </div>
 
+        <div class="head-photo-row">
+          <div class="head-photo-preview">
+            <img *ngIf="createPhotoPreview" [src]="createPhotoPreview" alt="Head preview" />
+            <span *ngIf="!createPhotoPreview">{{ tenantInitial(adminName, orgName) }}</span>
+          </div>
+          <div class="head-photo-controls">
+            <strong>Company / Institution Head Photo <span class="opt-tag">(Optional)</span></strong>
+            <small>PNG, JPG, or WEBP up to 2 MB. Shown on Companies list &amp; Admin sidebar.</small>
+            <div class="head-photo-btns">
+              <label class="btn-upload-photo">
+                {{ createPhotoPreview ? 'Change Photo' : 'Upload Photo' }}
+                <input
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  (change)="onHeadPhotoSelected($event, 'create')"
+                  hidden
+                  [disabled]="creating"
+                />
+              </label>
+              <button
+                *ngIf="createPhotoPreview"
+                type="button"
+                class="btn-remove-photo"
+                (click)="clearHeadPhoto('create')"
+                [disabled]="creating"
+              >
+                Remove
+              </button>
+            </div>
+          </div>
+        </div>
+
         <div class="form-grid">
           <div class="field">
             <label>Organization ID (slug)</label>
@@ -1076,6 +1120,43 @@
             <small class="modal-sub">Org ID: <code>{{ editTenantId }}</code></small>
           </div>
           <button type="button" class="close-btn" (click)="closeEditTenantModal()" [disabled]="savingTenant">&times;</button>
+        </div>
+
+        <div class="head-photo-row">
+          <div class="head-photo-preview">
+            <img
+              *ngIf="editDisplayedPhotoUrl as editPhotoUrl"
+              [src]="editPhotoUrl"
+              [alt]="editAdminName || editOrgName"
+              (error)="onTenantPhotoError(editTenantId)"
+            />
+            <span *ngIf="!editDisplayedPhotoUrl">{{ tenantInitial(editAdminName, editOrgName) }}</span>
+          </div>
+          <div class="head-photo-controls">
+            <strong>Company / Institution Head Photo <span class="opt-tag">(Optional)</span></strong>
+            <small>PNG, JPG, or WEBP up to 2 MB. Leave unchanged or upload a new photo.</small>
+            <div class="head-photo-btns">
+              <label class="btn-upload-photo">
+                {{ editDisplayedPhotoUrl ? 'Change Photo' : 'Upload Photo' }}
+                <input
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  (change)="onHeadPhotoSelected($event, 'edit')"
+                  hidden
+                  [disabled]="savingTenant"
+                />
+              </label>
+              <button
+                *ngIf="editDisplayedPhotoUrl"
+                type="button"
+                class="btn-remove-photo"
+                (click)="clearHeadPhoto('edit')"
+                [disabled]="savingTenant"
+              >
+                Remove Photo
+              </button>
+            </div>
+          </div>
         </div>
 
         <div class="form-grid">

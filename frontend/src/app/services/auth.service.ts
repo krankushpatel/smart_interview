@@ -14,6 +14,7 @@ export interface LoginResponse {
   tenant_id: string;
   session_id: string;
   email?: string;
+  admin_photo_path?: string;
   access_token: string;
   media_token?: string;
   token_type: string;
@@ -35,6 +36,7 @@ export class AuthService {
   private readonly NAME_KEY = 'name';
   private readonly EMAIL_KEY = 'email';
   private readonly TENANT_KEY = 'tenant_id';
+  private readonly ADMIN_PHOTO_KEY = 'admin_photo_path';
   private mediaTokenPromise: Promise<string | null> | null = null;
 
   private injector = inject(Injector);
@@ -58,6 +60,11 @@ export class AuthService {
     sessionStorage.setItem(this.NAME_KEY, res.name);
     sessionStorage.setItem(this.TENANT_KEY, res.tenant_id);
     if (res.email) sessionStorage.setItem(this.EMAIL_KEY, res.email);
+    if (res.admin_photo_path) {
+      sessionStorage.setItem(this.ADMIN_PHOTO_KEY, res.admin_photo_path);
+    } else {
+      sessionStorage.removeItem(this.ADMIN_PHOTO_KEY);
+    }
     return res;
   }
 
@@ -162,6 +169,19 @@ export class AuthService {
 
   getName(): string {
     return sessionStorage.getItem(this.NAME_KEY) || this.getUsername() || 'User';
+  }
+
+  getAdminPhotoPath(): string {
+    return sessionStorage.getItem(this.ADMIN_PHOTO_KEY) || '';
+  }
+
+  setAdminPhotoPath(path?: string | null): void {
+    const cleaned = String(path || '').trim();
+    if (cleaned) {
+      sessionStorage.setItem(this.ADMIN_PHOTO_KEY, cleaned);
+    } else {
+      sessionStorage.removeItem(this.ADMIN_PHOTO_KEY);
+    }
   }
 
   getRole(): UserRole | null {

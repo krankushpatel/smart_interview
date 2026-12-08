@@ -18,6 +18,7 @@ from app.config import ROOT_DIR, settings
 from app.db import get_db
 from app.services.email_service import is_smtp_configured, send_email_async
 from app.services.exam_session_service import end_exam_session
+from app.services.media_utils import remove_upload_file, save_validated_avatar
 from app.services.meeting_service import (
     exchange_google_meet_access_token,
     exchange_teams_access_token,
@@ -163,6 +164,40 @@ class UpdateTenantRequest(BaseModel):
 
 def _iso(val: Any) -> str:
     return val.isoformat() if isinstance(val, datetime) else str(val or "")
+
+
+def _serialize_tenant(doc: Dict[str, Any], admin_user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    adm = admin_user or {}
+    return {
+        **doc,
+        "admin_name": doc.get("admin_name") or adm.get("name") or doc.get("org_name") or "",
+        "admin_username": doc.get("admin_username") or adm.get("username") or "",
+        "admin_email": doc.get("admin_email") or adm.get("email") or "",
+        "admin_photo_path": str(doc.get("admin_photo_path") or adm.get("admin_photo_path") or ""),
+        "is_active": doc.get("is_active", True) is not False,
+        "created_at": _iso(doc.get("created_at")),
+        "updated_at": _iso(doc.get("updated_at")),
+    }
+
+
+def _find_editable_tenant_and_admin(db: Any, tenant_id: str):
+    tid = tenant_id.strip().lower()
+    if not tid or tid in {"default", settings.super_admin_tenant_id}:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot edit reserved system tenant")
+
+    existing = db.tenants.find_one({"tenant_id": tid})
+    if not existing:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Organization not found")
+
+    old_admin_username = str(existing.get("admin_username") or "").strip()
+    admin_user = None
+    if old_admin_username:
+        admin_user = db.users.find_one({"tenant_id": tid, "username": old_admin_username, "role": "admin"})
+    if not admin_user:
+        admin_user = db.users.find_one({"tenant_id": tid, "role": "admin"})
+        if admin_user:
+            old_admin_username = str(admin_user.get("username") or "").strip()
+    return tid, existing, admin_user, old_admin_username
 
 
 @router.get("/stats")
@@ -363,7 +398,10 @@ async def list_tenants():
     """List all created companies / colleges."""
     db = get_db()
     admin_by_tenant: Dict[str, Dict[str, Any]] = {}
-    for u in db.users.find({"role": "admin"}, {"_id": 0, "tenant_id": 1, "username": 1, "name": 1, "email": 1}):
+    for u in db.users.find(
+        {"role": "admin"},
+        {"_id": 0, "tenant_id": 1, "username": 1, "name": 1, "email": 1, "admin_photo_path": 1},
+    ):
         tid_key = str(u.get("tenant_id") or "").strip().lower()
         if tid_key and tid_key not in {"default", settings.super_admin_tenant_id} and tid_key not in admin_by_tenant:
             admin_by_tenant[tid_key] = u
@@ -371,16 +409,7 @@ async def list_tenants():
     tenants = []
     for doc in db.tenants.find({}, {"_id": 0}).sort("created_at", -1):
         tid_key = str(doc.get("tenant_id") or "").strip().lower()
-        adm = admin_by_tenant.get(tid_key, {})
-        tenants.append({
-            **doc,
-            "admin_name": doc.get("admin_name") or adm.get("name") or doc.get("org_name") or "",
-            "admin_username": doc.get("admin_username") or adm.get("username") or "",
-            "admin_email": doc.get("admin_email") or adm.get("email") or "",
-            "is_active": doc.get("is_active", True) is not False,
-            "created_at": _iso(doc.get("created_at")),
-            "updated_at": _iso(doc.get("updated_at")),
-        })
+        tenants.append(_serialize_tenant(doc, admin_by_tenant.get(tid_key)))
     return {"success": True, "tenants": tenants}
 
 
@@ -403,6 +432,7 @@ async def create_tenant(body: CreateTenantRequest):
         "admin_username": body.admin_username,
         "admin_name": body.admin_name.strip(),
         "admin_email": body.admin_email,
+        "admin_photo_path": "",
         "max_concurrent_bots": body.max_concurrent_bots,
         "is_active": True,
         "created_at": now,
@@ -414,6 +444,7 @@ async def create_tenant(body: CreateTenantRequest):
         "username": body.admin_username,
         "name": body.admin_name.strip(),
         "email": body.admin_email,
+        "admin_photo_path": "",
         "role": "admin",
         "password_hash": hash_password(body.admin_password),
         "is_active": True,
@@ -429,6 +460,7 @@ async def create_tenant(body: CreateTenantRequest):
             "admin_username": body.admin_username,
             "admin_name": tenant_doc["admin_name"],
             "admin_email": body.admin_email,
+            "admin_photo_path": "",
             "max_concurrent_bots": body.max_concurrent_bots,
             "is_active": True,
         },
@@ -439,23 +471,8 @@ async def create_tenant(body: CreateTenantRequest):
 async def update_tenant(tenant_id: str, body: UpdateTenantRequest):
     """Update organization details, bot limit, admin credentials, or active status."""
     db = get_db()
-    tid = tenant_id.strip().lower()
-    if not tid or tid in {"default", settings.super_admin_tenant_id}:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot edit reserved system tenant")
-
-    existing = db.tenants.find_one({"tenant_id": tid})
-    if not existing:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Organization not found")
-
+    tid, existing, admin_user, old_admin_username = _find_editable_tenant_and_admin(db, tenant_id)
     now = datetime.now(timezone.utc)
-    old_admin_username = str(existing.get("admin_username") or "").strip()
-    admin_user = None
-    if old_admin_username:
-        admin_user = db.users.find_one({"tenant_id": tid, "username": old_admin_username, "role": "admin"})
-    if not admin_user:
-        admin_user = db.users.find_one({"tenant_id": tid, "role": "admin"})
-        if admin_user:
-            old_admin_username = str(admin_user.get("username") or "").strip()
 
     tenant_updates: Dict[str, Any] = {"updated_at": now}
     admin_updates: Dict[str, Any] = {"updated_at": now.isoformat()}
@@ -532,14 +549,55 @@ async def update_tenant(tenant_id: str, body: UpdateTenantRequest):
     updated = db.tenants.find_one({"tenant_id": tid}, {"_id": 0}) or {}
     return {
         "success": True,
-        "tenant": {
-            **updated,
-            "admin_name": updated.get("admin_name") or (admin_user.get("name") if admin_user else "") or updated.get("org_name", ""),
-            "is_active": updated.get("is_active", True) is not False,
-            "created_at": _iso(updated.get("created_at")),
-            "updated_at": _iso(updated.get("updated_at")),
-        },
+        "tenant": _serialize_tenant(updated, admin_user),
     }
+
+
+def _set_tenant_admin_photo(db: Any, tid: str, photo_path: str) -> Dict[str, Any]:
+    now = datetime.now(timezone.utc)
+    db.tenants.update_one(
+        {"tenant_id": tid},
+        {"$set": {"admin_photo_path": photo_path, "updated_at": now}},
+    )
+    db.users.update_many(
+        {"tenant_id": tid, "role": "admin"},
+        {"$set": {"admin_photo_path": photo_path, "updated_at": now.isoformat()}},
+    )
+    updated = db.tenants.find_one({"tenant_id": tid}, {"_id": 0}) or {}
+    adm = db.users.find_one({"tenant_id": tid, "role": "admin"}, {"_id": 0})
+    return _serialize_tenant(updated, adm)
+
+
+@router.post("/tenants/{tenant_id}/admin-photo")
+async def upload_tenant_admin_photo(
+    tenant_id: str,
+    file: UploadFile = File(...),
+):
+    """Upload or replace the organization head/admin profile photo."""
+    db = get_db()
+    tid, existing, admin_user, _ = _find_editable_tenant_and_admin(db, tenant_id)
+    content = await file.read()
+    rel_path = save_validated_avatar(settings.uploads_dir, tid, file.filename or "avatar.png", content)
+
+    old_path = str(existing.get("admin_photo_path") or (admin_user.get("admin_photo_path") if admin_user else "") or "").strip()
+    if old_path:
+        remove_upload_file(settings.uploads_dir, old_path)
+
+    tenant = _set_tenant_admin_photo(db, tid, rel_path)
+    return {"success": True, "admin_photo_path": rel_path, "tenant": tenant}
+
+
+@router.delete("/tenants/{tenant_id}/admin-photo")
+async def delete_tenant_admin_photo(tenant_id: str):
+    """Remove the organization head/admin profile photo."""
+    db = get_db()
+    tid, existing, admin_user, _ = _find_editable_tenant_and_admin(db, tenant_id)
+    old_path = str(existing.get("admin_photo_path") or (admin_user.get("admin_photo_path") if admin_user else "") or "").strip()
+    if old_path:
+        remove_upload_file(settings.uploads_dir, old_path)
+
+    tenant = _set_tenant_admin_photo(db, tid, "")
+    return {"success": True, "admin_photo_path": "", "tenant": tenant}
 
 
 @router.get("/settings")

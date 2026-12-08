@@ -6,6 +6,7 @@ import logging
 import shutil
 import subprocess
 import uuid
+from fastapi import HTTPException, status
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -191,3 +192,49 @@ def finalize_recording_file(
         "seekable_fixed": bool(res.get("remuxed") or (probed_dur is not None)),
         "corrupted": not valid,
     }
+
+
+ALLOWED_AVATAR_EXTS = {".png", ".jpg", ".jpeg", ".webp"}
+MAX_AVATAR_BYTES = 2 * 1024 * 1024
+
+
+def remove_upload_file(uploads_dir: Path, rel_path: Optional[str]) -> None:
+    """Safely delete an uploaded file under uploads_dir from its /uploads/... reference."""
+    if not rel_path:
+        return
+    target = safe_uploads_subpath(uploads_dir, rel_path)
+    if target is not None and target.exists() and target.is_file():
+        target.unlink(missing_ok=True)
+
+
+def _is_valid_image_bytes(ext: str, raw_bytes: bytes) -> bool:
+    if ext == ".png":
+        return raw_bytes.startswith(b"\x89PNG\r\n\x1a\n")
+    if ext in {".jpg", ".jpeg"}:
+        return raw_bytes.startswith(b"\xff\xd8\xff")
+    if ext == ".webp":
+        return len(raw_bytes) >= 12 and raw_bytes[:4] == b"RIFF" and raw_bytes[8:12] == b"WEBP"
+    return False
+
+
+def save_validated_avatar(uploads_dir: Path, tenant_id: str, filename: str, raw_bytes: bytes) -> str:
+    """Validate and store an organization head profile photo under uploads/avatars/<tenant_id>/."""
+    ext = Path(filename or "").suffix.lower()
+    if ext not in ALLOWED_AVATAR_EXTS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Only PNG, JPG, or WEBP profile photos are allowed.",
+        )
+    if not raw_bytes:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Uploaded photo file is empty.")
+    if len(raw_bytes) > MAX_AVATAR_BYTES:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Profile photo must be under 2 MB.")
+    if not _is_valid_image_bytes(ext, raw_bytes):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid or corrupted image file.")
+
+    tid = "".join(c for c in (tenant_id or "").strip().lower() if c.isalnum() or c in ("_", "-")) or "default"
+    target_dir = uploads_dir / "avatars" / tid
+    target_dir.mkdir(parents=True, exist_ok=True)
+    out_name = f"head_{uuid.uuid4().hex[:12]}{ext}"
+    (target_dir / out_name).write_bytes(raw_bytes)
+    return f"/uploads/avatars/{tid}/{out_name}"

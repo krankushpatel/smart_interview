@@ -3,8 +3,21 @@
   <aside class="admin-sidebar" [class.open]="sidebarOpen">
     <div class="sidebar-head">
       <span class="org-badge">Org: {{ auth.getTenantId() }}</span>
-      <strong>{{ auth.getName() }}</strong>
-      <small>Administrator</small>
+      <div class="sidebar-user-row">
+        <div class="sidebar-avatar">
+          <img
+            *ngIf="adminHeadPhotoUrl as headUrl"
+            [src]="headUrl"
+            [alt]="adminDisplayName"
+            (error)="adminPhotoBroken = true"
+          />
+          <span *ngIf="!adminHeadPhotoUrl">{{ adminInitial }}</span>
+        </div>
+        <div class="sidebar-user-meta">
+          <strong>{{ adminDisplayName }}</strong>
+          <small>Administrator</small>
+        </div>
+      </div>
     </div>
 
     <nav class="admin-nav">

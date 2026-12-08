@@ -165,7 +165,12 @@ class TenantExamSettingsPayload(BaseModel):
 
 @router.get("/me")
 def admin_profile(admin: dict = Depends(require_admin)):
-    return {"success": True, "admin": admin}
+    db = get_db()
+    photo_path = str(admin.get("admin_photo_path") or "").strip()
+    if not photo_path and admin.get("tenant_id"):
+        tenant_doc = db.tenants.find_one({"tenant_id": admin["tenant_id"]}, {"_id": 0, "admin_photo_path": 1}) or {}
+        photo_path = str(tenant_doc.get("admin_photo_path") or "").strip()
+    return {"success": True, "admin": {**admin, "admin_photo_path": photo_path}}
 
 
 def _compute_grade_breakdown(db: Any, tid: str) -> Dict[str, Any]:

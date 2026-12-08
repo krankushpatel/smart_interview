@@ -749,6 +749,114 @@ class TestSuperAdminPortal(unittest.TestCase):
         self.assertEqual(gb["pass_threshold"], 50)
         self.assertEqual(gb["excellent_threshold"], 80)
 
+    def test_tenant_admin_head_photo_upload_replace_delete_and_admin_me(self) -> None:
+        import tempfile
+        from app.admin import routes as admin_routes
+
+        self.db.tenants.insert_one(
+            {
+                "tenant_id": "acme",
+                "org_name": "Acme Corp",
+                "org_type": "company",
+                "admin_username": "acme_adm",
+                "admin_name": "Acme Head",
+                "admin_email": "head@acme.com",
+                "max_concurrent_bots": 5,
+                "is_active": True,
+                "created_at": datetime.now(timezone.utc),
+            }
+        )
+        self.db.users.insert_one(
+            {
+                "tenant_id": "acme",
+                "username": "acme_adm",
+                "name": "Acme Head",
+                "email": "head@acme.com",
+                "role": "admin",
+                "password_hash": hash_password("admPass123"),
+                "is_active": True,
+            }
+        )
+
+        png_bytes = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+        jpg_bytes = b"\xff\xd8\xff\xe0" + b"\x00" * 32
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            orig_uploads_dir = super_admin_routes.settings.uploads_dir
+            try:
+                object.__setattr__(super_admin_routes.settings, "uploads_dir", tmp_path)
+                with (
+                    patch.object(auth_deps, "get_db", return_value=self.db),
+                    patch.object(auth_routes, "get_db", return_value=self.db),
+                    patch.object(super_admin_routes, "get_db", return_value=self.db),
+                    patch.object(admin_routes, "get_db", return_value=self.db),
+                ):
+                    sa_tok = self._login("superadmin", "superpass123").json()["access_token"]
+                    sa_hdr = {"Authorization": f"Bearer {sa_tok}", "user-agent": "test-agent"}
+
+                    # Invalid non-image rejected
+                    bad = self.client.post(
+                        "/api/super-admin/tenants/acme/admin-photo",
+                        files={"file": ("evil.png", b"NOT_A_PNG", "image/png")},
+                        headers=sa_hdr,
+                    )
+                    self.assertEqual(bad.status_code, 400)
+
+                    # Reserved tenant rejected
+                    resv = self.client.post(
+                        "/api/super-admin/tenants/190307/admin-photo",
+                        files={"file": ("head.png", png_bytes, "image/png")},
+                        headers=sa_hdr,
+                    )
+                    self.assertEqual(resv.status_code, 400)
+
+                    # Upload valid PNG
+                    up1 = self.client.post(
+                        "/api/super-admin/tenants/acme/admin-photo",
+                        files={"file": ("head.png", png_bytes, "image/png")},
+                        headers=sa_hdr,
+                    )
+                    self.assertEqual(up1.status_code, 200)
+                    p1 = up1.json()["admin_photo_path"]
+                    self.assertTrue(p1.startswith("/uploads/avatars/acme/head_"))
+                    f1 = tmp_path / p1.removeprefix("/uploads/")
+                    self.assertTrue(f1.exists())
+
+                    # List tenants and /auth/login + /api/admin/me reflect the photo
+                    tenants_res = self.client.get("/api/super-admin/tenants", headers=sa_hdr)
+                    self.assertEqual(tenants_res.status_code, 200)
+                    self.assertEqual(tenants_res.json()["tenants"][0]["admin_photo_path"], p1)
+
+                    adm_login = self._login("acme_adm", "admPass123", tenant_id="acme").json()
+                    self.assertEqual(adm_login["admin_photo_path"], p1)
+
+                    adm_doc = self.db.users.find_one({"tenant_id": "acme", "username": "acme_adm"})
+                    me_res = admin_routes.admin_profile(adm_doc)
+                    self.assertEqual(me_res["admin"]["admin_photo_path"], p1)
+
+                    # Replace with JPG -> old PNG deleted from disk
+                    up2 = self.client.post(
+                        "/api/super-admin/tenants/acme/admin-photo",
+                        files={"file": ("head2.jpg", jpg_bytes, "image/jpeg")},
+                        headers=sa_hdr,
+                    )
+                    self.assertEqual(up2.status_code, 200)
+                    p2 = up2.json()["admin_photo_path"]
+                    self.assertNotEqual(p1, p2)
+                    self.assertFalse(f1.exists())
+                    f2 = tmp_path / p2.removeprefix("/uploads/")
+                    self.assertTrue(f2.exists())
+
+                    # Delete photo -> cleared in DB & deleted from disk
+                    del_res = self.client.delete("/api/super-admin/tenants/acme/admin-photo", headers=sa_hdr)
+                    self.assertEqual(del_res.status_code, 200)
+                    self.assertEqual(del_res.json()["admin_photo_path"], "")
+                    self.assertFalse(f2.exists())
+                    self.assertEqual(self._login("acme_adm", "admPass123", tenant_id="acme").json()["admin_photo_path"], "")
+            finally:
+                object.__setattr__(super_admin_routes.settings, "uploads_dir", orig_uploads_dir)
+
 
 if __name__ == "__main__":
     unittest.main()

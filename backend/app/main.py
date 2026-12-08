@@ -77,8 +77,8 @@ async def security_headers_middleware(request: Request, call_next):
     return response
 
 
-_ALLOWED_UPLOAD_CATEGORIES = frozenset({"faces", "evidence", "recordings", "questions"})
-_ADMIN_ONLY_UPLOAD_CATEGORIES = frozenset({"evidence", "recordings"})
+_ALLOWED_UPLOAD_CATEGORIES = frozenset({"faces", "evidence", "recordings", "questions", "avatars"})
+_ADMIN_ONLY_UPLOAD_CATEGORIES = frozenset({"evidence", "recordings", "avatars"})
 _uploads_static = StaticFiles(directory=str(settings.uploads_dir))
 
 
