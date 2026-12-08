@@ -29,8 +29,8 @@
   user-select: none;
 
   @media (max-width: 900px) {
-    object-position: 22% center;
-    opacity: 0.35;
+    object-position: 28% center;
+    opacity: 0.25;
   }
 }
 
@@ -39,74 +39,72 @@
   inset: 0;
   z-index: 1;
   pointer-events: none;
-  background: linear-gradient(
-    90deg,
-    rgba(6, 10, 20, 0.34) 0%,
-    rgba(11, 17, 32, 0.14) 50%,
-    rgba(11, 17, 32, 0) 100%
-  );
+  background: transparent;
+
+  @media (max-width: 900px) {
+    background: rgba(6, 10, 20, 0.35);
+  }
 }
 
 :host-context([data-theme='light']) .login-bg-scrim {
-  background: linear-gradient(
-    90deg,
-    rgba(216, 229, 245, 0.22) 0%,
-    rgba(235, 243, 252, 0.08) 50%,
-    rgba(248, 250, 252, 0) 100%
-  );
+  background: transparent;
+
+  @media (max-width: 900px) {
+    background: rgba(248, 250, 252, 0.45);
+  }
 }
 
 .login-card {
   position: relative;
   z-index: 2;
   width: 100%;
-  max-width: 428px;
+  max-width: 416px;
   overflow: hidden;
   background: var(--bg-secondary);
-  border: 1px solid rgba(96, 165, 250, 0.42);
+  border: 1px solid rgba(148, 163, 184, 0.22);
   border-radius: 20px;
-  padding: 34px 34px 30px;
+  padding: 32px 32px 28px;
   box-shadow:
-    0 32px 84px rgba(2, 6, 23, 0.85),
-    0 0 60px rgba(59, 130, 246, 0.22),
-    0 1px 0 rgba(255, 255, 255, 0.08) inset;
+    0 24px 64px rgba(2, 6, 23, 0.65),
+    0 1px 0 rgba(255, 255, 255, 0.05) inset;
 
   @media (max-width: 480px) {
-    padding: 28px 22px 24px;
+    padding: 26px 22px 24px;
   }
 }
 
 :host-context([data-theme='light']) .login-card {
   background: #ffffff;
-  border-color: rgba(37, 99, 235, 0.28);
+  border-color: rgba(15, 23, 42, 0.09);
   box-shadow:
-    0 28px 72px rgba(15, 23, 42, 0.18),
-    0 0 44px rgba(37, 99, 235, 0.12);
+    0 22px 56px rgba(15, 23, 42, 0.12),
+    0 4px 16px rgba(37, 99, 235, 0.06);
 }
 
 .card-logo {
   text-align: center;
-  margin-bottom: 12px;
+  margin-bottom: 10px;
   img {
-    height: 40px;
+    height: 38px;
     object-fit: contain;
   }
 }
 
 .login-card h2 {
-  margin: 0 0 5px;
+  margin: 0 0 8px;
   text-align: center;
-  font-size: 1.62rem;
+  font-size: 1.56rem;
   font-weight: 800;
   letter-spacing: -0.02em;
   color: var(--text-primary);
 }
 
-.card-sub {
-  margin: 0 0 22px;
-  text-align: center;
-  font-size: 0.86rem;
-  color: var(--text-secondary);
+.heading-accent {
+  width: 34px;
+  height: 3px;
+  margin: 0 auto 22px;
+  border-radius: 999px;
+  background: var(--accent);
 }
 
 .form-group {
@@ -118,10 +116,17 @@
     font-weight: 600;
     color: var(--text-primary);
   }
+}
+
+.input-with-icon {
+  position: relative;
+  display: flex;
+  align-items: center;
+
   input {
     width: 100%;
     box-sizing: border-box;
-    padding: 11px 13px;
+    padding: 11px 13px 11px 38px;
     border-radius: 10px;
     border: 1.5px solid var(--border-color);
     background: var(--bg-primary);
@@ -135,10 +140,24 @@
       box-shadow: 0 0 0 3px var(--accent-soft);
     }
   }
+
+  &:focus-within .input-icon {
+    color: var(--accent);
+  }
+}
+
+.input-icon {
+  position: absolute;
+  left: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  pointer-events: none;
+  transition: color 0.15s ease;
 }
 
 .password-box {
-  position: relative;
   input {
     padding-right: 42px;
     &::-ms-reveal,
@@ -181,15 +200,19 @@
 .btn-submit {
   width: 100%;
   margin-top: 6px;
-  padding: 12px;
+  padding: 12px 16px;
   border: none;
   border-radius: 10px;
   background: var(--accent);
   color: #ffffff;
   font-weight: 700;
   font-size: 0.98rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
   cursor: pointer;
-  box-shadow: 0 8px 22px rgba(37, 99, 235, 0.36);
+  box-shadow: 0 8px 20px rgba(37, 99, 235, 0.34);
   transition: background-color 0.15s, transform 0.12s, box-shadow 0.15s;
 
   &:hover:not(:disabled) {
