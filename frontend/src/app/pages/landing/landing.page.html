@@ -55,94 +55,288 @@
     </div>
   </section>
 
-  <!-- 2. Interactive Hierarchical End-to-End Workflow -->
-  <section id="about" class="section workflow-section">
-    <div class="section-head workflow-head">
-      <h2 class="workflow-heading">From Login to Scorecard in 4 Automated Steps</h2>
-      <p>Click any node in the interactive hierarchy below to explore how identity, proctoring, and AI evaluation connect.</p>
+  <!-- 2. Fully Automated 4-Step Interview Process -->
+  <section id="about" class="section process-section">
+    <div class="section-head process-head">
+      <h2 class="process-heading">Fully Automated <span>Interview Process</span></h2>
+      <p>Every stage runs seamlessly end-to-end with zero manual coordination,<br class="desktop-br" /> from verification to final reports.</p>
     </div>
 
-    <div class="workflow-tree-shell">
-      <div class="tree-toolbar">
-        <div class="tree-toolbar-info">
-          <span class="shield-pill">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
-              <path d="m9 12 2 2 4-4"></path>
-            </svg>
-            Tenant-Isolated &amp; Encrypted
-          </span>
+    <div class="process-timeline" aria-hidden="true">
+      <div class="timeline-step">
+        <div class="timeline-node">01</div>
+        <div class="timeline-stem"></div>
+        <div class="timeline-connector">
+          <svg class="conn-chevron c1" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"></polyline></svg>
+          <svg class="conn-chevron c2" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"></polyline></svg>
+          <svg class="conn-tip" width="10" height="10" viewBox="0 0 12 12" fill="currentColor"><polygon points="2,1 11,6 2,11"/></svg>
         </div>
       </div>
-
-      <div class="tree-canvas" role="tree" aria-label="End-to-End Automated Workflow">
-        <ng-container *ngTemplateOutlet="treeNodeTemplate; context: { node: workflowTree, level: 0 }"></ng-container>
+      <div class="timeline-step">
+        <div class="timeline-node">02</div>
+        <div class="timeline-stem"></div>
+        <div class="timeline-connector">
+          <svg class="conn-chevron c1" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"></polyline></svg>
+          <svg class="conn-chevron c2" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"></polyline></svg>
+          <svg class="conn-tip" width="10" height="10" viewBox="0 0 12 12" fill="currentColor"><polygon points="2,1 11,6 2,11"/></svg>
+        </div>
+      </div>
+      <div class="timeline-step">
+        <div class="timeline-node">03</div>
+        <div class="timeline-stem"></div>
+        <div class="timeline-connector">
+          <svg class="conn-chevron c1" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"></polyline></svg>
+          <svg class="conn-chevron c2" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"></polyline></svg>
+          <svg class="conn-tip" width="10" height="10" viewBox="0 0 12 12" fill="currentColor"><polygon points="2,1 11,6 2,11"/></svg>
+        </div>
+      </div>
+      <div class="timeline-step">
+        <div class="timeline-node">04</div>
+        <div class="timeline-stem"></div>
       </div>
     </div>
 
-    <ng-template #nodeMainTemplate let-node="node" let-level="level">
-      <div class="node-main">
-        <span *ngIf="level === 0" class="node-shield-icon" aria-hidden="true">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
-            <path d="m9 12 2 2 4-4"></path>
+    <div class="process-grid">
+      <!-- Step 01 -->
+      <div class="card process-card">
+        <span class="step-badge">01 &bull; IDENTITY &amp; SCHEDULING</span>
+        <div class="step-visual visual-verify" aria-hidden="true">
+          <svg viewBox="0 0 260 148" class="step-svg">
+            <!-- Soft backdrop card behind portrait -->
+            <rect x="26" y="14" width="150" height="120" rx="14" class="svg-panel" />
+            <!-- Person shoulders & shirt -->
+            <path d="M50 134 C50 105 70 96 92 96 C114 96 134 105 134 134 Z" fill="#3b82f6" opacity="0.88" />
+            <path d="M84 96 L92 110 L100 96 Z" fill="#dbeafe" />
+            <!-- Neck & Head -->
+            <rect x="85" y="79" width="14" height="18" rx="6" fill="#e2b494" />
+            <circle cx="92" cy="60" r="22" fill="#f1c7a8" />
+            <!-- Hair -->
+            <path d="M70 57 C70 40 82 33 94 33 C106 33 115 41 114 56 C108 48 98 46 88 47 C79 48 74 52 70 57 Z" fill="#1e293b" />
+            <!-- Smile & eyes -->
+            <circle cx="84" cy="61" r="2.2" fill="#0f172a" />
+            <circle cx="100" cy="61" r="2.2" fill="#0f172a" />
+            <path d="M86 70 Q92 75 98 70" fill="none" stroke="#9a5b3c" stroke-width="2" stroke-linecap="round" />
+
+            <!-- Handheld ID Card -->
+            <rect x="34" y="92" width="54" height="34" rx="5" fill="#f8fafc" stroke="#3b82f6" stroke-width="1.5" />
+            <rect x="39" y="98" width="14" height="16" rx="3" fill="#60a5fa" />
+            <rect x="57" y="99" width="24" height="4" rx="2" fill="#1e293b" opacity="0.7" />
+            <rect x="57" y="106" width="18" height="3.5" rx="1.7" fill="#64748b" opacity="0.6" />
+            <rect x="39" y="118" width="42" height="3" rx="1.5" fill="#10b981" />
+
+            <!-- Mounted Webcam Top Right -->
+            <rect x="169" y="42" width="8" height="16" rx="3" class="svg-muted-fill" />
+            <rect x="161" y="54" width="24" height="6" rx="3" class="svg-muted-fill" />
+            <circle cx="173" cy="30" r="16" fill="#e2e8f0" stroke="#94a3b8" stroke-width="1.5" />
+            <circle cx="173" cy="30" r="9.5" fill="#0f172a" />
+            <circle cx="173" cy="30" r="4.5" fill="#38bdf8" />
+            <circle cx="175" cy="28" r="1.5" fill="#ffffff" />
+
+            <!-- Detailed Calendar Card -->
+            <rect x="148" y="62" width="88" height="72" rx="9" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.2" />
+            <path d="M148 71 C148 66 152 62 157 62 L227 62 C232 62 236 66 236 71 L236 78 L148 78 Z" fill="#2563eb" />
+            <circle cx="168" cy="61" r="2.8" fill="#93c5fd" />
+            <circle cx="216" cy="61" r="2.8" fill="#93c5fd" />
+            <!-- Calendar grid cells -->
+            <g transform="translate(156, 86)">
+              <rect x="0" y="0" width="10" height="8" rx="2" fill="#e2e8f0" />
+              <rect x="14" y="0" width="10" height="8" rx="2" fill="#e2e8f0" />
+              <rect x="28" y="0" width="10" height="8" rx="2" fill="#2563eb" />
+              <rect x="42" y="0" width="10" height="8" rx="2" fill="#e2e8f0" />
+              <rect x="56" y="0" width="10" height="8" rx="2" fill="#e2e8f0" />
+
+              <rect x="0" y="13" width="10" height="8" rx="2" fill="#e2e8f0" />
+              <rect x="14" y="13" width="10" height="8" rx="2" fill="#93c5fd" />
+              <rect x="28" y="13" width="10" height="8" rx="2" fill="#e2e8f0" />
+              <rect x="42" y="13" width="10" height="8" rx="2" fill="#10b981" />
+              <rect x="56" y="13" width="10" height="8" rx="2" fill="#e2e8f0" />
+
+              <rect x="0" y="26" width="10" height="8" rx="2" fill="#e2e8f0" />
+              <rect x="14" y="26" width="10" height="8" rx="2" fill="#e2e8f0" />
+              <rect x="28" y="26" width="10" height="8" rx="2" fill="#e2e8f0" />
+              <rect x="42" y="26" width="10" height="8" rx="2" fill="#3b82f6" />
+              <rect x="56" y="26" width="10" height="8" rx="2" fill="#e2e8f0" />
+            </g>
           </svg>
-        </span>
-        <span *ngIf="node.step" class="node-step-pill">{{ node.step }}</span>
-        <span *ngIf="level > 1" class="node-leaf-dot" aria-hidden="true"></span>
-
-        <div class="node-text">
-          <div class="node-title-line">
-            <span class="node-title">{{ node.title }}</span>
-            <span *ngIf="node.badge" class="node-badge">{{ node.badge }}</span>
-          </div>
-          <p class="node-summary">{{ node.summary }}</p>
         </div>
+        <h3>Identity Verification &amp; Scheduling</h3>
+        <p>Verifies candidate identity, active exam window, and face registration before entry.</p>
       </div>
-    </ng-template>
 
-    <ng-template #treeNodeTemplate let-node="node" let-level="level">
-      <div
-        class="tree-node-wrap"
-        [class.is-root]="level === 0"
-        [class.is-branch]="level === 1"
-        [class.is-leaf]="!node.children?.length"
-      >
-        <div
-          *ngIf="level === 0"
-          class="tree-node-card is-static"
-          role="treeitem"
-          aria-expanded="true"
-        >
-          <ng-container *ngTemplateOutlet="nodeMainTemplate; context: { node: node, level: level }"></ng-container>
+      <!-- Step 02 -->
+      <div class="card process-card">
+        <span class="step-badge">02 &bull; INTERVIEW FORMATS</span>
+        <div class="step-visual" aria-hidden="true">
+          <svg viewBox="0 0 280 164" class="step-svg">
+            <!-- Left Window: Web-Based Test -->
+            <rect x="14" y="16" width="120" height="102" rx="8" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.2" />
+            <path d="M14 24 C14 19.5 17.5 16 22 16 L126 16 C130.5 16 134 19.5 134 24 L134 30 L14 30 Z" fill="#1e293b" />
+            <circle cx="23" cy="23" r="2.2" fill="#ef4444" />
+            <circle cx="30" cy="23" r="2.2" fill="#f59e0b" />
+            <circle cx="37" cy="23" r="2.2" fill="#10b981" />
+            <text x="74" y="42" text-anchor="middle" font-size="7.5" font-weight="700" fill="#1e293b">Web-Based Test</text>
+            <rect x="49" y="48" width="50" height="46" rx="6" fill="#dbeafe" stroke="#93c5fd" stroke-width="1" />
+            <circle cx="74" cy="64" r="8.5" fill="#e5b899" />
+            <path d="M61 94 C61 81 67 77 74 77 C81 77 87 81 87 94 Z" fill="#2563eb" />
+            <path d="M65.5 62 C65.5 55 70 53 74 53 C78 53 82.5 55 82.5 62 Z" fill="#1e293b" />
+            <rect x="44" y="101" width="60" height="6" rx="3" fill="#e2e8f0" />
+            <rect x="52" y="101" width="24" height="6" rx="3" fill="#3b82f6" />
+            <text x="74" y="140" text-anchor="middle" font-size="10" font-weight="600" class="svg-caption">Web-Based Test</text>
+
+            <!-- Right Window: Live Video Meeting -->
+            <rect x="146" y="16" width="120" height="102" rx="8" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.2" />
+            <path d="M146 24 C146 19.5 149.5 16 154 16 L258 16 C262.5 16 266 19.5 266 24 L266 30 L146 30 Z" fill="#1e293b" />
+            <circle cx="155" cy="23" r="2.2" fill="#ef4444" />
+            <circle cx="162" cy="23" r="2.2" fill="#f59e0b" />
+            <circle cx="169" cy="23" r="2.2" fill="#10b981" />
+            <rect x="146" y="30" width="18" height="88" fill="#f1f5f9" />
+            <rect x="150" y="37" width="10" height="8" rx="2" fill="#94a3b8" opacity="0.6" />
+            <rect x="150" y="50" width="10" height="8" rx="2" fill="#3b82f6" opacity="0.7" />
+            <rect x="150" y="63" width="10" height="8" rx="2" fill="#94a3b8" opacity="0.6" />
+            <rect x="170" y="37" width="54" height="12" rx="4" fill="#e2e8f0" />
+            <rect x="175" y="41.5" width="38" height="3" rx="1.5" fill="#64748b" />
+            <rect x="180" y="55" width="74" height="16" rx="4" fill="#60a5fa" />
+            <rect x="186" y="59.5" width="52" height="3" rx="1.5" fill="#ffffff" />
+            <rect x="186" y="65" width="34" height="2.5" rx="1.2" fill="#dbeafe" />
+            <rect x="170" y="77" width="60" height="12" rx="4" fill="#e2e8f0" />
+            <rect x="175" y="81.5" width="42" height="3" rx="1.5" fill="#64748b" />
+            <rect x="186" y="95" width="68" height="13" rx="4" fill="#3b82f6" />
+            <rect x="192" y="100" width="44" height="3" rx="1.5" fill="#ffffff" />
+            <rect x="234" y="34" width="26" height="22" rx="4" fill="#0f172a" stroke="#38bdf8" stroke-width="1" />
+            <circle cx="247" cy="42" r="4" fill="#f2cbb0" />
+            <path d="M240 56 C240 50 243 47 247 47 C251 47 254 50 254 56 Z" fill="#38bdf8" />
+            <text x="206" y="140" text-anchor="middle" font-size="10" font-weight="600" class="svg-caption">Live Video Meeting</text>
+          </svg>
         </div>
-
-        <button
-          *ngIf="level > 0"
-          type="button"
-          class="tree-node-card"
-          role="treeitem"
-          [attr.aria-expanded]="node.children?.length ? isExpanded(node.id) : null"
-          [class.is-expanded]="isExpanded(node.id)"
-          [class.is-selected]="selectedNodeId === node.id"
-          (click)="toggleNode(node)"
-        >
-          <ng-container *ngTemplateOutlet="nodeMainTemplate; context: { node: node, level: level }"></ng-container>
-
-          <span *ngIf="node.children?.length" class="node-toggle-indicator" [class.rotated]="isExpanded(node.id)" aria-hidden="true">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-              <polyline points="9 18 15 12 9 6"></polyline>
-            </svg>
-          </span>
-        </button>
-
-        <ul class="tree-children" *ngIf="node.children?.length && (level === 0 || isExpanded(node.id))" role="group">
-          <li class="tree-child-item" *ngFor="let child of node.children">
-            <ng-container *ngTemplateOutlet="treeNodeTemplate; context: { node: child, level: level + 1 }"></ng-container>
-          </li>
-        </ul>
+        <h3>Interactive Interview Formats</h3>
+        <p>Candidates take the interview in-browser or through Zoom, Google Meet, and MS Teams.</p>
       </div>
-    </ng-template>
+
+      <!-- Step 03 -->
+      <div class="card process-card">
+        <span class="step-badge">03 &bull; REAL-TIME MONITORING</span>
+        <div class="step-visual" aria-hidden="true">
+          <svg viewBox="0 0 280 164" class="step-svg">
+            <rect x="14" y="14" width="246" height="128" rx="10" fill="#131c2e" stroke="#334155" stroke-width="1.4" />
+            <path d="M14 24 C14 18.5 18.5 14 24 14 L250 14 C255.5 14 260 18.5 260 24 L260 30 L14 30 Z" fill="#1e293b" />
+            <circle cx="25" cy="22" r="2.5" fill="#ef4444" />
+            <circle cx="34" cy="22" r="2.5" fill="#f59e0b" />
+            <circle cx="43" cy="22" r="2.5" fill="#10b981" />
+
+            <!-- Live Transcript Lines -->
+            <circle cx="30" cy="46" r="6" fill="#38bdf8" opacity="0.85" />
+            <rect x="42" y="42" width="114" height="4" rx="2" fill="#e2e8f0" opacity="0.8" />
+            <rect x="42" y="49" width="84" height="3" rx="1.5" fill="#94a3b8" opacity="0.5" />
+
+            <circle cx="30" cy="66" r="6" fill="#3b82f6" />
+            <rect x="42" y="62" width="102" height="4" rx="2" fill="#93c5fd" opacity="0.85" />
+            <rect x="42" y="69" width="118" height="3" rx="1.5" fill="#94a3b8" opacity="0.5" />
+
+            <circle cx="30" cy="86" r="6" fill="#10b981" opacity="0.85" />
+            <rect x="42" y="82" width="94" height="4" rx="2" fill="#e2e8f0" opacity="0.75" />
+            <rect x="42" y="89" width="68" height="3" rx="1.5" fill="#94a3b8" opacity="0.45" />
+
+            <!-- Candidate Video Tile -->
+            <rect x="176" y="38" width="74" height="58" rx="7" fill="#0f172a" stroke="#38bdf8" stroke-width="1.2" />
+            <rect x="180" y="42" width="66" height="50" rx="5" fill="#1e293b" />
+            <path d="M196 92 C196 79 203 73 213 73 C223 73 230 79 230 92 Z" fill="#38bdf8" opacity="0.85" />
+            <circle cx="213" cy="61" r="10" fill="#f1c7a8" />
+            <path d="M202 62 C202 51 207 47 213 47 C219 47 224 51 224 62 L224 70 C222 64 218 58 213 58 C208 58 204 64 202 70 Z" fill="#0f172a" />
+
+            <!-- Audio Waveform inset strip bottom-left -->
+            <rect x="24" y="104" width="142" height="26" rx="6" fill="#0b1120" stroke="#1e293b" stroke-width="1" />
+            <g transform="translate(32, 117)" stroke="#38bdf8" stroke-width="2.2" stroke-linecap="round">
+              <line x1="0" y1="-3" x2="0" y2="3" />
+              <line x1="7" y1="-6" x2="7" y2="6" />
+              <line x1="14" y1="-4" x2="14" y2="4" />
+              <line x1="21" y1="-9" x2="21" y2="9" stroke="#60a5fa" />
+              <line x1="28" y1="-5" x2="28" y2="5" />
+              <line x1="35" y1="-10" x2="35" y2="10" stroke="#10b981" />
+              <line x1="42" y1="-7" x2="42" y2="7" />
+              <line x1="49" y1="-4" x2="49" y2="4" />
+              <line x1="56" y1="-8" x2="56" y2="8" stroke="#60a5fa" />
+              <line x1="63" y1="-10" x2="63" y2="10" stroke="#10b981" />
+              <line x1="70" y1="-6" x2="70" y2="6" />
+              <line x1="77" y1="-3" x2="77" y2="3" />
+              <line x1="84" y1="-8" x2="84" y2="8" />
+              <line x1="91" y1="-5" x2="91" y2="5" />
+              <line x1="98" y1="-9" x2="98" y2="9" stroke="#10b981" />
+              <line x1="105" y1="-5" x2="105" y2="5" />
+              <line x1="112" y1="-7" x2="112" y2="7" />
+              <line x1="119" y1="-4" x2="119" y2="4" />
+              <line x1="126" y1="-2" x2="126" y2="2" />
+            </g>
+
+            <!-- Floating Emerald Shield Badge Bottom Right -->
+            <rect x="172" y="106" width="96" height="44" rx="10" fill="#064e3b" stroke="#10b981" stroke-width="1.4" />
+            <path d="M190 118 L199 121.5 V128.5 C199 134 195 138 190 140 C185 138 181 134 181 128.5 V121.5 Z" fill="#10b981" />
+            <path d="M186.5 128.5 L189 131 L194 125.5" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+            <text x="206" y="126" font-size="8.5" font-weight="700" fill="#ecfdf5">Session</text>
+            <text x="206" y="137" font-size="8.5" font-weight="700" fill="#6ee7b7">Protected</text>
+          </svg>
+        </div>
+        <h3>Real-Time Transcripts &amp; Monitoring</h3>
+        <p>Streams instant voice-to-text transcription and continuous integrity checks during the session.</p>
+      </div>
+
+      <!-- Step 04 -->
+      <div class="card process-card">
+        <span class="step-badge">04 &bull; AI GRADING &amp; REPORTS</span>
+        <div class="step-visual" aria-hidden="true">
+          <svg viewBox="0 0 280 164" class="step-svg">
+            <rect x="12" y="14" width="252" height="128" rx="9" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.2" />
+            <path d="M12 23 C12 18 16 14 21 14 L34 14 L34 142 L21 142 C16 142 12 138 12 133 Z" fill="#0f172a" />
+            <circle cx="23" cy="26" r="3.5" fill="#3b82f6" />
+            <rect x="19" y="40" width="8" height="6" rx="1.5" fill="#64748b" />
+            <rect x="19" y="52" width="8" height="6" rx="1.5" fill="#38bdf8" />
+            <rect x="19" y="64" width="8" height="6" rx="1.5" fill="#64748b" />
+            <rect x="19" y="76" width="8" height="6" rx="1.5" fill="#64748b" />
+
+            <text x="44" y="29" font-size="8.5" font-weight="800" fill="#0f172a">Candidate Evaluation</text>
+            <rect x="204" y="20" width="52" height="12" rx="4" fill="#2563eb" />
+            <rect x="212" y="25" width="36" height="2.5" rx="1.2" fill="#ffffff" opacity="0.9" />
+
+            <rect x="44" y="38" width="66" height="28" rx="5" fill="#ffffff" stroke="#e2e8f0" stroke-width="1" />
+            <rect x="50" y="44" width="12" height="12" rx="3" fill="#dbeafe" />
+            <rect x="66" y="45" width="34" height="3.5" rx="1.5" fill="#1e293b" opacity="0.65" />
+            <rect x="66" y="51" width="22" height="3" rx="1.5" fill="#94a3b8" />
+
+            <rect x="116" y="38" width="66" height="28" rx="5" fill="#ffffff" stroke="#e2e8f0" stroke-width="1" />
+            <rect x="122" y="44" width="12" height="12" rx="3" fill="#d1fae5" />
+            <rect x="138" y="45" width="34" height="3.5" rx="1.5" fill="#1e293b" opacity="0.65" />
+            <rect x="138" y="51" width="24" height="3" rx="1.5" fill="#10b981" />
+
+            <rect x="188" y="38" width="68" height="28" rx="5" fill="#ffffff" stroke="#e2e8f0" stroke-width="1" />
+            <rect x="194" y="44" width="12" height="12" rx="3" fill="#fef3c7" />
+            <rect x="210" y="45" width="34" height="3.5" rx="1.5" fill="#1e293b" opacity="0.65" />
+            <rect x="210" y="51" width="22" height="3" rx="1.5" fill="#f59e0b" />
+
+            <rect x="44" y="72" width="98" height="58" rx="6" fill="#ffffff" stroke="#e2e8f0" stroke-width="1" />
+            <text x="52" y="84" font-size="6.8" font-weight="700" fill="#64748b">Grade</text>
+            <text x="52" y="100" font-size="11.5" font-weight="800" fill="#059669">85 / 100</text>
+            <text x="103" y="100" font-size="7.5" font-weight="700" fill="#10b981">&bull; Pass</text>
+            <rect x="52" y="108" width="76" height="3" rx="1.5" fill="#cbd5e1" />
+            <rect x="52" y="115" width="54" height="3" rx="1.5" fill="#e2e8f0" />
+
+            <rect x="148" y="72" width="108" height="58" rx="6" fill="#ffffff" stroke="#e2e8f0" stroke-width="1" />
+            <text x="156" y="84" font-size="6.8" font-weight="700" fill="#64748b">Breakdown</text>
+            <rect x="156" y="90" width="90" height="5" rx="2.5" fill="#e2e8f0" />
+            <rect x="156" y="90" width="78" height="5" rx="2.5" fill="#10b981" />
+            <rect x="156" y="100" width="90" height="5" rx="2.5" fill="#e2e8f0" />
+            <rect x="156" y="100" width="64" height="5" rx="2.5" fill="#3b82f6" />
+            <rect x="156" y="110" width="90" height="5" rx="2.5" fill="#e2e8f0" />
+            <rect x="156" y="110" width="46" height="5" rx="2.5" fill="#f59e0b" />
+
+            <rect x="154" y="120" width="114" height="30" rx="8" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.2" />
+            <rect x="163" y="127" width="14" height="16" rx="2.5" fill="#ef4444" />
+            <text x="170" y="138" text-anchor="middle" font-size="5.5" font-weight="800" fill="#ffffff">PDF</text>
+            <text x="184" y="138" font-size="8.2" font-weight="700" fill="#0f172a">Download Report</text>
+          </svg>
+        </div>
+        <h3>Instant AI Grading &amp; Reports</h3>
+        <p>Automatically evaluates answers against set criteria and generates downloadable candidate reports.</p>
+      </div>
+    </div>
   </section>
 
   <!-- 3. Dual Exam Modes -->
