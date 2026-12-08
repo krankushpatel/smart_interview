@@ -71,16 +71,6 @@
     0 0 60px rgba(59, 130, 246, 0.22),
     0 1px 0 rgba(255, 255, 255, 0.08) inset;
 
-  &::before {
-    content: '';
-    position: absolute;
-    top: 0;
-    left: 0;
-    right: 0;
-    height: 4px;
-    background: linear-gradient(90deg, var(--accent) 0%, #10b981 100%);
-  }
-
   @media (max-width: 480px) {
     padding: 28px 22px 24px;
   }
