@@ -1,5 +1,6 @@
 import { Component, OnInit, inject } from '@angular/core';
 import { CommonModule } from '@angular/common';
+import { HttpClient } from '@angular/common/http';
 import { RouterOutlet } from '@angular/router';
 import { BrandService } from './services/brand.service';
 import { ProctorEngineService } from './services/proctor-engine.service';
@@ -19,11 +20,13 @@ import { NavbarComponent } from './components/navbar/navbar.component';
 })
 export class AppComponent implements OnInit {
   private brand = inject(BrandService);
+  private http = inject(HttpClient);
   private theme = inject(ThemeService);
   readonly proctor = inject(ProctorEngineService);
 
   ngOnInit(): void {
     this.brand.applyDocumentBranding();
     this.theme.init();
+    void this.brand.syncFromServer(this.http);
   }
 }

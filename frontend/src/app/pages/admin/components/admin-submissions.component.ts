@@ -2,13 +2,14 @@ import { Component, Input, inject } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { VideoModalComponent } from './video-modal.component';
+import { ResetFilterButtonComponent } from './reset-filter-button.component';
 import { AuthService } from '../../../services/auth.service';
 import { environment } from '../../../../environments/environment';
 
 @Component({
   selector: 'app-admin-submissions',
   standalone: true,
-  imports: [CommonModule, FormsModule, VideoModalComponent],
+  imports: [CommonModule, FormsModule, VideoModalComponent, ResetFilterButtonComponent],
   template: `
     <div class="panel">
       <div class="panel-top">
@@ -21,9 +22,19 @@ import { environment } from '../../../../environments/environment';
           <option value="">All Categories</option>
           <option *ngFor="let cat of uniqueCategories" [value]="cat">{{ cat }}</option>
         </select>
+        <app-reset-filter-button *ngIf="hasActiveFilters" (resetClicked)="resetFilters()"></app-reset-filter-button>
       </div>
 
-      <div *ngIf="filtered.length === 0" class="empty-state">No submissions match your filters.</div>
+      <div *ngIf="filtered.length === 0" class="empty-state">
+        <p class="empty-msg">
+          {{ hasActiveFilters ? 'No submissions match your filters.' : 'No submissions found yet.' }}
+        </p>
+        <app-reset-filter-button
+          *ngIf="hasActiveFilters"
+          class="empty-reset-btn"
+          (resetClicked)="resetFilters()"
+        ></app-reset-filter-button>
+      </div>
 
       <div class="list-grid" *ngIf="filtered.length > 0">
         <div class="item-card" *ngFor="let s of filtered" (click)="selected = s">
@@ -63,7 +74,7 @@ import { environment } from '../../../../environments/environment';
   `,
   styles: [`
     .panel { background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: 14px; padding: 18px 20px; }
-    .panel-top { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 14px; }
+    .panel-top { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 14px; }
     .search-input { flex: 1.5; min-width: 200px; padding: 9px 12px; border-radius: 8px; border: 1px solid var(--border-color); background: var(--bg-primary); color: var(--text-primary); }
     .filter-select { flex: 1; min-width: 150px; padding: 9px 10px; border-radius: 8px; border: 1px solid var(--border-color); background: var(--bg-primary); color: var(--text-primary); }
     .list-grid { display: grid; gap: 10px; }
@@ -76,6 +87,8 @@ import { environment } from '../../../../environments/environment';
     .btn-sm { padding: 6px 12px; border: 1px solid var(--border-color); border-radius: 7px; background: var(--bg-secondary); color: var(--text-primary); font-weight: 600; cursor: pointer; &.primary { background: var(--accent); color: #fff; border-color: var(--accent); } }
     .btn-primary { padding: 9px 18px; border: none; border-radius: 8px; background: var(--accent); color: #fff; font-weight: 600; cursor: pointer; }
     .empty-state { padding: 26px; text-align: center; color: var(--text-muted); border: 1px dashed var(--border-color); border-radius: 10px; }
+    .empty-msg { margin: 0; }
+    .empty-reset-btn { margin-top: 12px; }
     .modal-backdrop { position: fixed; inset: 0; background: rgba(2,6,23,0.72); display: flex; align-items: center; justify-content: center; padding: 16px; z-index: 200; }
     .modal-box { width: 100%; max-width: 540px; background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: 14px; padding: 22px; max-height: 90vh; overflow-y: auto; h3 { margin-top: 0; } p { line-height: 1.5; color: var(--text-secondary); } }
     .modal-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 14px; }
@@ -89,6 +102,16 @@ export class AdminSubmissionsComponent {
   filterCategory = '';
   selected: any = null;
   videoUrl = '';
+
+  get hasActiveFilters(): boolean {
+    return Boolean(this.search.trim() || this.filterStudent || this.filterCategory);
+  }
+
+  resetFilters(): void {
+    this.search = '';
+    this.filterStudent = '';
+    this.filterCategory = '';
+  }
 
   get uniqueStudents(): string[] {
     return Array.from(new Set(this.submissions.map((s) => s.username).filter(Boolean))).sort();

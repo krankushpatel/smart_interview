@@ -5,12 +5,13 @@ import { AdminService, GroupRow, QuestionRow } from '../../../services/admin.ser
 import { AuthService } from '../../../services/auth.service';
 import { ConfirmDeleteModalComponent } from './confirm-delete-modal.component';
 import { QuestionModalComponent } from './question-modal.component';
+import { ResetFilterButtonComponent } from './reset-filter-button.component';
 import { environment } from '../../../../environments/environment';
 
 @Component({
   selector: 'app-admin-questions',
   standalone: true,
-  imports: [CommonModule, FormsModule, ConfirmDeleteModalComponent, QuestionModalComponent],
+  imports: [CommonModule, FormsModule, ConfirmDeleteModalComponent, QuestionModalComponent, ResetFilterButtonComponent],
   template: `
     <div class="panel filter-panel">
       <div class="panel-top">
@@ -40,6 +41,7 @@ import { environment } from '../../../../environments/environment';
           <option value="Medium">Medium</option>
           <option value="Hard">Hard</option>
         </select>
+        <app-reset-filter-button *ngIf="hasActiveFilters" (resetClicked)="resetFilters()"></app-reset-filter-button>
         <button type="button" class="btn-primary" (click)="openAdd()">+ Add Question</button>
       </div>
       <div class="scope-bar" *ngIf="lockedGroupId">
@@ -63,7 +65,20 @@ import { environment } from '../../../../environments/environment';
 
     <div class="panel list-panel">
       <div *ngIf="filtered.length === 0" class="empty-state">
-        {{ lockedGroupId ? 'No questions assigned to this group yet. Click "+ Add Question" to add or bulk import questions.' : 'No questions match your filters.' }}
+        <p class="empty-msg">
+          {{
+            hasActiveFilters
+              ? 'No questions match your filters.'
+              : lockedGroupId
+                ? 'No questions assigned to this group yet. Click "+ Add Question" to add or bulk import questions.'
+                : 'No questions added yet. Click "+ Add Question" to create your first question.'
+          }}
+        </p>
+        <app-reset-filter-button
+          *ngIf="hasActiveFilters"
+          class="empty-reset-btn"
+          (resetClicked)="resetFilters()"
+        ></app-reset-filter-button>
       </div>
       <ng-container *ngIf="filtered.length > 0">
         <div class="pagination-bar">
@@ -183,6 +198,8 @@ import { environment } from '../../../../environments/environment';
     .page-btns { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; }
     .page-ellipsis { padding: 0 4px; color: var(--text-muted); }
     .empty-state { padding: 26px; text-align: center; color: var(--text-muted); border: 1px dashed var(--border-color); border-radius: 10px; }
+    .empty-msg { margin: 0; }
+    .empty-reset-btn { margin-top: 12px; }
     .img-modal-backdrop { position: fixed; inset: 0; background: rgba(2,6,23,0.82); display: flex; align-items: center; justify-content: center; padding: 16px; z-index: 260; }
     .img-modal-box { position: relative; max-width: 780px; width: 100%; background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: 12px; padding: 12px; img { width: 100%; max-height: 80vh; object-fit: contain; border-radius: 8px; display: block; } }
     .img-modal-close { position: absolute; top: 10px; right: 10px; width: 30px; height: 30px; border: none; border-radius: 50%; background: rgba(2,6,23,0.75); color: #fff; font-weight: 700; cursor: pointer; }
@@ -290,7 +307,30 @@ export class AdminQuestionsComponent implements OnInit {
     return pages;
   }
 
+  get hasActiveFilters(): boolean {
+    const groupFilterActive = this.lockedGroupId
+      ? this.includeOrgWideInGroup
+      : Boolean(this.filterGroup);
+    return Boolean(
+      this.searchText.trim() ||
+      groupFilterActive ||
+      this.filterClass ||
+      this.filterCategory ||
+      this.filterDifficulty
+    );
+  }
+
   onFilterChange(): void {
+    this.currentPage = 1;
+  }
+
+  resetFilters(): void {
+    this.searchText = '';
+    this.filterGroup = '';
+    this.includeOrgWideInGroup = false;
+    this.filterClass = '';
+    this.filterCategory = '';
+    this.filterDifficulty = '';
     this.currentPage = 1;
   }
 

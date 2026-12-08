@@ -17,3 +17,4 @@ export * from './question-modal.component';
 export * from './admin-live-tracking.component';
 export * from './admin-bulk-import.component';
 export * from './admin-settings.component';
+export * from './reset-filter-button.component';

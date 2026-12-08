@@ -11,6 +11,7 @@ import { ConfirmDeleteModalComponent } from './confirm-delete-modal.component';
 import { ScheduleModalComponent } from './schedule-modal.component';
 import { QuestionModalComponent } from './question-modal.component';
 import { AdminQuestionsComponent } from './admin-questions.component';
+import { ResetFilterButtonComponent } from './reset-filter-button.component';
 
 @Component({
   selector: 'app-admin-students',
@@ -27,6 +28,7 @@ import { AdminQuestionsComponent } from './admin-questions.component';
     ScheduleModalComponent,
     QuestionModalComponent,
     AdminQuestionsComponent,
+    ResetFilterButtonComponent,
   ],
   template: `
     <div class="panel">
@@ -44,7 +46,19 @@ import { AdminQuestionsComponent } from './admin-questions.component';
       <!-- INDIVIDUAL TAB -->
       <ng-container *ngIf="subTab === 'individual'">
         <div class="panel-top">
-          <input class="search-input" type="text" [(ngModel)]="search" placeholder="Search individual students by name, username, or email..." />
+          <div class="search-wrap">
+            <input class="search-input" type="text" [(ngModel)]="search" placeholder="Search individual students by name, username, or email..." />
+            <button
+              type="button"
+              class="search-clear-btn"
+              *ngIf="search.trim()"
+              (click)="search = ''"
+              title="Clear search"
+              aria-label="Clear individual student search"
+            >
+              &times;
+            </button>
+          </div>
           <button type="button" class="btn-primary" (click)="openAddStudent(null, null)">+ Add Student</button>
         </div>
 
@@ -59,7 +73,17 @@ import { AdminQuestionsComponent } from './admin-questions.component';
           <button type="button" class="btn-sm" (click)="selectedUsernames.clear()">Clear</button>
         </div>
 
-        <div *ngIf="filteredIndividual.length === 0" class="empty-state">No individual students found in this organization.</div>
+        <div *ngIf="filteredIndividual.length === 0" class="empty-state">
+          <p class="empty-msg">
+            {{ search.trim() ? 'No individual students match your search.' : 'No individual students found in this organization.' }}
+          </p>
+          <app-reset-filter-button
+            *ngIf="search.trim()"
+            label="Clear Search"
+            class="empty-reset-btn"
+            (resetClicked)="search = ''"
+          ></app-reset-filter-button>
+        </div>
 
         <div class="list-grid" *ngIf="filteredIndividual.length > 0">
           <div class="item-card group-row" *ngFor="let s of filteredIndividual" (click)="openProfile(s.username)">
@@ -88,12 +112,32 @@ import { AdminQuestionsComponent } from './admin-questions.component';
       <ng-container *ngIf="subTab === 'groups'">
         <ng-container *ngIf="!selectedGroup; else groupDetailTpl">
           <div class="panel-top">
-            <input class="search-input" type="text" [(ngModel)]="groupSearch" placeholder="Search by Group, Student Name, or Email..." />
+            <div class="search-wrap">
+              <input class="search-input" type="text" [(ngModel)]="groupSearch" placeholder="Search by Group, Student Name, or Email..." />
+              <button
+                type="button"
+                class="search-clear-btn"
+                *ngIf="groupSearch.trim()"
+                (click)="groupSearch = ''"
+                title="Clear search"
+                aria-label="Clear group search"
+              >
+                &times;
+              </button>
+            </div>
             <button type="button" class="btn-primary" (click)="openGroupModal(null)">+ Create Group</button>
           </div>
 
           <div *ngIf="filteredGroups.length === 0" class="empty-state">
-            {{ groupSearch.trim() ? 'No matching groups or students found.' : 'No groups created yet. Create a group to organize students.' }}
+            <p class="empty-msg">
+              {{ groupSearch.trim() ? 'No matching groups or students found.' : 'No groups created yet. Create a group to organize students.' }}
+            </p>
+            <app-reset-filter-button
+              *ngIf="groupSearch.trim()"
+              label="Clear Search"
+              class="empty-reset-btn"
+              (resetClicked)="groupSearch = ''"
+            ></app-reset-filter-button>
           </div>
 
           <div class="list-grid" *ngIf="filteredGroups.length > 0">
@@ -159,7 +203,7 @@ import { AdminQuestionsComponent } from './admin-questions.component';
               [class.active]="groupDetailTab === 'questions'"
               (click)="groupDetailTab = 'questions'"
             >
-              Group Questions ({{ selectedGroupQuestionCount }})
+              View Questions ({{ selectedGroupQuestionCount }})
             </button>
           </div>
 
@@ -276,8 +320,28 @@ import { AdminQuestionsComponent } from './admin-questions.component';
     .panel { background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: 14px; padding: 18px 20px; }
     .subtab-bar { display: flex; gap: 8px; margin-bottom: 14px; border-bottom: 1px solid var(--border-color); padding-bottom: 10px; }
     .subtab { padding: 8px 16px; border: 1px solid var(--border-color); border-radius: 8px; background: var(--bg-primary); color: var(--text-secondary); font-weight: 600; cursor: pointer; &.active { background: var(--accent); color: #fff; border-color: var(--accent); } }
-    .panel-top { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 14px; }
-    .search-input { flex: 1; min-width: 200px; padding: 9px 12px; border-radius: 8px; border: 1px solid var(--border-color); background: var(--bg-primary); color: var(--text-primary); }
+    .panel-top { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 14px; }
+    .search-wrap { position: relative; flex: 1; min-width: 200px; display: flex; align-items: center; }
+    .search-input { width: 100%; padding: 9px 34px 9px 12px; border-radius: 8px; border: 1px solid var(--border-color); background: var(--bg-primary); color: var(--text-primary); }
+    .search-clear-btn {
+      position: absolute;
+      right: 8px;
+      width: 22px;
+      height: 22px;
+      border: none;
+      border-radius: 50%;
+      background: var(--bg-elevated);
+      color: var(--text-secondary);
+      font-size: 1rem;
+      line-height: 1;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 0;
+      cursor: pointer;
+      transition: color 0.15s ease, background-color 0.15s ease;
+      &:hover { color: var(--text-primary); background: var(--accent-soft); }
+    }
     .bulk-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 10px 14px; margin-bottom: 12px; border-radius: 10px; background: rgba(59,130,246,0.1); border: 1px solid rgba(59,130,246,0.3); font-size: 0.88rem; font-weight: 600; }
     .inline-select { padding: 6px 10px; border-radius: 7px; border: 1px solid var(--border-color); background: var(--bg-primary); color: var(--text-primary); }
     .group-header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-bottom: 14px; padding-bottom: 12px; border-bottom: 1px solid var(--border-color); }
@@ -297,6 +361,8 @@ import { AdminQuestionsComponent } from './admin-questions.component';
     .btn-secondary { padding: 10px 18px; border: 1px solid var(--border-color); border-radius: 8px; background: var(--bg-primary); color: var(--text-primary); font-weight: 600; cursor: pointer; }
     .btn-sm { padding: 6px 12px; border: 1px solid var(--border-color); border-radius: 7px; background: var(--bg-secondary); color: var(--text-primary); font-weight: 600; cursor: pointer; &.primary { background: var(--accent); color: #fff; border-color: var(--accent); } &.danger { border-color: rgba(239,68,68,0.35); color: var(--danger); } }
     .empty-state { padding: 26px; text-align: center; color: var(--text-muted); border: 1px dashed var(--border-color); border-radius: 10px; }
+    .empty-msg { margin: 0; }
+    .empty-reset-btn { margin-top: 12px; }
     .modal-backdrop { position: fixed; inset: 0; background: rgba(2,6,23,0.72); display: flex; align-items: center; justify-content: center; padding: 16px; z-index: 200; }
     .modal-box { width: 100%; max-width: 460px; background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: 14px; padding: 22px; h3 { margin: 0 0 14px; } }
     .field { margin-bottom: 12px; label { display: block; font-size: 0.84rem; font-weight: 600; color: var(--text-secondary); margin-bottom: 5px; } input { width: 100%; box-sizing: border-box; padding: 9px 11px; border-radius: 8px; border: 1px solid var(--border-color); background: var(--bg-primary); color: var(--text-primary); } }

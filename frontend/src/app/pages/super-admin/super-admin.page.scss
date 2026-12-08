@@ -186,10 +186,11 @@
   background: var(--bg-secondary);
   border: 1px solid var(--border-color);
   border-radius: 14px;
-  padding: 14px 16px;
+  padding: 16px 18px;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  justify-content: space-between;
+  gap: 10px;
   transition: border-color 0.18s ease;
 
   &:hover {
@@ -198,15 +199,9 @@
 
   .stat-label {
     display: block;
-    font-size: 0.82rem;
-    color: var(--text-secondary);
-    margin: 2px 0 0;
-  }
-
-  strong {
-    display: block;
-    font-size: 1.45rem;
-    line-height: 1.15;
+    font-size: 0.92rem;
+    font-weight: 700;
+    line-height: 1.3;
     color: var(--text-primary);
   }
 }
@@ -215,29 +210,22 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  margin-bottom: 2px;
+  gap: 12px;
 }
 
-.stat-top-count {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 26px;
-  height: 23px;
-  padding: 0 8px;
-  border-radius: 7px;
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-color);
+.stat-count {
+  display: block;
+  font-size: 1.75rem;
+  font-weight: 400;
+  line-height: 1.1;
   color: var(--text-primary);
-  font-size: 0.8rem;
-  font-weight: 700;
+  font-variant-numeric: tabular-nums;
 }
 
 .stat-icon-box {
-  width: 30px;
-  height: 30px;
-  border-radius: 8px;
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
   background: var(--bg-elevated);
   border: 1px solid var(--border-color);
   color: var(--text-secondary);
@@ -245,13 +233,6 @@
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-}
-
-.stat-muted {
-  font-size: 0.92rem;
-  font-weight: 500;
-  color: var(--text-muted);
-  padding: 3px 0;
 }
 
 .panel {
@@ -538,7 +519,7 @@
 }
 
 .field {
-  label {
+  > label {
     display: block;
     font-size: 0.84rem;
     font-weight: 600;
@@ -840,15 +821,27 @@
 }
 
 .btn-upload-logo {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
   padding: 9px 14px;
   border-radius: 8px;
-  background: var(--accent);
-  color: #ffffff;
+  border: 1px solid var(--border-color);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
   font-size: 0.86rem;
   font-weight: 600;
+  line-height: 1.25;
   cursor: pointer;
   white-space: nowrap;
-  &:hover { background: var(--accent-hover); }
+  transition: background-color 0.15s, border-color 0.15s, color 0.15s;
+
+  &:hover {
+    background: var(--accent-soft);
+    border-color: var(--accent);
+    color: var(--accent-text);
+  }
 }
 
 .modal-backdrop {
@@ -1069,5 +1062,202 @@
     font-size: 0.96rem;
     color: var(--text-primary);
     word-break: break-word;
+  }
+}
+
+.secret-input-flex {
+  flex: 1;
+}
+
+.field-label-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+}
+
+.secret-state-badge {
+  font-size: 0.75rem;
+  color: #10b981;
+  font-weight: 700;
+
+  &.inline-gap {
+    margin-left: 6px;
+  }
+}
+
+.btn-clear-secret {
+  margin-left: 6px;
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--danger);
+  cursor: pointer;
+  font-size: 0.75rem;
+  text-decoration: underline;
+}
+
+.settings-action-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 18px;
+}
+
+.settings-section-spacer {
+  margin-bottom: 18px;
+}
+
+.settings-sub-heading {
+  margin-top: 8px;
+}
+
+.settings-grid-compact {
+  margin-bottom: 14px;
+}
+
+.settings-grid-roomy {
+  margin-bottom: 16px;
+}
+
+.test-result-msg {
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: var(--danger);
+
+  &.ok {
+    color: #10b981;
+  }
+
+  &.warn {
+    color: #f59e0b;
+  }
+}
+
+.inline-help-note {
+  color: var(--text-secondary);
+  font-size: 0.78rem;
+}
+
+.custom-fallback-row {
+  display: flex;
+  gap: 8px;
+}
+
+.meet-pool-card {
+  padding: 14px 16px;
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  background: var(--bg-primary);
+  margin-bottom: 18px;
+}
+
+.meet-pool-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.meet-pool-title {
+  font-size: 0.9rem;
+  color: var(--text-primary);
+}
+
+.meet-pool-sub {
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+  margin-top: 2px;
+}
+
+.meet-pool-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.btn-upload-compact {
+  margin: 0;
+}
+
+.btn-clear-pool {
+  font-size: 0.78rem;
+  padding: 6px 10px;
+}
+
+.meet-pool-empty {
+  font-size: 0.82rem;
+  color: var(--text-secondary);
+  padding: 6px 0;
+}
+
+.meet-session-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.meet-session-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: var(--bg-secondary);
+}
+
+.meet-session-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.meet-session-label {
+  font-size: 0.85rem;
+}
+
+.meet-session-pill {
+  padding: 2px 8px;
+  font-size: 0.72rem;
+}
+
+.meet-session-cookies {
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+}
+
+.meet-session-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.btn-session-test {
+  padding: 4px 10px;
+  font-size: 0.76rem;
+}
+
+.btn-session-remove {
+  padding: 2px 8px;
+  font-size: 1rem;
+}
+
+.meet-session-msg {
+  font-size: 0.84rem;
+  font-weight: 600;
+  margin-top: 8px;
+  color: var(--danger);
+
+  &.ok {
+    color: #10b981;
   }
 }

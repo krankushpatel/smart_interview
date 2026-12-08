@@ -1,11 +1,12 @@
 import { Component, EventEmitter, Input, OnChanges, Output, SimpleChanges } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { LiveViewModalComponent } from './live-view-modal.component';
+import { ResetFilterButtonComponent } from './reset-filter-button.component';
 
 @Component({
   selector: 'app-admin-live-tracking',
   standalone: true,
-  imports: [CommonModule, LiveViewModalComponent],
+  imports: [CommonModule, LiveViewModalComponent, ResetFilterButtonComponent],
   template: `
     <div class="panel">
       <div class="panel-head">
@@ -13,7 +14,14 @@ import { LiveViewModalComponent } from './live-view-modal.component';
           <h2>Live Exam Tracking</h2>
           <p class="sub">Real-time monitoring of active candidates, identity alerts, and proctoring feeds.</p>
         </div>
-        <span class="live-pill">{{ liveExams.length }} Active</span>
+        <div class="panel-head-actions">
+          <app-reset-filter-button
+            *ngIf="showAlertsOnly"
+            label="Reset Filter"
+            (resetClicked)="showAlertsOnly = false"
+          ></app-reset-filter-button>
+          <span class="live-pill">{{ liveExams.length }} Active</span>
+        </div>
       </div>
 
       <div class="kpi-row">
@@ -32,7 +40,15 @@ import { LiveViewModalComponent } from './live-view-modal.component';
       </div>
 
       <div *ngIf="displayedExams.length === 0" class="empty-state">
-        {{ showAlertsOnly ? 'No identity mismatch alerts right now.' : 'No students are currently taking an exam in this organization.' }}
+        <p class="empty-msg">
+          {{ showAlertsOnly ? 'No identity mismatch alerts right now.' : 'No students are currently taking an exam in this organization.' }}
+        </p>
+        <app-reset-filter-button
+          *ngIf="showAlertsOnly"
+          label="Show All Live Exams"
+          class="empty-reset-btn"
+          (resetClicked)="showAlertsOnly = false"
+        ></app-reset-filter-button>
       </div>
 
       <div class="live-grid" *ngIf="displayedExams.length > 0">
@@ -85,6 +101,7 @@ import { LiveViewModalComponent } from './live-view-modal.component';
   styles: [`
     .panel { background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: 14px; padding: 18px 20px; }
     .panel-head { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 14px; h2 { margin: 0 0 4px; font-size: 1.15rem; } .sub { margin: 0; color: var(--text-secondary); font-size: 0.88rem; } }
+    .panel-head-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
     .live-pill { padding: 5px 12px; border-radius: 999px; background: rgba(16,185,129,0.16); color: #10b981; font-weight: 700; font-size: 0.84rem; }
     .kpi-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin-bottom: 14px; }
     .kpi-card { background: var(--bg-primary); border: 1px solid var(--border-color); border-radius: 10px; padding: 14px; &.clickable { cursor: pointer; } &.alert { border-color: rgba(239,68,68,0.45); } }
@@ -103,6 +120,8 @@ import { LiveViewModalComponent } from './live-view-modal.component';
     .card-actions { display: flex; justify-content: flex-end; }
     .btn-sm { padding: 6px 12px; border: 1px solid var(--border-color); border-radius: 7px; font-weight: 600; font-size: 0.8rem; cursor: pointer; &.primary { background: var(--accent); color: #fff; border-color: var(--accent); } }
     .empty-state { padding: 26px; text-align: center; color: var(--text-muted); border: 1px dashed var(--border-color); border-radius: 10px; }
+    .empty-msg { margin: 0; }
+    .empty-reset-btn { margin-top: 12px; }
   `],
 })
 export class AdminLiveTrackingComponent implements OnChanges {

@@ -328,6 +328,9 @@ export class SuperAdminPage implements OnInit, OnDestroy {
       if (saSettingsRes?.settings) {
         this.platformSettings = { ...this.platformSettings, ...saSettingsRes.settings };
         this.clearSecrets = {};
+        if (this.platformSettings.app_name) {
+          this.brand.updateAppName(this.platformSettings.app_name);
+        }
       }
       if (saSettingsRes?.secrets_status) {
         this.secretsStatus = saSettingsRes.secrets_status;
@@ -960,6 +963,7 @@ export class SuperAdminPage implements OnInit, OnDestroy {
       if (res?.secrets_status) {
         this.secretsStatus = res.secrets_status;
       }
+      this.brand.updateAppName(this.platformSettings.app_name);
       this.clearSecrets = {};
       this.settingsMsg = res?.message || 'Platform settings saved successfully.';
     } catch (err: any) {

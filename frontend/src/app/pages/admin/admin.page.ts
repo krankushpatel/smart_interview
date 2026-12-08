@@ -112,6 +112,19 @@ export class AdminPage implements OnInit, OnDestroy {
     return map[this.activeView];
   }
 
+  getSubtitle(): string {
+    const map: Record<AdminTab, string> = {
+      overview: 'Your organization at a glance. Track students, exams, and grading outcomes.',
+      submissions: 'Review completed interviews, scores, proctoring logs, and recorded sessions.',
+      students: 'Manage individual candidates, student groups, schedules, and exam attempts.',
+      questions: 'Create, organize, and classify questions by topic, class, and difficulty.',
+      live: 'Monitor active candidate interviews, camera feeds, and real-time alerts.',
+      bulkimport: 'Import students and question banks in bulk using CSV or Excel templates.',
+      settings: 'Configure conferencing defaults, timers, recording, and evaluation thresholds.',
+    };
+    return map[this.activeView];
+  }
+
   async ngOnInit(): Promise<void> {
     this.refreshSub = this.refreshService.refresh$.subscribe(() => {
       void this.loadAll();

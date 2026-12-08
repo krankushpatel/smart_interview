@@ -1,6 +1,13 @@
 import { Component, EventEmitter, Input, Output } from '@angular/core';
 import { CommonModule } from '@angular/common';
 
+interface KpiCardItem {
+  key: 'total_students' | 'total_questions' | 'total_submissions' | 'active_exams' | 'total_groups';
+  label: string;
+  target: string;
+  icon: 'students' | 'questions' | 'submissions' | 'live' | 'groups';
+}
+
 interface GradeBarItem {
   key: 'excellent' | 'pass' | 'failed' | 'flagged';
   label: string;
@@ -10,7 +17,6 @@ interface GradeBarItem {
   heightPct: number;
   barColor: string;
   barGradient: string;
-  tintBg: string;
 }
 
 @Component({
@@ -19,28 +25,77 @@ interface GradeBarItem {
   imports: [CommonModule],
   template: `
     <div class="stats-grid">
-      <div class="stat-card"><span>Total Students</span><strong>{{ stats.total_students || 0 }}</strong></div>
-      <div class="stat-card"><span>Question Bank</span><strong>{{ stats.total_questions || 0 }}</strong></div>
-      <div class="stat-card"><span>Submissions</span><strong>{{ stats.total_submissions || 0 }}</strong></div>
-      <div class="stat-card"><span>Live Exams</span><strong>{{ stats.active_exams || 0 }}</strong></div>
-      <div class="stat-card"><span>Total Group</span><strong>{{ stats.total_groups || 0 }}</strong></div>
+      <button
+        type="button"
+        class="stat-card"
+        *ngFor="let card of kpiCards"
+        (click)="navigate.emit(card.target)"
+        [class.is-live]="card.key === 'active_exams' && (stats?.active_exams || 0) > 0"
+        [attr.aria-label]="'Open ' + card.label"
+      >
+        <div class="stat-card-top">
+          <span class="stat-count-wrap">
+            <span class="stat-count">{{ stats?.[card.key] || 0 }}</span>
+            <span class="live-dot" *ngIf="card.key === 'active_exams' && (stats?.active_exams || 0) > 0" aria-hidden="true"></span>
+          </span>
+          <span class="stat-icon-box" [class.live]="card.key === 'active_exams' && (stats?.active_exams || 0) > 0" aria-hidden="true">
+            <ng-container [ngSwitch]="card.icon">
+              <svg *ngSwitchCase="'students'" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"></path>
+                <circle cx="9" cy="7" r="4"></circle>
+                <path d="M22 21v-2a4 4 0 0 0-3-3.87"></path>
+                <path d="M16 3.13a4 4 0 0 1 0 7.75"></path>
+              </svg>
+              <svg *ngSwitchCase="'questions'" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"></path>
+                <path d="M9 9h6"></path>
+                <path d="M9 13h6"></path>
+              </svg>
+              <svg *ngSwitchCase="'submissions'" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"></path>
+                <path d="M14 2v6h6"></path>
+                <path d="m9 15 2 2 4-4"></path>
+              </svg>
+              <svg *ngSwitchCase="'live'" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M22 12h-4l-3 9L9 3l-3 9H2"></path>
+              </svg>
+              <svg *ngSwitchCase="'groups'" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect width="7" height="7" x="3" y="3" rx="1"></rect>
+                <rect width="7" height="7" x="14" y="3" rx="1"></rect>
+                <rect width="7" height="7" x="14" y="14" rx="1"></rect>
+                <rect width="7" height="7" x="3" y="14" rx="1"></rect>
+              </svg>
+            </ng-container>
+          </span>
+        </div>
+        <div class="stat-bottom">
+          <span class="stat-label">{{ card.label }}</span>
+          <span class="stat-arrow" aria-hidden="true">&rsaquo;</span>
+        </div>
+      </button>
     </div>
 
     <div class="panel chart-panel">
       <div class="panel-header">
-        <div>
-          <h2>Performance &amp; Evaluation Overview</h2>
-          <p class="sub">A visual breakdown of grading outcomes and student results across the organization.</p>
-        </div>
+        <h2>Performance &amp; Evaluation Overview</h2>
       </div>
 
       <div class="breakdown-card">
         <div class="breakdown-head">
           <span class="breakdown-title">Evaluation Grades Breakdown</span>
-          <span class="graded-legend">
-            <span class="legend-dot"></span>
-            Graded Candidates <strong>({{ totalOutcomes }})</strong>
-          </span>
+          <div class="breakdown-meta">
+            <span class="avg-score-pill">
+              Avg Score: <strong>{{ averageScoreDisplay }}%</strong>
+            </span>
+            <span class="graded-legend">
+              <span class="legend-dot"></span>
+              Graded Candidates <strong>({{ totalOutcomes }})</strong>
+            </span>
+          </div>
+        </div>
+
+        <div class="empty-chart-note" *ngIf="totalOutcomes === 0">
+          No graded exams yet — results will appear once candidates complete an exam.
         </div>
 
         <div class="bar-chart-shell">
@@ -54,13 +109,16 @@ interface GradeBarItem {
             </div>
 
             <div class="bars-grid">
-              <div
+              <button
+                type="button"
                 class="bar-col"
                 *ngFor="let bar of bars"
-                [title]="bar.label + ' (' + bar.range + '): ' + bar.count + ' (' + bar.percent + '%)'"
+                (click)="navigate.emit('submissions')"
+                [title]="bar.label + ' (' + bar.range + '): ' + bar.count + ' (' + bar.percent + '%) — View submissions'"
+                [attr.aria-label]="bar.label + ': ' + bar.count + ' candidates (' + bar.percent + '%). Click to view submissions.'"
               >
-                <div class="bar-track" [style.background]="bar.tintBg">
-                  <div class="bar-value-row">
+                <div class="bar-track">
+                  <div class="bar-value-row" [style.bottom]="bar.count > 0 ? bar.heightPct + '%' : '5px'">
                     <span class="bar-count" [style.color]="bar.count > 0 ? bar.barColor : 'var(--text-muted)'">
                       {{ bar.count }}
                     </span>
@@ -73,7 +131,7 @@ interface GradeBarItem {
                     [style.background]="bar.count > 0 ? bar.barGradient : bar.barColor"
                   ></div>
                 </div>
-              </div>
+              </button>
             </div>
           </div>
 
@@ -107,31 +165,132 @@ interface GradeBarItem {
       margin-bottom: 14px;
       flex-shrink: 0;
 
-      @media (max-width: 980px) {
-        grid-template-columns: repeat(auto-fit, minmax(min(100%, 155px), 1fr));
+      @media (max-width: 1080px) {
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr));
       }
     }
 
     .stat-card {
+      width: 100%;
+      text-align: left;
+      font: inherit;
       background: var(--bg-secondary);
       border: 1px solid var(--border-color);
-      border-radius: 12px;
-      padding: 14px 16px;
+      border-radius: 14px;
+      padding: 15px 16px;
       min-width: 0;
-      span {
-        display: block;
-        font-size: 0.8rem;
-        color: var(--text-secondary);
-        margin-bottom: 4px;
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 10px;
+      cursor: pointer;
+      transition: transform 0.16s ease, border-color 0.18s ease, box-shadow 0.18s ease;
+
+      &:hover {
+        transform: translateY(-2px);
+        border-color: rgba(59, 130, 246, 0.45);
+        box-shadow: 0 8px 20px rgba(15, 23, 42, 0.12);
+
+        .stat-arrow {
+          color: var(--accent-text);
+          transform: translateX(2px);
+        }
       }
-      strong {
-        font-size: 1.4rem;
-        line-height: 1.15;
-        color: var(--text-primary);
+
+      &:focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 2px;
+        border-color: var(--accent);
       }
+
+      &.is-live {
+        border-color: rgba(16, 185, 129, 0.35);
+      }
+    }
+
+    .stat-card-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .stat-count-wrap {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .stat-count {
+      display: block;
+      font-size: 1.7rem;
+      font-weight: 400;
+      line-height: 1.1;
+      color: var(--text-primary);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .live-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #10b981;
+      box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.65);
+      animation: livePulse 1.8s infinite;
+      flex-shrink: 0;
+    }
+
+    @keyframes livePulse {
+      0% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.65); }
+      70% { box-shadow: 0 0 0 7px rgba(16, 185, 129, 0); }
+      100% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0); }
+    }
+
+    .stat-icon-box {
+      width: 34px;
+      height: 34px;
+      border-radius: 9px;
+      background: var(--bg-elevated);
+      border: 1px solid var(--border-color);
+      color: var(--text-secondary);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+
+      &.live {
+        background: rgba(16, 185, 129, 0.14);
+        border-color: rgba(16, 185, 129, 0.3);
+        color: #10b981;
+      }
+    }
+
+    .stat-bottom {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .stat-label {
+      display: block;
+      font-size: 0.88rem;
+      font-weight: 700;
+      line-height: 1.3;
+      color: var(--text-primary);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .stat-arrow {
+      font-size: 1rem;
+      line-height: 1;
+      color: var(--text-muted);
+      transition: color 0.15s ease, transform 0.15s ease;
+      flex-shrink: 0;
     }
 
     .panel {
@@ -153,15 +312,9 @@ interface GradeBarItem {
       flex-shrink: 0;
 
       h2 {
-        margin: 0 0 3px;
+        margin: 0;
         font-size: 1.1rem;
         color: var(--text-primary);
-      }
-
-      .sub {
-        margin: 0;
-        color: var(--text-secondary);
-        font-size: 0.85rem;
       }
     }
 
@@ -182,7 +335,7 @@ interface GradeBarItem {
       justify-content: space-between;
       gap: 10px;
       flex-wrap: wrap;
-      margin-bottom: 8px;
+      margin-bottom: 6px;
       flex-shrink: 0;
     }
 
@@ -190,6 +343,30 @@ interface GradeBarItem {
       font-size: 0.94rem;
       font-weight: 700;
       color: var(--text-primary);
+    }
+
+    .breakdown-meta {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+
+    .avg-score-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 10px;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      border: 1px solid rgba(59, 130, 246, 0.25);
+      color: var(--accent-text);
+      font-size: 0.78rem;
+      font-weight: 600;
+
+      strong {
+        color: var(--text-primary);
+      }
     }
 
     .graded-legend {
@@ -213,6 +390,13 @@ interface GradeBarItem {
       display: inline-block;
     }
 
+    .empty-chart-note {
+      font-size: 0.8rem;
+      color: var(--text-muted);
+      margin-bottom: 2px;
+      flex-shrink: 0;
+    }
+
     .bar-chart-shell {
       flex: 1;
       min-height: 0;
@@ -220,7 +404,7 @@ interface GradeBarItem {
       grid-template-columns: 30px minmax(0, 1fr);
       grid-template-rows: minmax(140px, 1fr) auto;
       column-gap: 12px;
-      padding-top: 24px;
+      padding-top: 26px;
     }
 
     .y-axis {
@@ -286,35 +470,48 @@ interface GradeBarItem {
 
     .bar-col {
       height: 100%;
+      width: 100%;
+      border: none;
+      background: transparent;
+      padding: 0;
+      font: inherit;
+      cursor: pointer;
       display: flex;
       align-items: flex-end;
       justify-content: center;
+      outline: none;
+
+      &:focus-visible .bar-track {
+        outline: 2px solid var(--accent);
+        outline-offset: 2px;
+      }
     }
 
     .bar-track {
+      position: relative;
       width: min(72px, 80%);
       height: 100%;
       border-radius: 10px 10px 3px 3px;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: flex-end;
-      transition: transform 0.18s ease;
+      transition: transform 0.18s ease, background-color 0.18s ease;
     }
 
     .bar-col:hover .bar-track {
       transform: translateY(-2px);
+      background: rgba(148, 163, 184, 0.07);
     }
 
     .bar-value-row {
-      flex: 0 0 auto;
+      position: absolute;
+      left: 50%;
+      transform: translateX(-50%);
       height: 20px;
-      margin-bottom: 4px;
+      margin-bottom: 5px;
       display: flex;
       align-items: center;
       justify-content: center;
       gap: 5px;
       white-space: nowrap;
+      pointer-events: none;
     }
 
     .bar-count {
@@ -333,14 +530,14 @@ interface GradeBarItem {
     }
 
     .bar-fill {
-      flex: 0 0 auto;
-      width: 100%;
-      min-height: 10px;
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0;
       border-radius: 10px 10px 3px 3px;
       transition: height 0.35s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease;
 
       &.zero {
-        min-height: 4px;
         height: 4px !important;
         border-radius: 4px 4px 0 0;
         opacity: 0.38;
@@ -412,6 +609,19 @@ export class AdminOverviewComponent {
   @Input() examSettings: any = {};
   @Output() navigate = new EventEmitter<string>();
 
+  readonly kpiCards: readonly KpiCardItem[] = [
+    { key: 'total_students', label: 'Total Students', target: 'students', icon: 'students' },
+    { key: 'total_questions', label: 'Question Bank', target: 'questions', icon: 'questions' },
+    { key: 'total_submissions', label: 'Submissions', target: 'submissions', icon: 'submissions' },
+    { key: 'active_exams', label: 'Live Exams', target: 'live', icon: 'live' },
+    { key: 'total_groups', label: 'Total Groups', target: 'students:groups', icon: 'groups' },
+  ];
+
+  get averageScoreDisplay(): number {
+    const raw = Number(this.stats?.average_score ?? 0);
+    return Number.isFinite(raw) ? Math.round(raw * 10) / 10 : 0;
+  }
+
   private get breakdown(): any {
     return this.stats?.grade_breakdown || {};
   }
@@ -477,7 +687,6 @@ export class AdminOverviewComponent {
       count: number;
       barColor: string;
       barGradient: string;
-      tintBg: string;
     }> = [
       {
         key: 'excellent',
@@ -486,7 +695,6 @@ export class AdminOverviewComponent {
         count: Number(b.excellent || 0),
         barColor: '#10b981',
         barGradient: 'linear-gradient(180deg, #34d399 0%, #10b981 100%)',
-        tintBg: 'rgba(16, 185, 129, 0.09)',
       },
       {
         key: 'pass',
@@ -495,7 +703,6 @@ export class AdminOverviewComponent {
         count: this.passCount,
         barColor: 'var(--accent)',
         barGradient: 'linear-gradient(180deg, var(--accent) 0%, var(--accent-hover) 100%)',
-        tintBg: 'var(--accent-soft)',
       },
       {
         key: 'failed',
@@ -504,7 +711,6 @@ export class AdminOverviewComponent {
         count: Number(b.needs_review || 0),
         barColor: '#f59e0b',
         barGradient: 'linear-gradient(180deg, #fbbf24 0%, #f59e0b 100%)',
-        tintBg: 'rgba(245, 158, 11, 0.1)',
       },
       {
         key: 'flagged',
@@ -513,14 +719,13 @@ export class AdminOverviewComponent {
         count: Number(b.flagged_terminated || 0),
         barColor: 'var(--danger)',
         barGradient: 'linear-gradient(180deg, #f87171 0%, var(--danger) 100%)',
-        tintBg: 'rgba(239, 68, 68, 0.09)',
       },
     ];
 
     return items.map((item) => ({
       ...item,
       percent: total > 0 ? Math.round((item.count / total) * 100) : 0,
-      heightPct: item.count > 0 ? Math.min(100, Math.max(6, Math.round((item.count / maxScale) * 100))) : 0,
+      heightPct: item.count > 0 ? Math.min(100, Math.max(4, Math.round((item.count / maxScale) * 100))) : 0,
     }));
   }
 }

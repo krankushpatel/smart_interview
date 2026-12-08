@@ -23,32 +23,66 @@
     <nav class="admin-nav">
       <div class="nav-section">Main</div>
       <button type="button" [class.active]="activeView === 'overview'" (click)="setView('overview')">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect width="7" height="9" x="3" y="3" rx="1"></rect>
+          <rect width="7" height="5" x="14" y="3" rx="1"></rect>
+          <rect width="7" height="9" x="14" y="12" rx="1"></rect>
+          <rect width="7" height="5" x="3" y="16" rx="1"></rect>
+        </svg>
         <span>Overview</span>
       </button>
       <button type="button" [class.active]="activeView === 'submissions'" (click)="setView('submissions')">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"></path>
+          <path d="M14 2v6h6"></path>
+          <path d="m9 15 2 2 4-4"></path>
+        </svg>
         <span>All Submissions</span>
         <span class="nav-count" *ngIf="submissions.length">{{ submissions.length }}</span>
       </button>
       <button type="button" [class.active]="activeView === 'students'" (click)="setView('students')">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"></path>
+          <circle cx="9" cy="7" r="4"></circle>
+          <path d="M22 21v-2a4 4 0 0 0-3-3.87"></path>
+          <path d="M16 3.13a4 4 0 0 1 0 7.75"></path>
+        </svg>
         <span>Students</span>
         <span class="nav-count" *ngIf="students.length">{{ students.length }}</span>
       </button>
       <button type="button" [class.active]="activeView === 'questions'" (click)="setView('questions')">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"></path>
+          <path d="M9 9h6"></path>
+          <path d="M9 13h6"></path>
+        </svg>
         <span>Question Bank</span>
         <span class="nav-count" *ngIf="questions.length">{{ questions.length }}</span>
       </button>
 
       <div class="nav-section">Monitoring</div>
       <button type="button" [class.active]="activeView === 'live'" (click)="setView('live')">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M22 12h-4l-3 9L9 3l-3 9H2"></path>
+        </svg>
         <span>Live Tracking</span>
         <span class="nav-count live" *ngIf="liveExams.length">{{ liveExams.length }}</span>
       </button>
 
       <div class="nav-section">Tools</div>
       <button type="button" [class.active]="activeView === 'bulkimport'" (click)="setView('bulkimport')">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+          <polyline points="17 8 12 3 7 8"></polyline>
+          <line x1="12" x2="12" y1="3" y2="15"></line>
+        </svg>
         <span>Bulk Import</span>
       </button>
       <button type="button" [class.active]="activeView === 'settings'" (click)="setView('settings')">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"></path>
+          <circle cx="12" cy="12" r="3"></circle>
+        </svg>
         <span>Settings</span>
       </button>
     </nav>
@@ -69,7 +103,7 @@
       </button>
       <div>
         <h1>{{ getTitle() }}</h1>
-        <p>Organization workspace: <code>{{ auth.getTenantId() }}</code></p>
+        <p>{{ getSubtitle() }}</p>
       </div>
     </div>
 

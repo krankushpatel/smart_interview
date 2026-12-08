@@ -65,7 +65,7 @@
       <div class="stats-grid">
         <div class="stat-card">
           <div class="stat-card-top">
-            <span class="stat-top-count">{{ tenants.length }}</span>
+            <span class="stat-count">{{ tenants.length }}</span>
             <span class="stat-icon-box" aria-hidden="true">
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M6 22V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v18Z"></path>
@@ -76,12 +76,11 @@
             </span>
           </div>
           <span class="stat-label">Registered Companies</span>
-          <strong>{{ tenants.length }}</strong>
         </div>
 
         <div class="stat-card">
           <div class="stat-card-top">
-            <span class="stat-top-count">{{ demoRequests.length }}</span>
+            <span class="stat-count">{{ demoRequests.length }}</span>
             <span class="stat-icon-box" aria-hidden="true">
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <rect width="18" height="18" x="3" y="4" rx="2" ry="2"></rect>
@@ -92,12 +91,11 @@
             </span>
           </div>
           <span class="stat-label">Demo Requests</span>
-          <strong>{{ demoRequests.length }}</strong>
         </div>
 
         <div class="stat-card">
           <div class="stat-card-top">
-            <span class="stat-top-count">{{ pendingDemosCount }}</span>
+            <span class="stat-count">{{ pendingDemosCount }}</span>
             <span class="stat-icon-box" aria-hidden="true">
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <circle cx="12" cy="12" r="10"></circle>
@@ -106,12 +104,11 @@
             </span>
           </div>
           <span class="stat-label">Pending Demos</span>
-          <strong>{{ pendingDemosCount }}</strong>
         </div>
 
         <div class="stat-card">
           <div class="stat-card-top">
-            <span class="stat-top-count">{{ activeUsersCount }}</span>
+            <span class="stat-count">{{ activeUsersCount }}</span>
             <span class="stat-icon-box" aria-hidden="true">
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"></path>
@@ -122,8 +119,6 @@
             </span>
           </div>
           <span class="stat-label">Active Users</span>
-          <strong *ngIf="activeUsersCount > 0">{{ activeUsersCount }}</strong>
-          <span *ngIf="activeUsersCount === 0" class="stat-muted">No activity</span>
         </div>
       </div>
 
@@ -269,7 +264,7 @@
           <h2>Companies &amp; Institutions ({{ tenants.length }})</h2>
         </div>
         <button type="button" class="btn-add-org" (click)="openCreateTenantModal()">
-          + Company / Institution
+          + Create
         </button>
       </div>
 
@@ -277,7 +272,7 @@
       <div class="msg-err" *ngIf="tenantActionErr">{{ tenantActionErr }}</div>
 
       <div *ngIf="tenants.length === 0" class="empty-state">
-        No organizations created yet. Click <strong>+ Company / Institution</strong> to add your first organization.
+        No organizations created yet. Click <strong>+ Create</strong> to add your first organization.
       </div>
 
       <div class="tenant-grid-list" *ngIf="tenants.length > 0">
@@ -330,21 +325,21 @@
     <!-- TAB 3: SETTINGS -->
     <section *ngIf="activeTab === 'settings'" class="panel">
       <h2>Platform Settings</h2>
-      <p class="panel-sub">Update runtime settings live without restarting servers (saved in MongoDB with <code>.env</code> fallback).</p>
+      <p class="panel-sub">Update branding, integrations, and runtime platform settings live without restarting servers.</p>
 
-      <!-- Read-Only .env Secret Status -->
+      <!-- Secret Status Summary -->
       <div class="secrets-bar">
         <span class="secret-pill" [class.ok]="secretsStatus.gemini_api_key">
-          Gemini API Key: {{ secretsStatus.gemini_api_key ? 'Configured' : 'Not Set' }}
+          Gemini API Key: {{ secretsStatus.gemini_api_key ? 'Set' : 'Not Set' }}
         </span>
         <span class="secret-pill" [class.ok]="secretsStatus.deepgram_api_key">
-          Deepgram Key: {{ secretsStatus.deepgram_api_key ? 'Configured' : 'Not Set' }}
+          Deepgram Key: {{ secretsStatus.deepgram_api_key ? 'Set' : 'Not Set' }}
         </span>
         <span class="secret-pill" [class.ok]="secretsStatus.openrouter_api_key">
-          OpenRouter Key: {{ secretsStatus.openrouter_api_key ? 'Configured' : 'Not Set' }}
+          OpenRouter Key: {{ secretsStatus.openrouter_api_key ? 'Set' : 'Not Set' }}
         </span>
         <span class="secret-pill" [class.ok]="secretsStatus.smtp_configured">
-          SMTP Email: {{ secretsStatus.smtp_configured ? 'Configured' : 'Not Set' }}
+          SMTP Email: {{ secretsStatus.smtp_configured ? 'Set' : 'Not Set' }}
         </span>
         <span class="secret-pill" [class.ok]="secretsStatus.google_meet_bot_session_configured">
           Meet Bot Session: {{ secretsStatus.google_meet_bot_session_configured ? (secretsStatus.google_meet_bot_session_count + ' Active') : 'Not Set' }}
@@ -354,13 +349,13 @@
       <h3 class="settings-group-title">Branding &amp; Notifications</h3>
       <div class="form-grid">
         <div class="field">
-          <label>Platform Name (APP_NAME)</label>
+          <label>Platform Name</label>
           <input type="text" [(ngModel)]="platformSettings.app_name" />
         </div>
         <div class="field">
           <label>Brand Logo</label>
           <div class="logo-upload-row">
-            <div class="secret-input-wrap" style="flex: 1;">
+            <div class="secret-input-wrap secret-input-flex">
               <input type="text" [value]="logoFilename" readonly />
               <button type="button" class="eye-btn" (click)="openLogoPreview()" aria-label="Preview Logo" title="Preview latest logo">
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
@@ -373,44 +368,44 @@
           </div>
         </div>
         <div class="field">
-          <label>Demo Notification Email (DEMO_NOTIFY_EMAIL)</label>
+          <label>Demo Notification Email</label>
           <input type="email" [(ngModel)]="platformSettings.demo_notify_email" />
         </div>
         <div class="field">
-          <label>Single Session Per User (SINGLE_SESSION_PER_USER)</label>
+          <label>Single Session Per User</label>
           <select [(ngModel)]="platformSettings.single_session_per_user">
-            <option [ngValue]="false">false (Allow multiple tabs/devices)</option>
-            <option [ngValue]="true">true (Force 1 active login per user)</option>
+            <option [ngValue]="false">Off — Allow multiple tabs / devices</option>
+            <option [ngValue]="true">On — Force 1 active login per user</option>
           </select>
         </div>
         <div class="field">
-          <label>SMTP Host (SMTP_HOST)</label>
+          <label>SMTP Host</label>
           <input type="text" [(ngModel)]="platformSettings.smtp_host" placeholder="smtp.gmail.com" />
         </div>
         <div class="field">
-          <label>SMTP Port (SMTP_PORT)</label>
+          <label>SMTP Port</label>
           <input type="text" [(ngModel)]="platformSettings.smtp_port" placeholder="587" />
         </div>
         <div class="field">
-          <label>From Email (FROM_EMAIL)</label>
+          <label>From Email</label>
           <input type="email" [(ngModel)]="platformSettings.from_email" placeholder="noreply@yourdomain.com" />
         </div>
         <div class="field">
-          <label>SMTP Email User (SMTP_USER)</label>
+          <label>SMTP Email User</label>
           <input type="email" [(ngModel)]="platformSettings.smtp_user" placeholder="your-email@gmail.com" />
         </div>
         <div class="field">
-          <label style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
-            <span>SMTP App Password (SMTP_PASSWORD)</span>
-            <span *ngIf="secretsStatus?.smtp_password" style="font-size:0.75rem;color:#10b981;font-weight:700;">
-              {{ clearSecrets['smtp_password'] ? 'Will clear on save' : 'Configured' }}
-              <button type="button" (click)="toggleClearSecret('smtp_password')" style="margin-left:6px;background:none;border:none;color:var(--danger);cursor:pointer;font-size:0.75rem;text-decoration:underline;">
+          <label class="field-label-row">
+            <span>SMTP App Password</span>
+            <span *ngIf="secretsStatus?.smtp_password" class="secret-state-badge">
+              {{ clearSecrets['smtp_password'] ? 'Will clear on save' : 'Set' }}
+              <button type="button" class="btn-clear-secret" (click)="toggleClearSecret('smtp_password')">
                 {{ clearSecrets['smtp_password'] ? 'Undo' : 'Clear' }}
               </button>
             </span>
           </label>
           <div class="secret-input-wrap">
-            <input [type]="showKeys['smtp_pass'] ? 'text' : 'password'" [(ngModel)]="platformSettings.smtp_password" [placeholder]="secretsStatus?.smtp_password && !clearSecrets['smtp_password'] ? 'Configured (leave blank to keep)' : 'SMTP password'" autocomplete="off" />
+            <input [type]="showKeys['smtp_pass'] ? 'text' : 'password'" [(ngModel)]="platformSettings.smtp_password" [placeholder]="secretsStatus?.smtp_password && !clearSecrets['smtp_password'] ? 'Already set (leave blank to keep)' : 'SMTP password'" autocomplete="off" />
             <button type="button" class="eye-btn" (click)="toggleKey('smtp_pass')" [attr.aria-label]="showKeys['smtp_pass'] ? 'Hide' : 'Show'">
               <svg *ngIf="!showKeys['smtp_pass']" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
               <svg *ngIf="showKeys['smtp_pass']" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" x2="22" y1="2" y2="22"/></svg>
@@ -418,7 +413,7 @@
           </div>
         </div>
       </div>
-      <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:18px;">
+      <div class="settings-action-row">
         <button
           type="button"
           class="btn-refresh"
@@ -427,33 +422,33 @@
         >
           {{ smtpTesting ? 'Testing SMTP...' : 'Test Centralized SMTP' }}
         </button>
-        <span *ngIf="smtpTestResult" [style.color]="smtpTestResult.success ? '#10b981' : 'var(--danger)'" style="font-size:0.88rem;font-weight:600;">
+        <span *ngIf="smtpTestResult" class="test-result-msg" [class.ok]="smtpTestResult.success">
           {{ smtpTestResult.message }}
         </span>
       </div>
 
-      <h3 class="settings-group-title">Public HTTPS Tunnel (Ngrok) &amp; Verification Links</h3>
+      <h3 class="settings-group-title">Public HTTPS Tunnel &amp; Verification Links</h3>
       <div class="api-three-grid">
         <div class="field">
-          <label>Ngrok Domain (NGROK_DOMAIN)</label>
+          <label>Ngrok Domain</label>
           <input type="text" [(ngModel)]="platformSettings.ngrok_domain" placeholder="e.g. your-domain.ngrok-free.dev" />
         </div>
         <div class="field">
-          <label>Public Base URL (PUBLIC_BASE_URL)</label>
+          <label>Public Base URL</label>
           <input type="url" [(ngModel)]="platformSettings.public_base_url" placeholder="https://your-domain.ngrok-free.dev" />
         </div>
         <div class="field">
-          <label style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
-            <span>Ngrok Authtoken (NGROK_AUTHTOKEN)</span>
-            <span *ngIf="secretsStatus?.ngrok_authtoken" style="font-size:0.75rem;color:#10b981;font-weight:700;">
-              {{ clearSecrets['ngrok_authtoken'] ? 'Will clear on save' : 'Configured' }}
-              <button type="button" (click)="toggleClearSecret('ngrok_authtoken')" style="margin-left:6px;background:none;border:none;color:var(--danger);cursor:pointer;font-size:0.75rem;text-decoration:underline;">
+          <label class="field-label-row">
+            <span>Ngrok Authtoken</span>
+            <span *ngIf="secretsStatus?.ngrok_authtoken" class="secret-state-badge">
+              {{ clearSecrets['ngrok_authtoken'] ? 'Will clear on save' : 'Set' }}
+              <button type="button" class="btn-clear-secret" (click)="toggleClearSecret('ngrok_authtoken')">
                 {{ clearSecrets['ngrok_authtoken'] ? 'Undo' : 'Clear' }}
               </button>
             </span>
           </label>
           <div class="secret-input-wrap">
-            <input [type]="showKeys['ngrok'] ? 'text' : 'password'" [(ngModel)]="platformSettings.ngrok_authtoken" [placeholder]="secretsStatus?.ngrok_authtoken && !clearSecrets['ngrok_authtoken'] ? 'Configured (leave blank to keep)' : 'Paste Ngrok authtoken'" autocomplete="off" />
+            <input [type]="showKeys['ngrok'] ? 'text' : 'password'" [(ngModel)]="platformSettings.ngrok_authtoken" [placeholder]="secretsStatus?.ngrok_authtoken && !clearSecrets['ngrok_authtoken'] ? 'Already set (leave blank to keep)' : 'Paste Ngrok authtoken'" autocomplete="off" />
             <button type="button" class="eye-btn" (click)="toggleKey('ngrok')" [attr.aria-label]="showKeys['ngrok'] ? 'Hide' : 'Show'">
               <svg *ngIf="!showKeys['ngrok']" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
               <svg *ngIf="showKeys['ngrok']" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" x2="22" y1="2" y2="22"/></svg>
@@ -461,11 +456,11 @@
           </div>
         </div>
       </div>
-      <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:18px;">
+      <div class="settings-action-row">
         <button type="button" class="btn-refresh" (click)="checkNgrokTunnel()" [disabled]="ngrokChecking">
           {{ ngrokChecking ? 'Checking Tunnel...' : 'Check Ngrok Tunnel Status' }}
         </button>
-        <span *ngIf="ngrokStatusMsg" [style.color]="ngrokOnline ? '#10b981' : '#f59e0b'" style="font-size:0.88rem;font-weight:600;">
+        <span *ngIf="ngrokStatusMsg" class="test-result-msg" [class.ok]="ngrokOnline" [class.warn]="!ngrokOnline">
           {{ ngrokStatusMsg }}
         </span>
       </div>
@@ -474,17 +469,17 @@
       <div class="api-three-grid">
         <!-- Row 1: Gemini -->
         <div class="field">
-          <label style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
-            <span>Gemini API Key (GEMINI_API_KEY)</span>
-            <span *ngIf="secretsStatus?.gemini_api_key" style="font-size:0.75rem;color:#10b981;font-weight:700;">
-              {{ clearSecrets['gemini_api_key'] ? 'Will clear on save' : 'Configured' }}
-              <button type="button" (click)="toggleClearSecret('gemini_api_key')" style="margin-left:6px;background:none;border:none;color:var(--danger);cursor:pointer;font-size:0.75rem;text-decoration:underline;">
+          <label class="field-label-row">
+            <span>Gemini API Key</span>
+            <span *ngIf="secretsStatus?.gemini_api_key" class="secret-state-badge">
+              {{ clearSecrets['gemini_api_key'] ? 'Will clear on save' : 'Set' }}
+              <button type="button" class="btn-clear-secret" (click)="toggleClearSecret('gemini_api_key')">
                 {{ clearSecrets['gemini_api_key'] ? 'Undo' : 'Clear' }}
               </button>
             </span>
           </label>
           <div class="secret-input-wrap">
-            <input [type]="showKeys['gemini'] ? 'text' : 'password'" [(ngModel)]="platformSettings.gemini_api_key" [placeholder]="secretsStatus?.gemini_api_key && !clearSecrets['gemini_api_key'] ? 'Configured (leave blank to keep)' : 'AIzaSy...'" autocomplete="off" />
+            <input [type]="showKeys['gemini'] ? 'text' : 'password'" [(ngModel)]="platformSettings.gemini_api_key" [placeholder]="secretsStatus?.gemini_api_key && !clearSecrets['gemini_api_key'] ? 'Already set (leave blank to keep)' : 'AIzaSy...'" autocomplete="off" />
             <button type="button" class="eye-btn" (click)="toggleKey('gemini')" [attr.aria-label]="showKeys['gemini'] ? 'Hide' : 'Show'">
               <svg *ngIf="!showKeys['gemini']" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
               <svg *ngIf="showKeys['gemini']" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" x2="22" y1="2" y2="22"/></svg>
@@ -493,26 +488,26 @@
         </div>
         <div class="field">
           <label>Primary Gemini Model</label>
-          <input type="text" [(ngModel)]="platformSettings.gemini_model" placeholder="e.g. gemini-2.5-flash (clear to remove)" />
+          <input type="text" [(ngModel)]="platformSettings.gemini_model" placeholder="e.g. gemini-2.5-flash" />
         </div>
         <div class="field">
           <label>Fallback Gemini Model</label>
-          <input type="text" [(ngModel)]="platformSettings.gemini_model_fallback" placeholder="Optional fallback (e.g. gemini-2.0-flash)" />
+          <input type="text" [(ngModel)]="platformSettings.gemini_model_fallback" placeholder="Optional (e.g. gemini-2.0-flash)" />
         </div>
 
         <!-- Row 2: Deepgram / STT -->
         <div class="field">
-          <label style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
-            <span>Deepgram API Key (DEEPGRAM_API_KEY)</span>
-            <span *ngIf="secretsStatus?.deepgram_api_key" style="font-size:0.75rem;color:#10b981;font-weight:700;">
-              {{ clearSecrets['deepgram_api_key'] ? 'Will clear on save' : 'Configured' }}
-              <button type="button" (click)="toggleClearSecret('deepgram_api_key')" style="margin-left:6px;background:none;border:none;color:var(--danger);cursor:pointer;font-size:0.75rem;text-decoration:underline;">
+          <label class="field-label-row">
+            <span>Deepgram API Key</span>
+            <span *ngIf="secretsStatus?.deepgram_api_key" class="secret-state-badge">
+              {{ clearSecrets['deepgram_api_key'] ? 'Will clear on save' : 'Set' }}
+              <button type="button" class="btn-clear-secret" (click)="toggleClearSecret('deepgram_api_key')">
                 {{ clearSecrets['deepgram_api_key'] ? 'Undo' : 'Clear' }}
               </button>
             </span>
           </label>
           <div class="secret-input-wrap">
-            <input [type]="showKeys['deepgram'] ? 'text' : 'password'" [(ngModel)]="platformSettings.deepgram_api_key" [placeholder]="secretsStatus?.deepgram_api_key && !clearSecrets['deepgram_api_key'] ? 'Configured (leave blank to keep)' : 'Enter Deepgram key'" autocomplete="off" />
+            <input [type]="showKeys['deepgram'] ? 'text' : 'password'" [(ngModel)]="platformSettings.deepgram_api_key" [placeholder]="secretsStatus?.deepgram_api_key && !clearSecrets['deepgram_api_key'] ? 'Already set (leave blank to keep)' : 'Enter Deepgram key'" autocomplete="off" />
             <button type="button" class="eye-btn" (click)="toggleKey('deepgram')" [attr.aria-label]="showKeys['deepgram'] ? 'Hide' : 'Show'">
               <svg *ngIf="!showKeys['deepgram']" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
               <svg *ngIf="showKeys['deepgram']" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" x2="22" y1="2" y2="22"/></svg>
@@ -520,14 +515,14 @@
           </div>
         </div>
         <div class="field">
-          <label>STT Provider (STT_PROVIDER)</label>
+          <label>Speech-to-Text Provider</label>
           <select [(ngModel)]="platformSettings.stt_provider">
-            <option value="deepgram">deepgram</option>
-            <option value="whisper">whisper</option>
+            <option value="deepgram">Deepgram</option>
+            <option value="whisper">Whisper</option>
           </select>
         </div>
         <div class="field">
-          <label>Deepgram Model (DEEPGRAM_MODEL)</label>
+          <label>Deepgram Model</label>
           <select [(ngModel)]="platformSettings.deepgram_model">
             <option value="nova-3">nova-3</option>
             <option value="nova-2">nova-2</option>
@@ -536,17 +531,17 @@
 
         <!-- Row 3: OpenRouter -->
         <div class="field">
-          <label style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
-            <span>OpenRouter API Key (OPENROUTER_API_KEY)</span>
-            <span *ngIf="secretsStatus?.openrouter_api_key" style="font-size:0.75rem;color:#10b981;font-weight:700;">
-              {{ clearSecrets['openrouter_api_key'] ? 'Will clear on save' : 'Configured' }}
-              <button type="button" (click)="toggleClearSecret('openrouter_api_key')" style="margin-left:6px;background:none;border:none;color:var(--danger);cursor:pointer;font-size:0.75rem;text-decoration:underline;">
+          <label class="field-label-row">
+            <span>OpenRouter API Key</span>
+            <span *ngIf="secretsStatus?.openrouter_api_key" class="secret-state-badge">
+              {{ clearSecrets['openrouter_api_key'] ? 'Will clear on save' : 'Set' }}
+              <button type="button" class="btn-clear-secret" (click)="toggleClearSecret('openrouter_api_key')">
                 {{ clearSecrets['openrouter_api_key'] ? 'Undo' : 'Clear' }}
               </button>
             </span>
           </label>
           <div class="secret-input-wrap">
-            <input [type]="showKeys['openrouter'] ? 'text' : 'password'" [(ngModel)]="platformSettings.openrouter_api_key" [placeholder]="secretsStatus?.openrouter_api_key && !clearSecrets['openrouter_api_key'] ? 'Configured (leave blank to keep)' : 'sk-or-...'" autocomplete="off" />
+            <input [type]="showKeys['openrouter'] ? 'text' : 'password'" [(ngModel)]="platformSettings.openrouter_api_key" [placeholder]="secretsStatus?.openrouter_api_key && !clearSecrets['openrouter_api_key'] ? 'Already set (leave blank to keep)' : 'sk-or-...'" autocomplete="off" />
             <button type="button" class="eye-btn" (click)="toggleKey('openrouter')" [attr.aria-label]="showKeys['openrouter'] ? 'Hide' : 'Show'">
               <svg *ngIf="!showKeys['openrouter']" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
               <svg *ngIf="showKeys['openrouter']" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" x2="22" y1="2" y2="22"/></svg>
@@ -554,7 +549,7 @@
           </div>
         </div>
         <div class="field">
-          <label>OpenRouter Model (Free Default)</label>
+          <label>OpenRouter Model</label>
           <input type="text" [(ngModel)]="platformSettings.openrouter_model" placeholder="meta-llama/llama-3.3-70b-instruct:free" />
         </div>
         <div class="field">
@@ -565,12 +560,12 @@
         <!-- Custom Added Providers (3 Columns Each, Right After OpenRouter) -->
         <ng-container *ngFor="let cp of platformSettings.custom_providers">
           <div class="field">
-            <label style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+            <label class="field-label-row">
               <span>{{ cp.display_name }} API Key</span>
-              <span *ngIf="cp.has_api_key || secretsStatus?.custom_provider_keys?.[cp.id]" style="font-size:0.75rem;color:#10b981;font-weight:700;">Configured</span>
+              <span *ngIf="cp.has_api_key || secretsStatus?.custom_provider_keys?.[cp.id]" class="secret-state-badge">Set</span>
             </label>
             <div class="secret-input-wrap">
-              <input [type]="showKeys[cp.id] ? 'text' : 'password'" [(ngModel)]="cp.api_key" [placeholder]="(cp.has_api_key || secretsStatus?.custom_provider_keys?.[cp.id]) ? 'Configured (leave blank to keep)' : 'Paste API key'" autocomplete="off" />
+              <input [type]="showKeys[cp.id] ? 'text' : 'password'" [(ngModel)]="cp.api_key" [placeholder]="(cp.has_api_key || secretsStatus?.custom_provider_keys?.[cp.id]) ? 'Already set (leave blank to keep)' : 'Paste API key'" autocomplete="off" />
               <button type="button" class="eye-btn" (click)="toggleKey(cp.id)" [attr.aria-label]="showKeys[cp.id] ? 'Hide' : 'Show'">
                 <svg *ngIf="!showKeys[cp.id]" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
                 <svg *ngIf="showKeys[cp.id]" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" x2="22" y1="2" y2="22"/></svg>
@@ -583,7 +578,7 @@
           </div>
           <div class="field">
             <label>Fallback Model</label>
-            <div style="display:flex;gap:8px;">
+            <div class="custom-fallback-row">
               <input type="text" [(ngModel)]="cp.fallback_model" placeholder="Optional fallback" />
               <button type="button" class="btn-del-key" (click)="removeCustomProvider(cp.id)" title="Remove">&times;</button>
             </div>
@@ -591,32 +586,32 @@
         </ng-container>
       </div>
 
-      <div style="margin-bottom: 18px;">
+      <div class="settings-section-spacer">
         <button type="button" class="btn-add-api" (click)="openAddApiModal()">+ Add More API Key</button>
       </div>
 
       <h3 class="settings-group-title">Zoom Server-to-Server OAuth Credentials</h3>
       <div class="api-three-grid">
         <div class="field">
-          <label>Zoom Account ID (ZOOM_ACCOUNT_ID)</label>
+          <label>Zoom Account ID</label>
           <input type="text" [(ngModel)]="platformSettings.zoom_account_id" placeholder="e.g. abcd1234efgh" />
         </div>
         <div class="field">
-          <label>Zoom Client ID (ZOOM_CLIENT_ID)</label>
+          <label>Zoom Client ID</label>
           <input type="text" [(ngModel)]="platformSettings.zoom_client_id" placeholder="e.g. 5xYzaBC123" />
         </div>
         <div class="field">
-          <label style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
-            <span>Zoom Client Secret (ZOOM_CLIENT_SECRET)</span>
-            <span *ngIf="secretsStatus?.zoom_client_secret" style="font-size:0.75rem;color:#10b981;font-weight:700;">
-              {{ clearSecrets['zoom_client_secret'] ? 'Will clear on save' : 'Configured' }}
-              <button type="button" (click)="toggleClearSecret('zoom_client_secret')" style="margin-left:6px;background:none;border:none;color:var(--danger);cursor:pointer;font-size:0.75rem;text-decoration:underline;">
+          <label class="field-label-row">
+            <span>Zoom Client Secret</span>
+            <span *ngIf="secretsStatus?.zoom_client_secret" class="secret-state-badge">
+              {{ clearSecrets['zoom_client_secret'] ? 'Will clear on save' : 'Set' }}
+              <button type="button" class="btn-clear-secret" (click)="toggleClearSecret('zoom_client_secret')">
                 {{ clearSecrets['zoom_client_secret'] ? 'Undo' : 'Clear' }}
               </button>
             </span>
           </label>
           <div class="secret-input-wrap">
-            <input [type]="showKeys['zoom_secret'] ? 'text' : 'password'" [(ngModel)]="platformSettings.zoom_client_secret" [placeholder]="secretsStatus?.zoom_client_secret && !clearSecrets['zoom_client_secret'] ? 'Configured (leave blank to keep)' : 'Paste Client Secret'" autocomplete="off" />
+            <input [type]="showKeys['zoom_secret'] ? 'text' : 'password'" [(ngModel)]="platformSettings.zoom_client_secret" [placeholder]="secretsStatus?.zoom_client_secret && !clearSecrets['zoom_client_secret'] ? 'Already set (leave blank to keep)' : 'Paste Client Secret'" autocomplete="off" />
             <button type="button" class="eye-btn" (click)="toggleKey('zoom_secret')" [attr.aria-label]="showKeys['zoom_secret'] ? 'Hide' : 'Show'">
               <svg *ngIf="!showKeys['zoom_secret']" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
               <svg *ngIf="showKeys['zoom_secret']" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" x2="22" y1="2" y2="22"/></svg>
@@ -624,7 +619,7 @@
           </div>
         </div>
       </div>
-      <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:18px;">
+      <div class="settings-action-row">
         <button
           type="button"
           class="btn-refresh"
@@ -633,17 +628,17 @@
         >
           {{ zoomTesting ? 'Testing Connection...' : 'Test Zoom Connection' }}
         </button>
-        <span *ngIf="zoomTestResult" [style.color]="zoomTestResult.success ? '#10b981' : 'var(--danger)'" style="font-size:0.88rem;font-weight:600;">
+        <span *ngIf="zoomTestResult" class="test-result-msg" [class.ok]="zoomTestResult.success">
           {{ zoomTestResult.message }}
         </span>
       </div>
 
-      <h4 class="settings-group-title" style="margin-top:8px;">Zoom Video SDK (In-App Session Tokens &amp; /zoom-app)</h4>
-      <div class="api-three-grid" style="margin-bottom:16px;">
+      <h4 class="settings-group-title settings-sub-heading">Zoom Video SDK (In-App Meetings)</h4>
+      <div class="api-three-grid settings-grid-roomy">
         <div class="field">
           <label>
-            Video SDK Key (ZOOM_VIDEO_SDK_KEY)
-            <span *ngIf="secretsStatus?.zoom_video_sdk_configured" style="color:#10b981;font-weight:700;margin-left:6px;">Configured</span>
+            Video SDK Key
+            <span *ngIf="secretsStatus?.zoom_video_sdk_configured" class="secret-state-badge inline-gap">Set</span>
           </label>
           <div class="secret-input-wrap">
             <input [type]="showKeys['zoom_video_key'] ? 'text' : 'password'" [(ngModel)]="platformSettings.zoom_video_sdk_key" placeholder="Enter Zoom Video SDK Key" autocomplete="off" />
@@ -654,17 +649,17 @@
           </div>
         </div>
         <div class="field">
-          <label style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
-            <span>Video SDK Secret (ZOOM_VIDEO_SDK_SECRET)</span>
-            <span *ngIf="secretsStatus?.zoom_video_sdk_secret" style="font-size:0.75rem;color:#10b981;font-weight:700;">
-              {{ clearSecrets['zoom_video_sdk_secret'] ? 'Will clear on save' : 'Configured' }}
-              <button type="button" (click)="toggleClearSecret('zoom_video_sdk_secret')" style="margin-left:6px;background:none;border:none;color:var(--danger);cursor:pointer;font-size:0.75rem;text-decoration:underline;">
+          <label class="field-label-row">
+            <span>Video SDK Secret</span>
+            <span *ngIf="secretsStatus?.zoom_video_sdk_secret" class="secret-state-badge">
+              {{ clearSecrets['zoom_video_sdk_secret'] ? 'Will clear on save' : 'Set' }}
+              <button type="button" class="btn-clear-secret" (click)="toggleClearSecret('zoom_video_sdk_secret')">
                 {{ clearSecrets['zoom_video_sdk_secret'] ? 'Undo' : 'Clear' }}
               </button>
             </span>
           </label>
           <div class="secret-input-wrap">
-            <input [type]="showKeys['zoom_video_secret'] ? 'text' : 'password'" [(ngModel)]="platformSettings.zoom_video_sdk_secret" [placeholder]="secretsStatus?.zoom_video_sdk_secret && !clearSecrets['zoom_video_sdk_secret'] ? 'Configured (leave blank to keep)' : 'Enter Zoom Video SDK Secret'" autocomplete="off" />
+            <input [type]="showKeys['zoom_video_secret'] ? 'text' : 'password'" [(ngModel)]="platformSettings.zoom_video_sdk_secret" [placeholder]="secretsStatus?.zoom_video_sdk_secret && !clearSecrets['zoom_video_sdk_secret'] ? 'Already set (leave blank to keep)' : 'Enter Zoom Video SDK Secret'" autocomplete="off" />
             <button type="button" class="eye-btn" (click)="toggleKey('zoom_video_secret')" [attr.aria-label]="showKeys['zoom_video_secret'] ? 'Hide' : 'Show'">
               <svg *ngIf="!showKeys['zoom_video_secret']" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
               <svg *ngIf="showKeys['zoom_video_secret']" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" x2="22" y1="2" y2="22"/></svg>
@@ -673,24 +668,24 @@
         </div>
       </div>
 
-      <h3 class="settings-group-title">Google Meet Workspace OAuth Credentials (Auto-Create Open Rooms)</h3>
+      <h3 class="settings-group-title">Google Meet Workspace OAuth Credentials</h3>
       <div class="api-three-grid">
         <div class="field">
-          <label>Google Meet Client ID (GOOGLE_MEET_CLIENT_ID)</label>
+          <label>Google Meet Client ID</label>
           <input type="text" [(ngModel)]="platformSettings.google_meet_client_id" placeholder="e.g. 123456-abc.apps.googleusercontent.com" />
         </div>
         <div class="field">
-          <label style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
-            <span>Google Meet Client Secret (GOOGLE_MEET_CLIENT_SECRET)</span>
-            <span *ngIf="secretsStatus?.google_meet_client_secret" style="font-size:0.75rem;color:#10b981;font-weight:700;">
-              {{ clearSecrets['google_meet_client_secret'] ? 'Will clear on save' : 'Configured' }}
-              <button type="button" (click)="toggleClearSecret('google_meet_client_secret')" style="margin-left:6px;background:none;border:none;color:var(--danger);cursor:pointer;font-size:0.75rem;text-decoration:underline;">
+          <label class="field-label-row">
+            <span>Google Meet Client Secret</span>
+            <span *ngIf="secretsStatus?.google_meet_client_secret" class="secret-state-badge">
+              {{ clearSecrets['google_meet_client_secret'] ? 'Will clear on save' : 'Set' }}
+              <button type="button" class="btn-clear-secret" (click)="toggleClearSecret('google_meet_client_secret')">
                 {{ clearSecrets['google_meet_client_secret'] ? 'Undo' : 'Clear' }}
               </button>
             </span>
           </label>
           <div class="secret-input-wrap">
-            <input [type]="showKeys['meet_secret'] ? 'text' : 'password'" [(ngModel)]="platformSettings.google_meet_client_secret" [placeholder]="secretsStatus?.google_meet_client_secret && !clearSecrets['google_meet_client_secret'] ? 'Configured (leave blank to keep)' : 'Paste Client Secret'" autocomplete="off" />
+            <input [type]="showKeys['meet_secret'] ? 'text' : 'password'" [(ngModel)]="platformSettings.google_meet_client_secret" [placeholder]="secretsStatus?.google_meet_client_secret && !clearSecrets['google_meet_client_secret'] ? 'Already set (leave blank to keep)' : 'Paste Client Secret'" autocomplete="off" />
             <button type="button" class="eye-btn" (click)="toggleKey('meet_secret')" [attr.aria-label]="showKeys['meet_secret'] ? 'Hide' : 'Show'">
               <svg *ngIf="!showKeys['meet_secret']" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
               <svg *ngIf="showKeys['meet_secret']" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" x2="22" y1="2" y2="22"/></svg>
@@ -698,17 +693,17 @@
           </div>
         </div>
         <div class="field">
-          <label style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
-            <span>Google Meet Refresh Token (GOOGLE_MEET_REFRESH_TOKEN)</span>
-            <span *ngIf="secretsStatus?.google_meet_refresh_token" style="font-size:0.75rem;color:#10b981;font-weight:700;">
-              {{ clearSecrets['google_meet_refresh_token'] ? 'Will clear on save' : 'Configured' }}
-              <button type="button" (click)="toggleClearSecret('google_meet_refresh_token')" style="margin-left:6px;background:none;border:none;color:var(--danger);cursor:pointer;font-size:0.75rem;text-decoration:underline;">
+          <label class="field-label-row">
+            <span>Google Meet Refresh Token</span>
+            <span *ngIf="secretsStatus?.google_meet_refresh_token" class="secret-state-badge">
+              {{ clearSecrets['google_meet_refresh_token'] ? 'Will clear on save' : 'Set' }}
+              <button type="button" class="btn-clear-secret" (click)="toggleClearSecret('google_meet_refresh_token')">
                 {{ clearSecrets['google_meet_refresh_token'] ? 'Undo' : 'Clear' }}
               </button>
             </span>
           </label>
           <div class="secret-input-wrap">
-            <input [type]="showKeys['meet_refresh'] ? 'text' : 'password'" [(ngModel)]="platformSettings.google_meet_refresh_token" [placeholder]="secretsStatus?.google_meet_refresh_token && !clearSecrets['google_meet_refresh_token'] ? 'Configured (leave blank to keep)' : 'Paste Refresh Token'" autocomplete="off" />
+            <input [type]="showKeys['meet_refresh'] ? 'text' : 'password'" [(ngModel)]="platformSettings.google_meet_refresh_token" [placeholder]="secretsStatus?.google_meet_refresh_token && !clearSecrets['google_meet_refresh_token'] ? 'Already set (leave blank to keep)' : 'Paste Refresh Token'" autocomplete="off" />
             <button type="button" class="eye-btn" (click)="toggleKey('meet_refresh')" [attr.aria-label]="showKeys['meet_refresh'] ? 'Hide' : 'Show'">
               <svg *ngIf="!showKeys['meet_refresh']" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
               <svg *ngIf="showKeys['meet_refresh']" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" x2="22" y1="2" y2="22"/></svg>
@@ -716,7 +711,7 @@
           </div>
         </div>
       </div>
-      <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:18px;">
+      <div class="settings-action-row">
         <button
           type="button"
           class="btn-refresh"
@@ -725,21 +720,21 @@
         >
           {{ googleMeetTesting ? 'Testing Connection...' : 'Test Google Meet Connection' }}
         </button>
-        <span *ngIf="googleMeetTestResult" [style.color]="googleMeetTestResult.success ? '#10b981' : 'var(--danger)'" style="font-size:0.88rem;font-weight:600;">
+        <span *ngIf="googleMeetTestResult" class="test-result-msg" [class.ok]="googleMeetTestResult.success">
           {{ googleMeetTestResult.message }}
         </span>
       </div>
 
-      <div style="padding:14px 16px;border:1px solid var(--border-color);border-radius:10px;background:var(--bg-primary);margin-bottom:18px;">
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:8px;">
+      <div class="meet-pool-card">
+        <div class="meet-pool-head">
           <div>
-            <strong style="font-size:0.9rem;color:var(--text-primary);">Google Meet Bot Browser Sessions (.json Sign-In Pool)</strong>
-            <div style="font-size:0.8rem;color:var(--text-secondary);margin-top:2px;">
-              Run <code>save_gmeet_session.bat</code> once on your PC to sign into a Google account, then upload 1 or more <code>.json</code> files here (stored in MongoDB for Local &amp; AWS; Google Meet sessions only).
+            <strong class="meet-pool-title">Google Meet Bot Browser Sessions (.json Sign-In Pool)</strong>
+            <div class="meet-pool-sub">
+              Run <code>save_gmeet_session.bat</code> once on your PC to sign into a Google account, then upload 1 or more <code>.json</code> files here.
             </div>
           </div>
-          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-            <label class="btn-upload-logo" style="margin:0;">
+          <div class="meet-pool-actions">
+            <label class="btn-upload-logo btn-upload-compact">
               {{ uploadingMeetSession ? 'Uploading...' : 'Upload .json Session' }}
               <input type="file" accept=".json,application/json" (change)="onGoogleMeetSessionSelected($event)" hidden [disabled]="uploadingMeetSession" />
             </label>
@@ -754,8 +749,7 @@
             <button
               *ngIf="(platformSettings.google_meet_bot_sessions?.length || 0) > 1"
               type="button"
-              class="btn-del-key"
-              style="font-size:0.78rem;padding:6px 10px;"
+              class="btn-del-key btn-clear-pool"
               (click)="removeGoogleMeetSession('all')"
             >
               Clear All
@@ -763,33 +757,25 @@
           </div>
         </div>
 
-        <div *ngIf="(platformSettings.google_meet_bot_sessions?.length || 0) === 0" style="font-size:0.82rem;color:var(--text-secondary);padding:6px 0;">
-          No Google Meet bot session uploaded yet. Without a signed-in session, Google Meet blocks anonymous bots with "You can't join this video call".
+        <div *ngIf="(platformSettings.google_meet_bot_sessions?.length || 0) === 0" class="meet-pool-empty">
+          No Google Meet bot session uploaded yet. Without a signed-in session, Google Meet blocks anonymous bots from joining calls.
         </div>
 
-        <div *ngIf="(platformSettings.google_meet_bot_sessions?.length || 0) > 0" style="display:flex;flex-direction:column;gap:8px;margin-top:10px;">
-          <div
-            *ngFor="let s of platformSettings.google_meet_bot_sessions"
-            style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;padding:8px 12px;border:1px solid var(--border-color);border-radius:8px;background:var(--bg-secondary);"
-          >
-            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-              <strong style="font-size:0.85rem;">{{ s.label }}</strong>
-              <span
-                class="secret-pill"
-                [class.ok]="s.has_auth_cookies && !s.is_expired"
-                style="padding:2px 8px;font-size:0.72rem;"
-              >
+        <div *ngIf="(platformSettings.google_meet_bot_sessions?.length || 0) > 0" class="meet-session-list">
+          <div *ngFor="let s of platformSettings.google_meet_bot_sessions" class="meet-session-row">
+            <div class="meet-session-meta">
+              <strong class="meet-session-label">{{ s.label }}</strong>
+              <span class="secret-pill meet-session-pill" [class.ok]="s.has_auth_cookies && !s.is_expired">
                 {{ s.is_expired ? 'Expired' : 'Active' }}
               </span>
-              <span style="font-size:0.78rem;color:var(--text-secondary);">
+              <span class="meet-session-cookies">
                 {{ s.google_cookie_count }} Google cookies
               </span>
             </div>
-            <div style="display:flex;align-items:center;gap:6px;">
+            <div class="meet-session-actions">
               <button
                 type="button"
-                class="btn-refresh"
-                style="padding:4px 10px;font-size:0.76rem;"
+                class="btn-refresh btn-session-test"
                 (click)="testGoogleMeetBotSession(s.id)"
                 [disabled]="testingMeetSessionId !== null"
               >
@@ -797,8 +783,7 @@
               </button>
               <button
                 type="button"
-                class="btn-del-key"
-                style="padding:2px 8px;font-size:1rem;"
+                class="btn-del-key btn-session-remove"
                 (click)="removeGoogleMeetSession(s.id)"
                 title="Remove session"
               >
@@ -808,33 +793,33 @@
           </div>
         </div>
 
-        <div *ngIf="meetSessionMsg" [style.color]="meetSessionMsg.success ? '#10b981' : 'var(--danger)'" style="font-size:0.84rem;font-weight:600;margin-top:8px;">
+        <div *ngIf="meetSessionMsg" class="meet-session-msg" [class.ok]="meetSessionMsg.success">
           {{ meetSessionMsg.message }}
         </div>
       </div>
 
-      <h3 class="settings-group-title">Microsoft Teams Graph API Credentials (Auto-Create Concurrent Rooms)</h3>
-      <div class="form-grid" style="margin-bottom:14px;">
+      <h3 class="settings-group-title">Microsoft Teams Graph API Credentials</h3>
+      <div class="form-grid settings-grid-compact">
         <div class="field">
-          <label>Microsoft Tenant ID (TEAMS_TENANT_ID)</label>
+          <label>Microsoft Tenant ID</label>
           <input type="text" [(ngModel)]="platformSettings.teams_tenant_id" placeholder="e.g. Entra Directory (tenant) ID" />
         </div>
         <div class="field">
-          <label>Microsoft Client ID (TEAMS_CLIENT_ID)</label>
+          <label>Microsoft Client ID</label>
           <input type="text" [(ngModel)]="platformSettings.teams_client_id" placeholder="e.g. Entra Application (client) ID" />
         </div>
         <div class="field">
-          <label style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
-            <span>Teams Client Secret (TEAMS_CLIENT_SECRET)</span>
-            <span *ngIf="secretsStatus?.teams_client_secret" style="font-size:0.75rem;color:#10b981;font-weight:700;">
-              {{ clearSecrets['teams_client_secret'] ? 'Will clear on save' : 'Configured' }}
-              <button type="button" (click)="toggleClearSecret('teams_client_secret')" style="margin-left:6px;background:none;border:none;color:var(--danger);cursor:pointer;font-size:0.75rem;text-decoration:underline;">
+          <label class="field-label-row">
+            <span>Teams Client Secret</span>
+            <span *ngIf="secretsStatus?.teams_client_secret" class="secret-state-badge">
+              {{ clearSecrets['teams_client_secret'] ? 'Will clear on save' : 'Set' }}
+              <button type="button" class="btn-clear-secret" (click)="toggleClearSecret('teams_client_secret')">
                 {{ clearSecrets['teams_client_secret'] ? 'Undo' : 'Clear' }}
               </button>
             </span>
           </label>
           <div class="secret-input-wrap">
-            <input [type]="showKeys['teams_secret'] ? 'text' : 'password'" [(ngModel)]="platformSettings.teams_client_secret" [placeholder]="secretsStatus?.teams_client_secret && !clearSecrets['teams_client_secret'] ? 'Configured (leave blank to keep)' : 'Paste Client Secret'" autocomplete="off" />
+            <input [type]="showKeys['teams_secret'] ? 'text' : 'password'" [(ngModel)]="platformSettings.teams_client_secret" [placeholder]="secretsStatus?.teams_client_secret && !clearSecrets['teams_client_secret'] ? 'Already set (leave blank to keep)' : 'Paste Client Secret'" autocomplete="off" />
             <button type="button" class="eye-btn" (click)="toggleKey('teams_secret')" [attr.aria-label]="showKeys['teams_secret'] ? 'Hide' : 'Show'">
               <svg *ngIf="!showKeys['teams_secret']" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
               <svg *ngIf="showKeys['teams_secret']" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" x2="22" y1="2" y2="22"/></svg>
@@ -842,11 +827,11 @@
           </div>
         </div>
         <div class="field">
-          <label>Teams Organizer User ID / Email (TEAMS_ORGANIZER_USER_ID)</label>
+          <label>Teams Organizer User ID / Email</label>
           <input type="text" [(ngModel)]="platformSettings.teams_organizer_user_id" placeholder="e.g. interviews@company.com or User Object ID" />
         </div>
       </div>
-      <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:18px;">
+      <div class="settings-action-row">
         <button
           type="button"
           class="btn-refresh"
@@ -855,10 +840,10 @@
         >
           {{ teamsTesting ? 'Testing Connection...' : 'Test Teams Connection' }}
         </button>
-        <span *ngIf="teamsTestResult" [style.color]="teamsTestResult.success ? '#10b981' : 'var(--danger)'" style="font-size:0.88rem;font-weight:600;">
+        <span *ngIf="teamsTestResult" class="test-result-msg" [class.ok]="teamsTestResult.success">
           {{ teamsTestResult.message }}
         </span>
-        <small style="color:var(--text-secondary);font-size:0.78rem;">
+        <small class="inline-help-note">
           Requires Microsoft 365 Work/School Entra app (OnlineMeetings.ReadWrite.All Admin Consent + CsApplicationAccessPolicy).
         </small>
       </div>
@@ -866,43 +851,43 @@
       <h3 class="settings-group-title">Bot Worker Pool</h3>
       <div class="form-grid">
         <div class="field">
-          <label>Bot Display Name (BOT_NAME)</label>
+          <label>Bot Display Name</label>
           <input type="text" [(ngModel)]="platformSettings.bot_name" />
         </div>
         <div class="field">
-          <label>Bot Provider (BOT_PROVIDER)</label>
+          <label>Bot Provider</label>
           <select [(ngModel)]="platformSettings.bot_provider">
-            <option value="self_hosted">self_hosted (100% Self-Hosted Bot)</option>
+            <option value="self_hosted">Self-Hosted Bot</option>
           </select>
         </div>
         <div class="field">
-          <label>Bot Headless Mode (BOT_HEADLESS)</label>
+          <label>Bot Browser Mode</label>
           <select [(ngModel)]="platformSettings.bot_headless">
-            <option [ngValue]="true">true (Background headless browser)</option>
-            <option [ngValue]="false">false (Visible browser window)</option>
+            <option [ngValue]="true">Headless — Run in background (Recommended)</option>
+            <option [ngValue]="false">Visible — Show browser window</option>
           </select>
         </div>
         <div class="field">
-          <label>Max Concurrent Bots (BOT_MAX_CONCURRENT)</label>
+          <label>Max Concurrent Bots</label>
           <input type="number" min="1" max="50" [(ngModel)]="platformSettings.bot_max_concurrent" />
         </div>
         <div class="field">
-          <label>Silence Timeout (sec)</label>
+          <label>Silence Timeout (seconds)</label>
           <input type="number" min="5" max="180" [(ngModel)]="platformSettings.bot_silence_timeout_sec" />
         </div>
         <div class="field">
-          <label>Warning Before End (sec)</label>
+          <label>Warning Before End (seconds)</label>
           <input type="number" min="10" max="300" [(ngModel)]="platformSettings.bot_warn_before_sec" />
         </div>
         <div class="field">
-          <label>Student Join Wait Timeout (sec)</label>
+          <label>Student Join Wait Timeout (seconds)</label>
           <input type="number" min="10" max="1800" [(ngModel)]="platformSettings.bot_candidate_wait_timeout_sec" />
         </div>
         <div class="field">
-          <label>Zoom Bot Host Mode (ZOOM_BOT_JOIN_AS_HOST)</label>
+          <label>Zoom Bot Join Mode</label>
           <select [(ngModel)]="platformSettings.zoom_bot_join_as_host">
-            <option [ngValue]="false">false (Guest join URL - default)</option>
-            <option [ngValue]="true">true (Join as host via ?zak=)</option>
+            <option [ngValue]="false">Guest — Join via guest link (Default)</option>
+            <option [ngValue]="true">Host — Join as meeting host</option>
           </select>
         </div>
       </div>

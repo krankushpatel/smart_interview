@@ -157,6 +157,7 @@
     cursor: pointer;
     white-space: nowrap;
     text-align: left;
+    svg { flex-shrink: 0; }
     &:hover { background: var(--bg-elevated); color: var(--text-primary); }
     &.active { background: var(--accent); color: #ffffff; }
   }
