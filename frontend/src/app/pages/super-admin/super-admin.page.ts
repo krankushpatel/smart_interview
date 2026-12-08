@@ -66,7 +66,7 @@ export class SuperAdminPage implements OnInit, OnDestroy {
   activeTab: 'overview' | 'company' | 'settings' = 'overview';
   sidebarOpen = false;
   demoRequests: DemoRequestRow[] = [];
-  demoFilterTab: 'new_request' | 'contacted' | 'rejected' | 'archived' | 'all' = 'new_request';
+  demoFilterTab: 'new_request' | 'contacted' | 'rejected' | 'all' = 'new_request';
   tenants: TenantRow[] = [];
   publicConfig: any = null;
   botSummary: BotSummary = {
@@ -231,7 +231,7 @@ export class SuperAdminPage implements OnInit, OnDestroy {
 
   private normalizeDemoStatus(status?: string): string {
     const cleaned = String(status || 'pending').trim().toLowerCase();
-    return cleaned === 'converted' ? 'contacted' : cleaned || 'pending';
+    return cleaned === 'converted' || cleaned === 'accepted' ? 'contacted' : cleaned || 'pending';
   }
 
   get pendingDemosCount(): number {
@@ -250,10 +250,6 @@ export class SuperAdminPage implements OnInit, OnDestroy {
     return this.demoRequests.filter((r) => this.normalizeDemoStatus(r.status) === 'rejected').length;
   }
 
-  get archivedDemoRequestsCount(): number {
-    return this.demoRequests.filter((r) => this.normalizeDemoStatus(r.status) === 'archived').length;
-  }
-
   get filteredDemoRequests(): DemoRequestRow[] {
     switch (this.demoFilterTab) {
       case 'new_request':
@@ -262,8 +258,6 @@ export class SuperAdminPage implements OnInit, OnDestroy {
         return this.demoRequests.filter((r) => this.normalizeDemoStatus(r.status) === 'contacted');
       case 'rejected':
         return this.demoRequests.filter((r) => this.normalizeDemoStatus(r.status) === 'rejected');
-      case 'archived':
-        return this.demoRequests.filter((r) => this.normalizeDemoStatus(r.status) === 'archived');
       case 'all':
       default:
         return this.demoRequests;
@@ -275,11 +269,9 @@ export class SuperAdminPage implements OnInit, OnDestroy {
       case 'pending':
         return 'New Request';
       case 'contacted':
-        return 'Contacted';
+        return 'Accepted';
       case 'rejected':
         return 'Rejected';
-      case 'archived':
-        return 'Archived';
       default:
         return status || 'New Request';
     }
