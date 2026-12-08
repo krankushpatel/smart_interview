@@ -12,35 +12,59 @@
       <img [src]="brand.logoPath" [alt]="brand.appName" />
     </div>
     <h2>Sign In</h2>
+    <div class="heading-accent" aria-hidden="true"></div>
 
     <div class="form-group">
       <label for="tenantId">Organization ID</label>
-      <input
-        id="tenantId"
-        type="text"
-        [(ngModel)]="tenantId"
-        placeholder="Enter organization ID"
-        (keydown.enter)="attemptLogin()"
-        required
-      />
+      <div class="input-with-icon">
+        <span class="input-icon" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 21h18" />
+            <path d="M5 21V7l7-4 7 4v14" />
+            <path d="M9 21v-4a3 3 0 0 1 6 0v4" />
+          </svg>
+        </span>
+        <input
+          id="tenantId"
+          type="text"
+          [(ngModel)]="tenantId"
+          placeholder="Enter organization ID"
+          (keydown.enter)="attemptLogin()"
+          required
+        />
+      </div>
     </div>
 
     <div class="form-group">
       <label for="username">Username</label>
-      <input
-        id="username"
-        type="text"
-        [(ngModel)]="username"
-        placeholder="Enter username"
-        (keydown.enter)="attemptLogin()"
-        autocomplete="username"
-        required
-      />
+      <div class="input-with-icon">
+        <span class="input-icon" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="8" r="4" />
+            <path d="M20 21a8 8 0 0 0-16 0" />
+          </svg>
+        </span>
+        <input
+          id="username"
+          type="text"
+          [(ngModel)]="username"
+          placeholder="Enter username"
+          (keydown.enter)="attemptLogin()"
+          autocomplete="username"
+          required
+        />
+      </div>
     </div>
 
     <div class="form-group">
       <label for="password">Password</label>
-      <div class="password-box">
+      <div class="input-with-icon password-box">
+        <span class="input-icon" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect width="18" height="11" x="3" y="11" rx="2" ry="2" />
+            <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+          </svg>
+        </span>
         <input
           id="password"
           [type]="showPassword ? 'text' : 'password'"
@@ -95,7 +119,11 @@
     </div>
 
     <button type="button" class="btn-submit" (click)="attemptLogin()" [disabled]="isLoading">
-      {{ isLoading ? 'Signing in...' : 'Sign In' }}
+      <span>{{ isLoading ? 'Signing in...' : 'Sign In' }}</span>
+      <svg *ngIf="!isLoading" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M5 12h14" />
+        <path d="m12 5 7 7-7 7" />
+      </svg>
     </button>
 
     <div class="error-box" *ngIf="errorMessage">
