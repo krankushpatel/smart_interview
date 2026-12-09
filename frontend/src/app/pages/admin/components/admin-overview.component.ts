@@ -95,7 +95,7 @@ interface GradeBarItem {
         </div>
 
         <div class="empty-chart-note" *ngIf="totalOutcomes === 0">
-          No graded exams yet — results will appear once candidates complete an exam.
+          No graded exams yet - results will appear once candidates complete an exam.
         </div>
 
         <div class="bar-chart-shell">
@@ -114,7 +114,7 @@ interface GradeBarItem {
                 class="bar-col"
                 *ngFor="let bar of bars"
                 (click)="navigate.emit('submissions')"
-                [title]="bar.label + ' (' + bar.range + '): ' + bar.count + ' (' + bar.percent + '%) — View submissions'"
+                [title]="bar.label + ' (' + bar.range + '): ' + bar.count + ' (' + bar.percent + '%) - View submissions'"
                 [attr.aria-label]="bar.label + ': ' + bar.count + ' candidates (' + bar.percent + '%). Click to view submissions.'"
               >
                 <div class="bar-track">
@@ -699,7 +699,7 @@ export class AdminOverviewComponent {
       {
         key: 'pass',
         label: 'Pass',
-        range: `${this.passThreshold}%–${this.excellentThreshold - 1}%`,
+        range: `${this.passThreshold}%-${this.excellentThreshold - 1}%`,
         count: this.passCount,
         barColor: 'var(--accent)',
         barGradient: 'linear-gradient(180deg, var(--accent) 0%, var(--accent-hover) 100%)',

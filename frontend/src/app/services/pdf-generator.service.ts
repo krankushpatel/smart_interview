@@ -184,7 +184,7 @@ export class PdfGeneratorService {
     const wrapped = (str: string, x: number, maxW: number, size = 9.5, hex = '#333333') => {
       doc.setFontSize(size); doc.setFont('helvetica', 'normal');
       doc.setTextColor(hex);
-      const lines = doc.splitTextToSize(str || '—', maxW);
+      const lines = doc.splitTextToSize(str || '-', maxW);
       doc.text(lines, x, y);
       y += lines.length * 5.5;
     };
@@ -229,7 +229,7 @@ export class PdfGeneratorService {
     doc.text(' Interview Report', startX + 30, 11);
 
     // ── STUDENT INFO ────────────────────────────────────────────────────────
-    const evDate = result.evaluated_at ? new Date(result.evaluated_at).toLocaleString() : '—';
+    const evDate = result.evaluated_at ? new Date(result.evaluated_at).toLocaleString() : '-';
     text(`Name : ${result.student_name || ''}`, M, 11, 'bold');
     doc.setFontSize(10); doc.setFont('helvetica', 'normal'); doc.setTextColor('#111111');
     doc.text(`Evaluated On: ${evDate}`, W - M, y, { align: 'right' });

@@ -60,7 +60,7 @@ import { environment } from '../../../../environments/environment';
                 <div class="muted" *ngIf="q.scores" style="margin-bottom:4px; font-size:0.78rem;">
                   Correctness: {{ q.scores.correctness }}/10 &middot; Completeness: {{ q.scores.completeness }}/10 &middot; Clarity: {{ q.scores.clarity }}/10
                 </div>
-                <div class="a-row"><strong>Ans:</strong> {{ q.answer || '—' }}</div>
+                <div class="a-row"><strong>Ans:</strong> {{ q.answer || '-' }}</div>
                 <div class="fb-row" *ngIf="q.feedback"><strong>AI Feedback:</strong> {{ q.feedback }}</div>
               </div>
             </div>

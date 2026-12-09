@@ -21,7 +21,7 @@ export class PdfReportService {
           <div class="q-head"><strong>Q${idx + 1}. ${this.esc(q.question)}</strong>
             ${q.score !== undefined ? `<span class="q-score">${q.score}/100</span>` : ''}
           </div>
-          <p class="ans"><strong>Answer:</strong> ${this.esc(q.answer || '—')}</p>
+          <p class="ans"><strong>Answer:</strong> ${this.esc(q.answer || '-')}</p>
           ${q.feedback ? `<p class="fb"><strong>AI Feedback:</strong> ${this.esc(q.feedback)}</p>` : ''}
         </div>`
       )

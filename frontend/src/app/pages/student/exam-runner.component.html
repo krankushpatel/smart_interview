@@ -301,8 +301,8 @@
       <h3>
         {{
           focusLostBlocked
-            ? 'Window Focus Lost — Return to Exam'
-            : (fullscreenLockEverEntered ? 'Fullscreen Exited — Lock Screen to Resume' : 'Lock Exam to Full Screen')
+            ? 'Window Focus Lost - Return to Exam'
+            : (fullscreenLockEverEntered ? 'Fullscreen Exited - Lock Screen to Resume' : 'Lock Exam to Full Screen')
         }}
       </h3>
       <p class="sub" *ngIf="!fullscreenLockEverEntered && !focusLostBlocked">
@@ -385,7 +385,7 @@
             <span>Completeness: {{ q.scores.completeness }}/10</span>
             <span>Clarity: {{ q.scores.clarity }}/10</span>
           </div>
-          <p class="qa-ans"><strong>Your Answer:</strong> {{ q.answer || '—' }}</p>
+          <p class="qa-ans"><strong>Your Answer:</strong> {{ q.answer || '-' }}</p>
           <p class="qa-fb" *ngIf="q.feedback"><strong>AI Feedback:</strong> {{ q.feedback }}</p>
         </div>
       </div>

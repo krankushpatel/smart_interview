@@ -301,7 +301,7 @@
             <span>Allotted Bots: <strong>{{ t.max_concurrent_bots }}</strong></span>
           </div>
           <div class="tenant-inactive-note" *ngIf="t.is_active === false">
-            Organization is inactive — all logins and interviews are disabled.
+            Organization is inactive - all logins and interviews are disabled.
           </div>
         </div>
       </div>
@@ -359,8 +359,8 @@
         <div class="field">
           <label>Single Session Per User</label>
           <select [(ngModel)]="platformSettings.single_session_per_user">
-            <option [ngValue]="false">Off — Allow multiple tabs / devices</option>
-            <option [ngValue]="true">On — Force 1 active login per user</option>
+            <option [ngValue]="false">Off - Allow multiple tabs / devices</option>
+            <option [ngValue]="true">On - Force 1 active login per user</option>
           </select>
         </div>
         <div class="field">
@@ -848,8 +848,8 @@
         <div class="field">
           <label>Bot Browser Mode</label>
           <select [(ngModel)]="platformSettings.bot_headless">
-            <option [ngValue]="true">Headless — Run in background (Recommended)</option>
-            <option [ngValue]="false">Visible — Show browser window</option>
+            <option [ngValue]="true">Headless - Run in background (Recommended)</option>
+            <option [ngValue]="false">Visible - Show browser window</option>
           </select>
         </div>
         <div class="field">
@@ -871,8 +871,8 @@
         <div class="field">
           <label>Zoom Bot Join Mode</label>
           <select [(ngModel)]="platformSettings.zoom_bot_join_as_host">
-            <option [ngValue]="false">Guest — Join via guest link (Default)</option>
-            <option [ngValue]="true">Host — Join as meeting host</option>
+            <option [ngValue]="false">Guest - Join via guest link (Default)</option>
+            <option [ngValue]="true">Host - Join as meeting host</option>
           </select>
         </div>
       </div>

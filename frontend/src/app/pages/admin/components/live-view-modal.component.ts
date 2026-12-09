@@ -286,13 +286,13 @@ export class LiveViewModalComponent implements OnChanges, OnDestroy {
         this.syncRemoteAudioElement();
       }
     } else if (next) {
-      this.talkFeedback = 'Microphone live — speaking to candidate (student audio muted to prevent echo).';
+      this.talkFeedback = 'Microphone live - speaking to candidate (student audio muted to prevent echo).';
     } else {
       if (this.listenBeforeTalk) {
         this.listenAudio = true;
         this.webrtc.setListenAudioEnabled(true);
         this.syncRemoteAudioElement();
-        this.talkFeedback = 'Microphone muted — student audio restored.';
+        this.talkFeedback = 'Microphone muted - student audio restored.';
       } else {
         this.talkFeedback = 'Microphone muted.';
       }

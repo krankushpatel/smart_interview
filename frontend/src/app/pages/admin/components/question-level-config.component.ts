@@ -125,7 +125,7 @@ export function getQuestionDistributionError(
               (ngModelChange)="onCountInput('Easy', $event)"
             />
             <small class="db-hint" [class.over]="availability && difficultyCounts.Easy > availability.easy">
-              Available in DB: <strong>{{ availability ? availability.easy : '—' }}</strong>
+              Available in DB: <strong>{{ availability ? availability.easy : '-' }}</strong>
             </small>
           </div>
 
@@ -139,7 +139,7 @@ export function getQuestionDistributionError(
               (ngModelChange)="onCountInput('Medium', $event)"
             />
             <small class="db-hint" [class.over]="availability && difficultyCounts.Medium > availability.medium">
-              Available in DB: <strong>{{ availability ? availability.medium : '—' }}</strong>
+              Available in DB: <strong>{{ availability ? availability.medium : '-' }}</strong>
             </small>
           </div>
 
@@ -153,7 +153,7 @@ export function getQuestionDistributionError(
               (ngModelChange)="onCountInput('Hard', $event)"
             />
             <small class="db-hint" [class.over]="availability && difficultyCounts.Hard > availability.hard">
-              Available in DB: <strong>{{ availability ? availability.hard : '—' }}</strong>
+              Available in DB: <strong>{{ availability ? availability.hard : '-' }}</strong>
             </small>
           </div>
         </div>

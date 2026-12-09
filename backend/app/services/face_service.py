@@ -60,7 +60,7 @@ def _validate_descriptor(descriptor: Optional[List[float]]) -> List[float]:
     if _is_collapsed_descriptor(normed):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid collapsed face descriptor — face recognition model may not have loaded cleanly.",
+            detail="Invalid collapsed face descriptor - face recognition model may not have loaded cleanly.",
         )
     return normed
 

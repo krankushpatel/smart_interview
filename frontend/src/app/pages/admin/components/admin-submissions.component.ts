@@ -58,7 +58,7 @@ import { environment } from '../../../../environments/environment';
         <p><strong>Student:</strong> {{ selected.student_name || selected.username }} (&#64;{{ selected.username }})</p>
         <p><strong>Category:</strong> {{ selected.question_category || selected.category || 'General' }}</p>
         <p><strong>Question:</strong> {{ selected.question_text || selected.question }}</p>
-        <p><strong>Answer:</strong> {{ selected.answer || '—' }}</p>
+        <p><strong>Answer:</strong> {{ selected.answer || '-' }}</p>
         <p><strong>Score:</strong> {{ selected.score ?? 'N/A' }}</p>
         <p *ngIf="selected.feedback"><strong>AI Feedback:</strong> {{ selected.feedback }}</p>
         <div class="modal-actions">

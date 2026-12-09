@@ -419,7 +419,7 @@ export class StudentPage implements OnInit, OnDestroy {
             this.ngZone.run(() => {
               this.stopMedia();
               this.mediaErr =
-                'Internet connection is too slow — speech verification timed out waiting for server response. Please check your connection and try again.';
+                'Internet connection is too slow - speech verification timed out waiting for server response. Please check your connection and try again.';
             });
             return;
           }

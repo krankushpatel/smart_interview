@@ -217,7 +217,7 @@ async def send_schedule_email_async(
     face_html = (
         """
         <div style="background:#ecfdf5;border:1px solid #a7f3d0;border-radius:8px;padding:12px 14px;margin:16px 0;font-size:13px;color:#065f46;text-align:center;">
-          ✅ <strong>Face ID Registered</strong> — Live identity verification is active for your session.
+          ✅ <strong>Face ID Registered</strong> - Live identity verification is active for your session.
         </div>
         """
         if face_registered

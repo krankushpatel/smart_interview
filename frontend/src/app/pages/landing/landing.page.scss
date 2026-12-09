@@ -1034,15 +1034,32 @@
   }
 
   h3 {
-    margin: 0 0 4px;
-    font-size: 1.15rem;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin: 0 0 8px;
+    font-size: 1.08rem;
     font-weight: 700;
+    line-height: 1.25;
   }
 
   p {
     font-size: 0.9rem;
     line-height: 1.55;
   }
+}
+
+.eval-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  border: 1px solid rgba(59, 130, 246, 0.35);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
 }
 
 .eval-subtitle {

@@ -71,7 +71,7 @@ type SidebarStage = 'login' | 'loading' | 'blocked' | 'ready' | 'exam' | 'finish
         <div class="meta-box" *ngIf="statusData">
           <div><strong>Attempts:</strong> {{ statusData.attempts_taken }} / {{ statusData.max_attempts }}</div>
           <div *ngIf="statusData.effective_schedule?.schedule as sc">
-            <strong>Window:</strong> {{ sc.start_time | date:'short' }} – {{ sc.end_time | date:'short' }}
+            <strong>Window:</strong> {{ sc.start_time | date:'short' }} - {{ sc.end_time | date:'short' }}
           </div>
         </div>
         <button type="button" class="btn-secondary full" (click)="loadStatus()">Refresh Eligibility</button>
@@ -143,7 +143,7 @@ type SidebarStage = 'login' | 'loading' | 'blocked' | 'ready' | 'exam' | 'finish
           rows="4"
           [(ngModel)]="answerText"
           [readonly]="!allowTyping"
-          [placeholder]="allowTyping ? 'Speak or type your answer...' : 'Voice-only mode enabled — use Speak Answer'"
+          [placeholder]="allowTyping ? 'Speak or type your answer...' : 'Voice-only mode enabled - use Speak Answer'"
         ></textarea>
 
         <div class="msg-err" *ngIf="errorMsg">{{ errorMsg }}</div>

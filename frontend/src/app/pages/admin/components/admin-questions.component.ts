@@ -83,7 +83,7 @@ import { environment } from '../../../../environments/environment';
       <ng-container *ngIf="filtered.length > 0">
         <div class="pagination-bar">
           <span class="page-summary">
-            Showing <strong>{{ rangeStart }}&ndash;{{ rangeEnd }}</strong> of <strong>{{ filtered.length }}</strong> questions
+            Showing <strong>{{ rangeStart }}-{{ rangeEnd }}</strong> of <strong>{{ filtered.length }}</strong> questions
           </span>
           <div class="page-controls">
             <label class="page-size-wrap">

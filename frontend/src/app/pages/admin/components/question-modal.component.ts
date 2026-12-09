@@ -44,7 +44,7 @@ import { environment } from '../../../../environments/environment';
                   (focus)="showGroupList = true"
                   (input)="showGroupList = true; onGroupInput()"
                   (blur)="closeSoon('group')"
-                  placeholder="None (Org-Wide) — type to search..."
+                  placeholder="None (Org-Wide) - type to search..."
                 />
                 <div class="combo-list" *ngIf="showGroupList">
                   <button type="button" class="combo-item" (mousedown)="selectGroup(null)">None (Org-Wide)</button>

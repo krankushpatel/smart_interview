@@ -626,7 +626,7 @@ export class ExamRunnerComponent implements OnInit, OnDestroy {
     if (this.submitting || this.finished) return;
     const trimmed = (this.answerText || '').trim();
     if (!trimmed && !autoSubmit) return;
-    const payloadAnswer = trimmed ? this.answerText : '[No answer — timed out]';
+    const payloadAnswer = trimmed ? this.answerText : '[No answer - timed out]';
     await this.persistAnswerAndAdvance(payloadAnswer);
   }
 
@@ -965,7 +965,7 @@ export class ExamRunnerComponent implements OnInit, OnDestroy {
       }
       const msg =
         alert.event === 'voice_mismatch'
-          ? 'Different speaker voice detected — only the registered candidate may speak'
+          ? 'Different speaker voice detected - only the registered candidate may speak'
           : alert.detail || 'Multiple speakers detected in room audio';
       this.lastWarningMsg = msg;
       this.pushRecentAlert(msg);

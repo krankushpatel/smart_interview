@@ -850,7 +850,7 @@ export class SuperAdminPage implements OnInit, OnDestroy {
       this.ngrokOnline = Boolean(res.tunnel_online);
       this.ngrokStatusMsg = res.tunnel_online
         ? `Tunnel ONLINE: ${res.active_url}`
-        : `Tunnel Offline locally — Emails use configured URL: ${res.configured_public_url}`;
+        : `Tunnel Offline locally - Emails use configured URL: ${res.configured_public_url}`;
     } catch {
       this.ngrokOnline = false;
       this.ngrokStatusMsg = 'Could not query local Ngrok agent (port 4040).';
