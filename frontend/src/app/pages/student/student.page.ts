@@ -62,6 +62,9 @@ export class StudentPage implements OnInit, OnDestroy {
   examQuestions: any[] = [];
   examEffectiveSettings: any = {};
   preSharedScreenStream: MediaStream | null = null;
+  portalDisplayBlocked = false;
+  portalDisplayUnsupported = false;
+  portalDisplayMsg = '';
   meetingInfo: any = null;
   meetingCamActive = false;
   meetingWarnings = 0;
@@ -71,6 +74,13 @@ export class StudentPage implements OnInit, OnDestroy {
   private activeStream: MediaStream | null = null;
   private meetingStream: MediaStream | null = null;
   private meetingNoticeSub?: Subscription;
+  private readyScreenTimer: ReturnType<typeof setInterval> | null = null;
+  private readyDisplayBusy = false;
+  private onReadyScreenChange = () => {
+    if (this.step === 'ready') {
+      void this.refreshReadyDisplayCheck();
+    }
+  };
   private rafId: number | null = null;
   private audioCtx: AudioContext | null = null;
   private speechRec: any = null;
@@ -121,6 +131,7 @@ export class StudentPage implements OnInit, OnDestroy {
 
   ngOnDestroy(): void {
     this.onWindowPageHide();
+    this.stopReadyDisplayWatch();
     this.stopMedia();
     this.stopMeetingCompanion();
   }
@@ -618,6 +629,64 @@ export class StudentPage implements OnInit, OnDestroy {
   enterReadyGate(): void {
     this.stopMedia();
     this.step = 'ready';
+    this.startReadyDisplayWatch();
+  }
+
+  async refreshReadyDisplayCheck(): Promise<boolean> {
+    if (this.scheduledProvider !== 'web_portal' || this.proctor.isMobileDevice()) {
+      this.portalDisplayBlocked = false;
+      this.portalDisplayUnsupported = false;
+      this.portalDisplayMsg = '';
+      return true;
+    }
+    if (this.readyDisplayBusy) {
+      return !this.portalDisplayBlocked && !this.portalDisplayUnsupported;
+    }
+    this.readyDisplayBusy = true;
+    try {
+      const res = await this.proctor.checkPortalDisplay();
+      this.ngZone.run(() => {
+        this.portalDisplayBlocked = res.multiScreenDetected;
+        this.portalDisplayUnsupported = !res.supported;
+        this.portalDisplayMsg = res.message;
+        if (!res.multiScreenDetected && res.supported && this.mediaErr && this.mediaErr === this.portalDisplayMsg) {
+          this.mediaErr = '';
+        }
+      });
+      return res.supported && !res.multiScreenDetected;
+    } finally {
+      this.readyDisplayBusy = false;
+    }
+  }
+
+  private startReadyDisplayWatch(): void {
+    this.stopReadyDisplayWatch();
+    if (this.scheduledProvider !== 'web_portal' || this.proctor.isMobileDevice()) {
+      return;
+    }
+    void this.refreshReadyDisplayCheck();
+    try {
+      (window.screen as unknown as EventTarget | undefined)?.addEventListener?.('change', this.onReadyScreenChange);
+    } catch {}
+    window.addEventListener('resize', this.onReadyScreenChange);
+    this.readyScreenTimer = setInterval(() => {
+      if (this.step !== 'ready') {
+        this.stopReadyDisplayWatch();
+        return;
+      }
+      void this.refreshReadyDisplayCheck();
+    }, 2500);
+  }
+
+  private stopReadyDisplayWatch(): void {
+    if (this.readyScreenTimer !== null) {
+      clearInterval(this.readyScreenTimer);
+      this.readyScreenTimer = null;
+    }
+    try {
+      (window.screen as unknown as EventTarget | undefined)?.removeEventListener?.('change', this.onReadyScreenChange);
+    } catch {}
+    window.removeEventListener('resize', this.onReadyScreenChange);
   }
 
   async launchPortalExam(): Promise<void> {
@@ -625,6 +694,7 @@ export class StudentPage implements OnInit, OnDestroy {
     this.mediaErr = '';
     try {
       if (this.scheduledProvider !== 'web_portal') {
+        this.stopReadyDisplayWatch();
         const res = await this.studentService.launchMeeting();
         this.meetingInfo = res;
         this.step = 'meeting-live';
@@ -632,6 +702,14 @@ export class StudentPage implements OnInit, OnDestroy {
           window.open(res.redirect_url, '_blank', 'noopener');
         }
         await this.startMeetingCompanion(res.session_id);
+        return;
+      }
+
+      const displayOk = await this.refreshReadyDisplayCheck();
+      if (!displayOk) {
+        this.mediaErr =
+          this.portalDisplayMsg ||
+          'Multiple displays or an unsupported desktop browser detected. Use Google Chrome on a single screen to continue.';
         return;
       }
 
@@ -662,6 +740,7 @@ export class StudentPage implements OnInit, OnDestroy {
         this.examEffectiveSettings = startRes.effective_settings || this.statusData?.effective_settings || {};
         this.examQuestions = questions;
         this.preSharedScreenStream = sharedScreen;
+        this.stopReadyDisplayWatch();
         this.step = 'exam';
       } catch (innerErr) {
         sharedScreen?.getTracks().forEach((t) => t.stop());

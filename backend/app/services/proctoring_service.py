@@ -23,6 +23,7 @@ CRITICAL_PROCTOR_EVENTS = {
     "no_face_detected",
     "screenshot_attempt",
     "screen_share_stopped",
+    "multiple_screens_detected",
 }
 
 
@@ -112,6 +113,8 @@ def record_proctor_event(
         live_update["$set"]["audio_alert"] = detail or "Speaker voice mismatch"
     elif event_type == "multiple_speakers_detected":
         live_update["$set"]["audio_alert"] = detail or "Multiple speakers detected"
+    elif event_type == "multiple_screens_detected":
+        live_update["$set"]["display_alert"] = detail or "External or secondary screen detected"
 
     db.live_exams.update_one(live_query, live_update)
     admin_ws_manager.schedule_broadcast(db, tenant_id)

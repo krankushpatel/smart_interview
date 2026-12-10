@@ -613,6 +613,7 @@ PENALTY_WEIGHTS = {
     "face_mismatch": 5,
     "no_face_detected": 2,
     "screenshot_attempt": 4,
+    "multiple_screens_detected": 5,
 }
 PER_TYPE_PENALTY_CAPS = {
     "tab_switch": 12,
@@ -627,6 +628,7 @@ PER_TYPE_PENALTY_CAPS = {
     "face_mismatch": 15,
     "no_face_detected": 8,
     "screenshot_attempt": 12,
+    "multiple_screens_detected": 15,
 }
 MAX_PENALTY_PERCENTAGE = 40
 DEBOUNCE_SECONDS = 3.0

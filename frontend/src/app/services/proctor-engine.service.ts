@@ -1,6 +1,7 @@
 import { Injectable, NgZone, inject } from '@angular/core';
 import { StudentService } from './student.service';
 import { FaceIdService } from './face-id.service';
+import { inspectBrowserDisplays, MultiScreenCheckResult } from './display-proctor';
 
 export type ProctorMode = 'portal' | 'meeting';
 
@@ -16,6 +17,7 @@ export function formatProctorEventLabel(ev?: string): string {
     multiple_faces_detected: 'Multiple Faces Detected',
     no_face_detected: 'No Face Visible',
     screen_share_stopped: 'Screen Sharing Stopped',
+    multiple_screens_detected: 'External / Second Screen Detected',
   };
   return map[ev || ''] || ev || 'Alert';
 }
@@ -36,6 +38,10 @@ export class ProctorEngineService {
   private monitorInterval: any = null;
   private blurTimer: any = null;
   private isFullscreenActive = false;
+  private isMultiScreenActive = false;
+  private multiScreenCheckBusy = false;
+  private screenCheckTimer: ReturnType<typeof setInterval> | null = null;
+  private screenDetailsRef: EventTarget | null = null;
   private suppressFocusCheck = false;
   public examUiLocked = false;
 
@@ -43,6 +49,7 @@ export class ProctorEngineService {
   private onTerminateCb?: (reason: string) => void;
   private onFullscreenChangeCb?: (inFullscreen: boolean) => void;
   private onFocusChangeCb?: (hasFocus: boolean) => void;
+  private onMultiScreenChangeCb?: (blocked: boolean, detail: string) => void;
 
   setExamUiLocked(locked: boolean): void {
     this.examUiLocked = locked;
@@ -65,6 +72,7 @@ export class ProctorEngineService {
     onTerminate: (reason: string) => void;
     onFullscreenChange?: (inFullscreen: boolean) => void;
     onFocusChange?: (hasFocus: boolean) => void;
+    onMultiScreenChange?: (blocked: boolean, detail: string) => void;
   }): void {
     if (this.active) this.stop();
     this.active = true;
@@ -78,13 +86,21 @@ export class ProctorEngineService {
     this.onTerminateCb = opts.onTerminate;
     this.onFullscreenChangeCb = opts.onFullscreenChange;
     this.onFocusChangeCb = opts.onFocusChange;
+    this.onMultiScreenChangeCb = opts.onMultiScreenChange;
     this.isFullscreenActive = !!document.fullscreenElement;
+    this.isMultiScreenActive = false;
+    this.multiScreenCheckBusy = false;
 
     this.attachListeners();
     if (this.mode === 'portal' && !this.isMobileDevice()) {
       void this.enterStrictFullscreen();
+      this.startPortalDisplayMonitor();
     }
     this.startPeriodicChecks();
+  }
+
+  async checkPortalDisplay(): Promise<MultiScreenCheckResult> {
+    return inspectBrowserDisplays(this.isMobileDevice());
   }
 
   isMobileDevice(): boolean {
@@ -138,6 +154,10 @@ export class ProctorEngineService {
       clearInterval(this.monitorInterval);
       this.monitorInterval = null;
     }
+    this.stopPortalDisplayMonitor();
+    this.isMultiScreenActive = false;
+    this.multiScreenCheckBusy = false;
+    this.onMultiScreenChangeCb = undefined;
     try {
       (navigator as any).keyboard?.unlock?.();
     } catch {}
@@ -146,6 +166,88 @@ export class ProctorEngineService {
     }
     this.isFullscreenActive = false;
     document.body.style.userSelect = '';
+  }
+
+  private onDisplayConfigChange = () => {
+    if (!this.active || this.mode !== 'portal' || this.isMobileDevice()) return;
+    void this.evaluateActivePortalDisplay();
+  };
+
+  private startPortalDisplayMonitor(): void {
+    this.stopPortalDisplayMonitor();
+    void this.evaluateActivePortalDisplay();
+    try {
+      (window.screen as unknown as EventTarget | undefined)?.addEventListener?.('change', this.onDisplayConfigChange);
+    } catch {}
+    window.addEventListener('resize', this.onDisplayConfigChange);
+    this.screenCheckTimer = setInterval(() => {
+      void this.evaluateActivePortalDisplay();
+    }, 2500);
+    void this.attachGrantedScreenDetailsListener();
+  }
+
+  private async attachGrantedScreenDetailsListener(): Promise<void> {
+    if (typeof window === 'undefined' || typeof (window as unknown as { getScreenDetails?: unknown }).getScreenDetails !== 'function') {
+      return;
+    }
+    try {
+      const perms = (navigator as Navigator & {
+        permissions?: { query?: (desc: { name: string }) => Promise<{ state?: string }> };
+      }).permissions;
+      const permStatus = perms?.query ? await perms.query({ name: 'window-management' }) : null;
+      if (!this.active || this.mode !== 'portal' || permStatus?.state !== 'granted') return;
+      const details = await (window as unknown as {
+        getScreenDetails: () => Promise<EventTarget | null>;
+      }).getScreenDetails();
+      if (!this.active || this.mode !== 'portal' || !details) {
+        return;
+      }
+      this.screenDetailsRef = details;
+      details.addEventListener?.('screenschange', this.onDisplayConfigChange);
+    } catch {}
+  }
+
+  private stopPortalDisplayMonitor(): void {
+    if (this.screenCheckTimer !== null) {
+      clearInterval(this.screenCheckTimer);
+      this.screenCheckTimer = null;
+    }
+    try {
+      (window.screen as unknown as EventTarget | undefined)?.removeEventListener?.('change', this.onDisplayConfigChange);
+    } catch {}
+    window.removeEventListener('resize', this.onDisplayConfigChange);
+    if (this.screenDetailsRef) {
+      try {
+        this.screenDetailsRef.removeEventListener?.('screenschange', this.onDisplayConfigChange);
+      } catch {}
+      this.screenDetailsRef = null;
+    }
+  }
+
+  private async evaluateActivePortalDisplay(): Promise<void> {
+    if (!this.active || this.mode !== 'portal' || this.isMobileDevice() || this.multiScreenCheckBusy) return;
+    this.multiScreenCheckBusy = true;
+    try {
+      const res = await this.checkPortalDisplay();
+      if (!this.active || this.mode !== 'portal') return;
+      if (res.multiScreenDetected) {
+        const wasActive = this.isMultiScreenActive;
+        this.isMultiScreenActive = true;
+        this.ngZone.run(() => this.onMultiScreenChangeCb?.(true, res.message));
+        if (!wasActive) {
+          this.reportViolation(
+            'multiple_screens_detected',
+            res.message || 'External or secondary screen detected during exam',
+            true,
+          );
+        }
+      } else if (this.isMultiScreenActive) {
+        this.isMultiScreenActive = false;
+        this.ngZone.run(() => this.onMultiScreenChangeCb?.(false, ''));
+      }
+    } finally {
+      this.multiScreenCheckBusy = false;
+    }
   }
 
   async enterStrictFullscreen(): Promise<boolean> {

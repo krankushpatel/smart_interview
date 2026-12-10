@@ -68,7 +68,31 @@ export class AudioProctorService {
   private micStream: MediaStream | null = null;
   private pingTimer: any = null;
   private active = false;
+  private suppressed = false;
+  private suppressReleaseTimer: ReturnType<typeof setTimeout> | null = null;
   private gen = 0;
+
+  /** Temporarily pause audio-proctor PCM streaming during question TTS playback to prevent speaker echo false positives. */
+  setTemporarilyMuted(muted: boolean, trailingGraceMs = 350): void {
+    if (this.suppressReleaseTimer !== null) {
+      clearTimeout(this.suppressReleaseTimer);
+      this.suppressReleaseTimer = null;
+    }
+    if (muted) {
+      this.suppressed = true;
+      return;
+    }
+    if (!this.suppressed) return;
+    const delay = Math.max(0, Math.min(2000, trailingGraceMs));
+    if (delay === 0) {
+      this.suppressed = false;
+      return;
+    }
+    this.suppressReleaseTimer = setTimeout(() => {
+      this.suppressReleaseTimer = null;
+      this.suppressed = false;
+    }, delay);
+  }
 
   async startMonitoring(opts: {
     tenantId: string;
@@ -140,7 +164,7 @@ export class AudioProctorService {
       };
 
       this.procNode.onaudioprocess = (ev) => {
-        if (!this.active || myGen !== this.gen) return;
+        if (!this.active || myGen !== this.gen || this.suppressed) return;
         if (this.ws?.readyState === WebSocket.OPEN && this.ws.bufferedAmount < 131072) {
           const pcm = floatTo16BitPCM(ev.inputBuffer.getChannelData(0));
           try { this.ws.send(pcm); } catch {}
@@ -154,6 +178,11 @@ export class AudioProctorService {
   stopMonitoring(): void {
     this.gen++;
     this.active = false;
+    this.suppressed = false;
+    if (this.suppressReleaseTimer !== null) {
+      clearTimeout(this.suppressReleaseTimer);
+      this.suppressReleaseTimer = null;
+    }
     if (this.pingTimer) {
       clearInterval(this.pingTimer);
       this.pingTimer = null;

@@ -303,9 +303,20 @@
     <div class="permission-notice" *ngIf="scheduledProvider === 'web_portal' && !proctor.isMobileDevice()">
       <div class="perm-icon">🖥️</div>
       <div>
-        <strong>Mandatory Fullscreen &amp; Entire Screen Share</strong>
-        <p>Close all other open tabs first. Clicking Start asks you to share your <strong>Entire Screen</strong> and then locks the exam over your full screen.</p>
+        <strong>Mandatory Fullscreen, Single Display &amp; Entire Screen Share</strong>
+        <p>Use Chrome/Edge on a single screen only, close other tabs, and disconnect any external monitors. Clicking Start shares your <strong>Entire Screen</strong> and locks full screen.</p>
       </div>
+    </div>
+
+    <div
+      class="msg-err display-gate-alert"
+      *ngIf="scheduledProvider === 'web_portal' && !proctor.isMobileDevice() && (portalDisplayBlocked || portalDisplayUnsupported)"
+    >
+      <div>
+        <strong>{{ portalDisplayBlocked ? 'External / Second Screen Detected' : 'Chrome / Edge Desktop Required' }}</strong>
+        <div>{{ portalDisplayMsg }}</div>
+      </div>
+      <button type="button" class="btn-secondary" (click)="refreshReadyDisplayCheck()">Re-check Display</button>
     </div>
 
     <div class="permission-notice" *ngIf="scheduledProvider !== 'web_portal'">
@@ -316,10 +327,15 @@
       </div>
     </div>
 
-    <div class="msg-err" *ngIf="mediaErr">{{ mediaErr }}</div>
+    <div class="msg-err" *ngIf="mediaErr && mediaErr !== portalDisplayMsg">{{ mediaErr }}</div>
 
     <div class="actions">
-      <button type="button" class="btn-primary btn-lg" [disabled]="busy" (click)="launchPortalExam()">
+      <button
+        type="button"
+        class="btn-primary btn-lg"
+        [disabled]="busy || (scheduledProvider === 'web_portal' && !proctor.isMobileDevice() && (portalDisplayBlocked || portalDisplayUnsupported))"
+        (click)="launchPortalExam()"
+      >
         {{ busy ? 'Launching...' : (scheduledProvider === 'web_portal' ? 'Start Web Portal Exam →' : 'Launch ' + providerLabel + ' & Start Bot →') }}
       </button>
     </div>

@@ -470,6 +470,8 @@ export class PdfGeneratorService {
       'fullscreen_exit_attempt': 'Full-screen Exit detected',
       'devtools_attempt': 'DevTools Attempt detected',
       'split_screen_detected': 'Split Screen detected',
+      'multiple_screens_detected': 'External / Second Screen Detected',
+      'screen_share_stopped': 'Screen Sharing Stopped',
       'app_switcher_detected': 'App Switch detected',
       'copy_attempt': 'Copy Attempt detected',
       'cut_attempt': 'Cut Attempt detected',

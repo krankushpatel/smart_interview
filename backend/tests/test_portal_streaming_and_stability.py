@@ -838,6 +838,63 @@ class TestPortalStreamingAndStability(unittest.IsolatedAsyncioTestCase):
             await _call_enroll([VoiceCheckNetworkError("timeout")])
         self.assertEqual(ctx_503.exception.status_code, 503)
 
+    def test_multiple_screens_detected_proctoring_strike_and_penalty(self) -> None:
+        from app.evaluation.ai_evaluation import compute_behavior_analysis
+        from app.services.proctoring_service import CRITICAL_PROCTOR_EVENTS, record_proctor_event
+
+        self.assertIn("multiple_screens_detected", CRITICAL_PROCTOR_EVENTS)
+
+        class _Col:
+            def __init__(self, rows=None):
+                self.rows = list(rows or [])
+
+            def find_one(self, filt, proj=None):
+                for doc in self.rows:
+                    if all(doc.get(k) == v for k, v in filt.items()):
+                        return dict(doc)
+                return None
+
+            def insert_one(self, doc):
+                self.rows.append(dict(doc))
+
+            def update_one(self, filt, upd):
+                for doc in self.rows:
+                    if all(doc.get(k) == v for k, v in filt.items()):
+                        for k, v in upd.get("$set", {}).items():
+                            doc[k] = v
+                        for k, inc in upd.get("$inc", {}).items():
+                            doc[k] = int(doc.get(k, 0)) + int(inc)
+
+        db = type("_Db", (), {})()
+        db.proctoring_logs = _Col()
+        db.proctoring_evidence = _Col()
+        db.exam_sessions = _Col([{"tenant_id": "t1", "username": "u1", "session_id": "s1", "status": "active"}])
+        db.live_exams = _Col([{"tenant_id": "t1", "username": "u1", "session_id": "s1", "warnings": 4}])
+
+        with patch("app.services.proctoring_service.admin_ws_manager.schedule_broadcast"):
+            res = record_proctor_event(
+                db=db,
+                tenant_id="t1",
+                username="u1",
+                session_id="s1",
+                event_type="multiple_screens_detected",
+                detail="External or secondary display detected",
+                event_id="ev_ms_1",
+                max_warnings=5,
+            )
+
+        self.assertFalse(res["duplicate"])
+        self.assertEqual(res["warnings"], 5)
+        self.assertTrue(res["should_terminate"])
+        self.assertEqual(db.live_exams.rows[0].get("display_alert"), "External or secondary display detected")
+
+        ba = compute_behavior_analysis(
+            [{"event": "multiple_screens_detected", "timestamp": 1000.0}, {"event": "multiple_screens_detected", "timestamp": 1010.0}]
+        )
+        self.assertEqual(ba["classification"], "Malpractices")
+        self.assertEqual(ba["critical_count"], 2)
+        self.assertEqual(ba["penalty_percentage"], 10)
+
 
 if __name__ == "__main__":
     unittest.main()

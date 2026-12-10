@@ -93,10 +93,34 @@
             <span class="img-hint">🔍 Click image to view full size</span>
           </div>
 
-          <h2 class="q-text" *ngIf="!currentQ.hide_from_student">{{ currentQ.question }}</h2>
-          <p class="muted" *ngIf="currentQ.hide_from_student">
-            Look carefully at the diagram above and explain your answer.
-          </p>
+          <div class="q-text-row">
+            <div class="q-text-main">
+              <h2 class="q-text" *ngIf="!currentQ.hide_from_student">{{ currentQ.question }}</h2>
+              <p class="muted" *ngIf="currentQ.hide_from_student">
+                Look carefully at the diagram above and explain your answer.
+              </p>
+            </div>
+            <button
+              type="button"
+              class="q-speak-btn"
+              [class.speaking]="isReadingQuestion"
+              [disabled]="submitting"
+              (click)="toggleQuestionSpeech()"
+              [attr.aria-label]="isReadingQuestion ? 'Stop speaking question' : 'Speak current question aloud'"
+              [title]="isReadingQuestion ? 'Stop reading question' : 'Click to hear the current question'"
+            >
+              <svg *ngIf="!isReadingQuestion" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+                <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+                <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
+              </svg>
+              <svg *ngIf="isReadingQuestion" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <rect x="6" y="6" width="12" height="12" rx="2"></rect>
+              </svg>
+              <span>{{ isReadingQuestion ? 'Stop' : 'Speak' }}</span>
+            </button>
+          </div>
+          <div class="q-tts-err" *ngIf="ttsError">{{ ttsError }}</div>
         </div>
       </div>
 
@@ -244,6 +268,12 @@
             <span class="st-badge" [class.ok]="screenSharedLive">{{ screenSharedLive ? 'Sharing' : (proctor.isMobileDevice() ? 'Mobile N/A' : 'Required') }}</span>
           </div>
           <div class="status-item">
+            <span class="st-lbl">Display Monitor</span>
+            <span class="st-badge" [class.ok]="!multiScreenBlocked" [class.danger]="multiScreenBlocked">
+              {{ proctor.isMobileDevice() ? 'Mobile N/A' : (multiScreenBlocked ? 'Extra Screen!' : 'Single Screen') }}
+            </span>
+          </div>
+          <div class="status-item">
             <span class="st-lbl">Session Recording</span>
             <span class="st-badge" [class.ok]="isAnyRecordingActive">{{ recordingStatusLabel }}</span>
           </div>
@@ -279,8 +309,23 @@
     </div>
   </div>
 
+  <!-- Mandatory Single-Display Blocking Overlay (Web Portal Desktop Only) -->
+  <div class="screen-block-backdrop display-lock-overlay" *ngIf="multiScreenBlocked">
+    <div class="screen-block-card">
+      <div class="status-pill danger">External Screen Detected</div>
+      <h3>Disconnect Extra / Secondary Display</h3>
+      <p class="sub">
+        {{
+          multiScreenErr ||
+            'Only one display screen is permitted during Web Portal exams. Disconnect any external monitor, TV, or extended display to continue.'
+        }}
+      </p>
+      <button type="button" class="btn-primary" (click)="recheckMultiScreen()">🔄 Re-check Display</button>
+    </div>
+  </div>
+
   <!-- Mandatory Screen Share Pause Overlay -->
-  <div class="screen-block-backdrop" *ngIf="screenShareRequiredStopped">
+  <div class="screen-block-backdrop" *ngIf="!multiScreenBlocked && screenShareRequiredStopped">
     <div class="screen-block-card">
       <div class="status-pill danger">Screen Share Required</div>
       <h3>Entire Screen Sharing Stopped</h3>
@@ -292,7 +337,7 @@
   <!-- Mandatory Fullscreen & Window Focus Lock Overlay -->
   <div
     class="screen-block-backdrop lock-overlay"
-    *ngIf="!screenShareRequiredStopped && ((fullscreenRequired && !isFullscreenLocked) || focusLostBlocked)"
+    *ngIf="!multiScreenBlocked && !screenShareRequiredStopped && ((fullscreenRequired && !isFullscreenLocked) || focusLostBlocked)"
   >
     <div class="screen-block-card">
       <div class="status-pill" [class.danger]="fullscreenLockEverEntered || focusLostBlocked" [class.warn]="!fullscreenLockEverEntered && !focusLostBlocked">

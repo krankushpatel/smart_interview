@@ -9,6 +9,7 @@ import { StudentService } from '../../services/student.service';
 import { WebRtcService } from '../../services/webrtc.service';
 import { PdfGeneratorService } from '../../services/pdf-generator.service';
 import { AudioProctorAlert, AudioProctorService } from '../../services/audio-proctor.service';
+import { getSpeakableQuestionText, QuestionTtsService } from '../../services/question-tts.service';
 import { SttService } from '../../services/stt.service';
 import { environment } from '../../../environments/environment';
 
@@ -38,6 +39,7 @@ export class ExamRunnerComponent implements OnInit, OnDestroy {
   private webrtc = inject(WebRtcService);
   private pdfGenerator = inject(PdfGeneratorService);
   private audioProctor = inject(AudioProctorService);
+  private questionTts = inject(QuestionTtsService);
   private stt = inject(SttService);
   private ngZone = inject(NgZone);
   private cdr = inject(ChangeDetectorRef);
@@ -65,6 +67,8 @@ export class ExamRunnerComponent implements OnInit, OnDestroy {
   finished = false;
   terminatedReason = '';
   listening = false;
+  isReadingQuestion = false;
+  ttsError = '';
   evalData: any = null;
   evalPollStopped = false;
   screenSharedLive = false;
@@ -74,6 +78,8 @@ export class ExamRunnerComponent implements OnInit, OnDestroy {
   isFullscreenLocked = false;
   fullscreenLockEverEntered = false;
   focusLostBlocked = false;
+  multiScreenBlocked = false;
+  multiScreenErr = '';
   private timerStartedOnce = false;
 
   private timerRef: any = null;
@@ -285,6 +291,14 @@ export class ExamRunnerComponent implements OnInit, OnDestroy {
       await this.initScreenCaptureAndRecording(tid, uname);
     }
 
+    if (!this.proctor.isMobileDevice()) {
+      const initDisp = await this.proctor.checkPortalDisplay();
+      if (initDisp.multiScreenDetected) {
+        this.multiScreenBlocked = true;
+        this.multiScreenErr = initDisp.message || '';
+      }
+    }
+
     this.proctor.start({
       sessionId: this.sessionId,
       mode: 'portal',
@@ -303,15 +317,32 @@ export class ExamRunnerComponent implements OnInit, OnDestroy {
         if (locked) {
           this.fullscreenLockEverEntered = true;
           this.focusLostBlocked = false;
-          if (!this.timerStartedOnce) {
+          if (!this.timerStartedOnce && !this.multiScreenBlocked) {
             this.timerStartedOnce = true;
             this.startTimer();
           }
+        } else if (this.fullscreenRequired) {
+          this.stopQuestionSpeech();
         }
         this.cdr.detectChanges();
       },
       onFocusChange: (hasFocus) => {
         this.focusLostBlocked = !hasFocus;
+        if (!hasFocus) {
+          this.stopQuestionSpeech();
+        }
+        this.cdr.detectChanges();
+      },
+      onMultiScreenChange: (blocked, detail) => {
+        this.multiScreenBlocked = blocked;
+        this.multiScreenErr = detail || '';
+        if (blocked) {
+          this.stopQuestionSpeech();
+          this.stopDictation();
+        } else if ((!this.fullscreenRequired || this.isFullscreenLocked) && !this.timerStartedOnce) {
+          this.timerStartedOnce = true;
+          this.startTimer();
+        }
         this.cdr.detectChanges();
       },
     });
@@ -323,11 +354,26 @@ export class ExamRunnerComponent implements OnInit, OnDestroy {
     this.bootSuppressTimer = setTimeout(() => {
       this.proctor.setFocusCheckSuppressed(false);
     }, 1800);
-    if (!this.fullscreenRequired || this.isFullscreenLocked) {
+    if ((!this.fullscreenRequired || this.isFullscreenLocked) && !this.multiScreenBlocked) {
       this.timerStartedOnce = true;
       this.startTimer();
     }
     this.startHeartbeat();
+  }
+
+  async recheckMultiScreen(): Promise<void> {
+    const res = await this.proctor.checkPortalDisplay();
+    this.multiScreenBlocked = res.multiScreenDetected;
+    this.multiScreenErr = res.message || '';
+    if (!this.multiScreenBlocked) {
+      if (this.fullscreenRequired && !document.fullscreenElement) {
+        await this.lockFullscreenNow();
+      } else if (!this.timerStartedOnce) {
+        this.timerStartedOnce = true;
+        this.startTimer();
+      }
+    }
+    this.cdr.detectChanges();
   }
 
   private startHeartbeat(): void {
@@ -380,7 +426,7 @@ export class ExamRunnerComponent implements OnInit, OnDestroy {
       this.isFullscreenLocked = locked;
       if (locked) {
         this.fullscreenLockEverEntered = true;
-        if (!this.timerStartedOnce) {
+        if (!this.timerStartedOnce && !this.multiScreenBlocked) {
           this.timerStartedOnce = true;
           this.startTimer();
         }
@@ -461,10 +507,66 @@ export class ExamRunnerComponent implements OnInit, OnDestroy {
     this.wordCount = words.length;
   }
 
+  toggleQuestionSpeech(): void {
+    if (this.finished || this.terminatedReason || this.submitting) return;
+    if (this.isReadingQuestion) {
+      this.stopQuestionSpeech();
+      return;
+    }
+    this.ttsError = '';
+    const text = getSpeakableQuestionText(this.currentQ);
+    if (!text) {
+      this.ttsError = 'No question text available to read aloud.';
+      return;
+    }
+    if (this.listening) {
+      this.stopDictation();
+    }
+    this.audioProctor.setTemporarilyMuted(true);
+    const started = this.questionTts.speak(text, {
+      onStart: () => {
+        this.ngZone.run(() => {
+          this.isReadingQuestion = true;
+          this.cdr.detectChanges();
+        });
+      },
+      onEnd: () => {
+        this.ngZone.run(() => {
+          this.isReadingQuestion = false;
+          this.audioProctor.setTemporarilyMuted(false, 400);
+          this.cdr.detectChanges();
+        });
+      },
+      onError: (msg) => {
+        this.ngZone.run(() => {
+          this.isReadingQuestion = false;
+          this.ttsError = msg;
+          this.audioProctor.setTemporarilyMuted(false, 200);
+          this.cdr.detectChanges();
+        });
+      },
+    });
+    if (!started) {
+      this.isReadingQuestion = false;
+      this.audioProctor.setTemporarilyMuted(false, 0);
+    }
+  }
+
+  private stopQuestionSpeech(): void {
+    this.questionTts.stop();
+    if (this.isReadingQuestion) {
+      this.isReadingQuestion = false;
+    }
+    this.audioProctor.setTemporarilyMuted(false, 300);
+  }
+
   toggleDictation(): void {
     if (this.listening) {
       this.stopDictation();
       return;
+    }
+    if (this.isReadingQuestion) {
+      this.stopQuestionSpeech();
     }
     this.speechError = '';
     const gen = ++this.dictationGen;
@@ -635,6 +737,8 @@ export class ExamRunnerComponent implements OnInit, OnDestroy {
     this.submitting = true;
     this.submittingAction = answerPayload === '[Skipped by student]' ? 'skip' : 'submit';
     this.submitError = '';
+    this.ttsError = '';
+    this.stopQuestionSpeech();
     this.stopDictation();
     this.stopTimer();
     const q = this.currentQ;
@@ -816,6 +920,7 @@ export class ExamRunnerComponent implements OnInit, OnDestroy {
       track.onended = () => {
         if (!this.finished && !this.terminatedReason) {
           this.ngZone.run(() => {
+            this.stopQuestionSpeech();
             this.screenSharedLive = false;
             this.screenShareRequiredStopped = true;
             this.screenShareErr = 'Entire screen sharing was stopped. Re-share your entire screen to continue.';
@@ -950,6 +1055,7 @@ export class ExamRunnerComponent implements OnInit, OnDestroy {
 
   private terminateExamWithReason(reason: string): void {
     if (this.terminatedReason || this.finished) return;
+    this.stopQuestionSpeech();
     this.proctor.stop();
     this.audioProctor.stopMonitoring();
     this.terminatedReason = reason;
@@ -993,6 +1099,7 @@ export class ExamRunnerComponent implements OnInit, OnDestroy {
     }
     this.stopTimer();
     this.stopEvalPoll();
+    this.stopQuestionSpeech();
     this.stopDictation();
     this.audioProctor.stopMonitoring();
     this.proctor.stop();
