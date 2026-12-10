@@ -106,7 +106,11 @@ async def test_google_meet_storage_state(storage_state: Dict[str, Any], config: 
         last_exc: Optional[Exception] = None
         for ch in channels:
             try:
-                kw: Dict[str, Any] = {"headless": True, "args": launch_args}
+                kw: Dict[str, Any] = {
+                    "headless": True,
+                    "args": launch_args,
+                    "ignore_default_args": ["--enable-automation"],
+                }
                 if ch:
                     kw["channel"] = ch
                 browser = await pw.chromium.launch(**kw)
@@ -346,7 +350,11 @@ class BrowserWorker:
 
             for ch in channels:
                 try:
-                    kw: Dict[str, Any] = {"headless": self.config.headless, "args": args}
+                    kw: Dict[str, Any] = {
+                        "headless": self.config.headless,
+                        "args": args,
+                        "ignore_default_args": ["--enable-automation"],
+                    }
                     if ch:
                         kw["channel"] = ch
                     self._browser = await self._pw.chromium.launch(**kw)

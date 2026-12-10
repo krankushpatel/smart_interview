@@ -348,6 +348,7 @@ class BasePlatformAdapter(ABC):
         *,
         frame: Optional[FrameOrPage] = None,
         timeout_ms: int = 2000,
+        type_delay_ms: int = 0,
     ) -> bool:
         target = frame or self._active_frame()
         for sel in selectors:
@@ -355,7 +356,15 @@ class BasePlatformAdapter(ABC):
                 loc = target.locator(sel).first
                 if await loc.is_visible(timeout=timeout_ms):
                     await loc.click(timeout=timeout_ms)
-                    await loc.fill(value, timeout=timeout_ms)
+                    if type_delay_ms > 0 and hasattr(loc, "press_sequentially"):
+                        await loc.fill("", timeout=timeout_ms)
+                        await loc.press_sequentially(
+                            value,
+                            delay=type_delay_ms,
+                            timeout=max(timeout_ms, len(value) * type_delay_ms + 2000),
+                        )
+                    else:
+                        await loc.fill(value, timeout=timeout_ms)
                     return True
             except Exception:
                 continue

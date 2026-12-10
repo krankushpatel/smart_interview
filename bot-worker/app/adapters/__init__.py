@@ -109,7 +109,7 @@ class GoogleMeetAdapter(BasePlatformAdapter):
             if not self._has_google_session_configured():
                 if await self._click_first(['button:has-text("Continue as guest")', '[role="button"]:has-text("Continue as guest")'], timeout_ms=400):
                     await asyncio.sleep(0.6)
-            if await self._fill_first(name_selectors, self.bot_name, timeout_ms=800):
+            if await self._fill_first(name_selectors, self.bot_name, timeout_ms=800, type_delay_ms=75):
                 break
             still_loading = await self._any_body_phrase(("getting ready...",))
             if (not still_loading or (loop.time() - started_at) >= 3.0) and await self._any_visible(
@@ -119,6 +119,7 @@ class GoogleMeetAdapter(BasePlatformAdapter):
                 break
             await asyncio.sleep(0.4)
 
+        await asyncio.sleep(1.0)
         if self._is_aborted() or await self._check_join_blocked():
             return False
 

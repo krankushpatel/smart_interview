@@ -13,13 +13,13 @@ import { AdminService } from '../../../services/admin.service';
       <div class="panel">
         <div class="card-head">
           <div>
-            <h2>Interview Platforms & Meeting Settings</h2>
+            <h2>Interview Platforms &amp; Meeting Settings</h2>
             <p class="sub">Select the default interview method and add meeting links for candidates.</p>
           </div>
           <span class="active-chip">
             {{ settings.conferencing_provider === 'zoom' ? 'Zoom Active' :
                settings.conferencing_provider === 'google_meet' ? 'Google Meet Active' :
-               settings.conferencing_provider === 'teams' ? 'MS Teams Active' : ' Active' }}
+               settings.conferencing_provider === 'teams' ? 'MS Teams Active' : 'Web Portal Active' }}
           </span>
         </div>
 

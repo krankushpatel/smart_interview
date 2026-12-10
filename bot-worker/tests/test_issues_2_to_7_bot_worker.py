@@ -408,6 +408,36 @@ class TestBotWorkerIssues2To7(unittest.IsolatedAsyncioTestCase):
         # Re-polling sees zero duplicates
         self.assertEqual(await gm_chat.read_new_messages(), [])
 
+        # 7. Character-by-character typing uses press_sequentially when type_delay_ms > 0
+        typed_events: list[tuple[str, str, int]] = []
+
+        class _FakeInputLocator(_FakeLocator):
+            async def click(self, timeout: int = 0) -> None:
+                typed_events.append(("click", "", timeout))
+
+            async def fill(self, value: str, timeout: int = 0) -> None:
+                typed_events.append(("fill", value, timeout))
+
+            async def press_sequentially(self, value: str, delay: int = 0, timeout: int = 0) -> None:
+                typed_events.append(("press_sequentially", value, delay))
+
+        class _FakeInputPage(_FakeFrameOrPage):
+            def locator(self, selector: str) -> _FakeLocator:
+                return _FakeInputLocator(selector == 'input[aria-label="Your name"]')
+
+        gm_type = GoogleMeetAdapter(_make_worker(_FakeInputPage()))
+        filled_ok = await gm_type._fill_first(
+            ['input[aria-label="Your name"]'],
+            "AI Interviewer",
+            timeout_ms=800,
+            type_delay_ms=75,
+        )
+        self.assertTrue(filled_ok)
+        self.assertEqual(
+            typed_events,
+            [("click", "", 800), ("fill", "", 800), ("press_sequentially", "AI Interviewer", 75)],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
