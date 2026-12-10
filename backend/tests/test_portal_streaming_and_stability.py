@@ -895,6 +895,59 @@ class TestPortalStreamingAndStability(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ba["critical_count"], 2)
         self.assertEqual(ba["penalty_percentage"], 10)
 
+    def test_student_profile_history_assigns_unique_sequential_attempt_numbers(self) -> None:
+        from app.services.student_service import get_student_full_profile
+
+        class _Cursor:
+            def __init__(self, rows):
+                self._rows = list(rows)
+
+            def sort(self, key, direction=1):
+                self._rows.sort(key=lambda d: str(d.get(key) or ""), reverse=(direction < 0))
+                return self
+
+            def __iter__(self):
+                return iter(self._rows)
+
+        class _Col:
+            def __init__(self, rows=None):
+                self.rows = list(rows or [])
+
+            def find_one(self, filt, proj=None):
+                for doc in self.rows:
+                    if all(doc.get(k) == v for k, v in filt.items()):
+                        return dict(doc)
+                return None
+
+            def find(self, filt, proj=None):
+                return _Cursor([dict(doc) for doc in self.rows if all(doc.get(k) == v for k, v in filt.items())])
+
+        db = type("_Db", (), {})()
+        db.users = _Col([{"tenant_id": "12345", "username": "Ankush", "name": "Ankush Kumar", "role": "student", "attempts_taken": 1, "max_attempts": 3}])
+        # Mimic 4 refunded sessions all saved with duplicate attempt_number=2 after attempt 1
+        db.exam_sessions = _Col([
+            {"tenant_id": "12345", "username": "Ankush", "session_id": "s_old", "attempt_number": 1, "status": "terminated", "started_at": "2026-12-07T09:54:00Z", "ended_at": "2026-12-07T09:55:00Z"},
+            {"tenant_id": "12345", "username": "Ankush", "session_id": "s_r1", "attempt_number": 2, "status": "abandoned", "started_at": "2026-12-09T09:46:00Z", "ended_at": "2026-12-09T09:46:20Z"},
+            {"tenant_id": "12345", "username": "Ankush", "session_id": "s_r2", "attempt_number": 2, "status": "abandoned", "started_at": "2026-12-09T09:59:00Z", "ended_at": "2026-12-09T09:59:20Z"},
+            {"tenant_id": "12345", "username": "Ankush", "session_id": "s_r3", "attempt_number": 2, "status": "abandoned", "started_at": "2026-12-09T10:11:00Z", "ended_at": "2026-12-09T10:11:20Z"},
+        ])
+        db.submissions = _Col([{"tenant_id": "12345", "username": "Ankush", "session_id": "s_old", "score": 0, "decision": "Rejected", "submitted_at": "2026-12-07T09:55:00Z"}])
+        # Even if s_old was re-evaluated later, it must stay Attempt 1
+        db.evaluations = _Col([{"tenant_id": "12345", "username": "Ankush", "session_id": "s_old", "evaluated_at": "2026-12-10T01:00:00Z", "final_result": {"adjusted_score": 0, "decision": "Rejected"}, "status": "done"}])
+        db.categories = _Col([])
+
+        with (
+            patch("app.services.student_service.resolve_student_timetable", return_value={"schedule": None}),
+            patch("app.services.student_service.get_scoped_category_metadata", return_value=[]),
+            patch("app.services.student_service.resolve_effective_student_settings", return_value={}),
+            patch("app.services.student_service.get_question_availability_counts", return_value={}),
+        ):
+            prof = get_student_full_profile(db, "12345", "Ankush")
+
+        hist = prof["history"]
+        self.assertEqual([h["attempt_number"] for h in hist], [4, 3, 2, 1])
+        self.assertEqual([h["session_id"] for h in hist], ["s_r3", "s_r2", "s_r1", "s_old"])
+
 
 if __name__ == "__main__":
     unittest.main()

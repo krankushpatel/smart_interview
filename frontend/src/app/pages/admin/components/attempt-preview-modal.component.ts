@@ -14,7 +14,7 @@ import { environment } from '../../../../environments/environment';
     <div class="modal-backdrop" *ngIf="open" (click)="closed.emit()">
       <div class="modal-box" (click)="$event.stopPropagation()">
         <div class="modal-head">
-          <h3>Preview: Attempt #{{ attemptNumber }}</h3>
+          <h3>Preview: Attempt {{ attemptNumber }}</h3>
           <button type="button" class="btn-sm" (click)="closed.emit()">✕ Close</button>
         </div>
 

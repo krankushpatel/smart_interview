@@ -53,7 +53,7 @@ export class PdfReportService {
     <div>
       <h1>Interview Evaluation Report</h1>
       <div class="meta"><strong>${this.esc(opts.studentName)}</strong> (@${this.esc(opts.username)}) &middot; ${this.esc(opts.email)}</div>
-      <div class="meta">Organization: ${this.esc(opts.tenantId)} &middot; Attempt #${opts.attemptNumber}</div>
+      <div class="meta">Organization: ${this.esc(opts.tenantId)} &middot; Attempt ${opts.attemptNumber}</div>
     </div>
     <div class="score-box">
       <div class="score">${opts.score}/100</div>

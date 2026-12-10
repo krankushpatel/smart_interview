@@ -355,8 +355,8 @@ def get_student_full_profile(db: Any, tenant_id: str, username: str) -> Dict[str
     all_sids = list(
         dict.fromkeys(list(sessions_by_sid.keys()) + list(grouped_subs.keys()) + list(evals_by_sid.keys()))
     )
-    history: List[Dict[str, Any]] = []
-    for idx, sid in enumerate(all_sids, start=1):
+    chronological_items: List[tuple[str, Dict[str, Any]]] = []
+    for sid in all_sids:
         sess = sessions_by_sid.get(sid) or {}
         ev = evals_by_sid.get(sid) or {}
         subs = grouped_subs.get(sid) or []
@@ -365,24 +365,41 @@ def get_student_full_profile(db: Any, tenant_id: str, username: str) -> Dict[str
         fin = ev.get("final_result") or {}
         score_val = fin.get("adjusted_score") if fin.get("adjusted_score") is not None else avg_sub
         decision_val = fin.get("decision") or (subs[0].get("decision") if subs else None) or sess.get("status")
+        started_ts = (
+            sess.get("started_at")
+            or (subs[-1].get("submitted_at") if subs else None)
+            or sess.get("ended_at")
+            or ev.get("evaluated_at")
+            or ""
+        )
         submitted_ts = (
             ev.get("evaluated_at")
             or (subs[0].get("submitted_at") if subs else None)
             or sess.get("ended_at")
             or sess.get("started_at")
         )
-        history.append(
-            {
-                "session_id": sid,
-                "attempt_number": sess.get("attempt_number") or (subs[0].get("attempt_number") if subs else idx),
-                "score": score_val,
-                "decision": decision_val,
-                "evaluation_status": ev.get("status") or sess.get("evaluation_status") or ("done" if fin else "pending"),
-                "questions_answered": len(subs),
-                "submitted_at": submitted_ts,
-            }
+        chronological_items.append(
+            (
+                str(started_ts),
+                {
+                    "session_id": sid,
+                    "attempt_number": 0,
+                    "score": score_val,
+                    "decision": decision_val,
+                    "evaluation_status": ev.get("status") or sess.get("evaluation_status") or ("done" if fin else "pending"),
+                    "questions_answered": len(subs),
+                    "submitted_at": submitted_ts,
+                },
+            )
         )
-    history.sort(key=lambda h: str(h.get("submitted_at") or ""), reverse=True)
+
+    # Number attempts sequentially oldest -> newest so refunded/reset sessions never repeat the same number.
+    chronological_items.sort(key=lambda pair: (pair[0], str(pair[1]["session_id"])))
+    history: List[Dict[str, Any]] = []
+    for seq_idx, (_, entry) in enumerate(chronological_items, start=1):
+        entry["attempt_number"] = seq_idx
+        history.append(entry)
+    history.reverse()
     category_options = get_scoped_category_metadata(db, tenant_id, group_id=student.get("group_id"))
     categories = [c["name"] for c in category_options]
 

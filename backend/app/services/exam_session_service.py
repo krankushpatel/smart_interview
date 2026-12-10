@@ -139,7 +139,7 @@ def start_exam_session(
             "username": username,
             "session_id": session_id,
             "action": "exam_started",
-            "details": f"Started attempt #{new_attempt} with {total_questions} question(s).",
+            "details": f"Started attempt {new_attempt} with {total_questions} question(s).",
             "timestamp": now,
         }
     )

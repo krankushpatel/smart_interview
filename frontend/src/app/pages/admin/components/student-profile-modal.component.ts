@@ -194,7 +194,7 @@ import { AttemptPreviewModalComponent } from './attempt-preview-modal.component'
             <div class="history-list" *ngIf="data.history.length > 0">
               <div class="hist-row" *ngFor="let h of data.history; let i = index">
                 <div>
-                  <strong>Attempt #{{ h.attempt_number || (data.history.length - i) }}</strong>
+                  <strong>Attempt {{ getAttemptDisplayNumber(h, i) }}</strong>
                   <div class="muted">{{ h.submitted_at ? (h.submitted_at | date:'medium') : 'Completed' }}</div>
                 </div>
                 <div class="hist-right">
@@ -202,9 +202,9 @@ import { AttemptPreviewModalComponent } from './attempt-preview-modal.component'
                   <span class="pill" [class.ok]="h.decision === 'Selected'" [class.danger]="h.decision === 'Rejected'">
                     {{ h.decision || 'Submitted' }}
                   </span>
-                  <button type="button" class="btn-sm" (click)="openAttemptPreview(h, data.history.length - i)">Preview</button>
-                  <button type="button" class="btn-sm" (click)="downloadAttemptReport(h, data.history.length - i)">Report</button>
-                  <button type="button" class="btn-sm primary" [disabled]="evaluatingSid === (h.session_id || 'default')" (click)="askReEvaluate(h, data.history.length - i)">
+                  <button type="button" class="btn-sm" (click)="openAttemptPreview(h, getAttemptDisplayNumber(h, i))">Preview</button>
+                  <button type="button" class="btn-sm" (click)="downloadAttemptReport(h, getAttemptDisplayNumber(h, i))">Report</button>
+                  <button type="button" class="btn-sm primary" [disabled]="evaluatingSid === (h.session_id || 'default')" (click)="askReEvaluate(h, getAttemptDisplayNumber(h, i))">
                     {{ evaluatingSid === (h.session_id || 'default') ? 'Evaluating...' : 'Evaluate' }}
                   </button>
                 </div>
@@ -227,7 +227,7 @@ import { AttemptPreviewModalComponent } from './attempt-preview-modal.component'
     <app-confirm-delete-modal
       [open]="confirmEvalOpen"
       title="Re-evaluate Attempt?"
-      [message]="'Re-run evaluation for Attempt #' + evalAttemptNum + ' and update score & decision?'"
+      [message]="'Re-run evaluation for Attempt ' + evalAttemptNum + ' and update score & decision?'"
       confirmLabel="Yes, Evaluate"
       [busy]="!!evaluatingSid"
       (cancelled)="confirmEvalOpen = false"
@@ -579,13 +579,23 @@ export class StudentProfileModalComponent implements OnChanges {
     }
   }
 
-  openAttemptPreview(h: any, fallbackNum: number): void {
+  getAttemptDisplayNumber(item: { attempt_number?: number }, index: number): number {
+    const history = this.data?.history || [];
+    const fallback = Math.max(1, history.length - index);
+    const num = Number(item?.attempt_number);
+    if (!Number.isFinite(num) || num <= 0) return fallback;
+    const nums = history.map((entry) => Number(entry?.attempt_number));
+    const hasDuplicates = new Set(nums).size !== nums.length;
+    return hasDuplicates ? fallback : num;
+  }
+
+  openAttemptPreview(h: any, attemptNum: number): void {
     this.previewSessionId = h.session_id || 'default';
-    this.previewAttemptNum = h.attempt_number || fallbackNum;
+    this.previewAttemptNum = attemptNum;
     this.previewOpen = true;
   }
 
-  async downloadAttemptReport(h: any, fallbackNum: number): Promise<void> {
+  async downloadAttemptReport(h: any, attemptNum: number): Promise<void> {
     if (!this.data) return;
     const sid = h.session_id || 'default';
     const details = await this.adminService.getAttemptDetails(this.data.profile.username, sid);
@@ -612,7 +622,6 @@ export class StudentProfileModalComponent implements OnChanges {
       window.alert('No evaluation result or recorded responses found for this attempt yet.');
       return;
     }
-    const attemptNum = h.attempt_number || fallbackNum;
     const sidShort = sid ? sid.substring(0, 8) : 'unknown';
     const suffix = `_Attempt${attemptNum}_${sidShort}`;
     await this.pdfGenerator.generateFromResult(
@@ -627,9 +636,9 @@ export class StudentProfileModalComponent implements OnChanges {
     );
   }
 
-  askReEvaluate(h: any, fallbackNum: number): void {
+  askReEvaluate(h: any, attemptNum: number): void {
     this.evalTargetSid = h.session_id || 'default';
-    this.evalAttemptNum = h.attempt_number || fallbackNum;
+    this.evalAttemptNum = attemptNum;
     this.confirmEvalOpen = true;
   }
 
