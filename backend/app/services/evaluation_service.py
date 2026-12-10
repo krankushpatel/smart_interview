@@ -79,6 +79,23 @@ def _load_question_image_b64(image_url: Optional[str]) -> Optional[str]:
         return None
 
 
+def _submission_sort_key(doc: Dict[str, Any]) -> Tuple[int, int, int, str]:
+    """Preserve exact interview question_order when present; fallback to numeric question_id for legacy records."""
+    raw_order = doc.get("question_order")
+    try:
+        q_order = int(raw_order) if raw_order is not None else 0
+    except (TypeError, ValueError):
+        q_order = 0
+    qid = _coerce_qid(doc.get("question_id") if doc.get("question_id") is not None else doc.get("id"), 0)
+    if q_order > 0:
+        return (0, q_order, qid, str(doc.get("submitted_at") or ""))
+    return (1, 0, qid, str(doc.get("submitted_at") or ""))
+
+
+def _sort_submissions(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    return sorted(rows, key=_submission_sort_key)
+
+
 def _skipped_entry(
     qid: int,
     q_text: str,
@@ -87,10 +104,12 @@ def _skipped_entry(
     image_url: Optional[str] = None,
     hide_from_student: bool = False,
     send_text_only: bool = False,
+    question_order: Optional[int] = None,
 ) -> Dict[str, Any]:
     return {
         "id": qid,
         "question_id": qid,
+        **({"question_order": question_order} if question_order is not None else {}),
         "question": q_text,
         "question_text": q_text,
         "question_image": image_url,
@@ -122,6 +141,7 @@ def _to_report_entry(item: Dict[str, Any], res: Dict[str, Any]) -> Dict[str, Any
     return {
         "id": item["id"],
         "question_id": item["id"],
+        **({"question_order": item["question_order"]} if item.get("question_order") is not None else {}),
         "question": item["question_text"],
         "question_text": item["question_text"],
         "question_image": item.get("question_image"),
@@ -156,12 +176,14 @@ def _collect_attempt_inputs(
     username: str,
     session_id: str,
 ) -> Tuple[List[Dict[str, Any]], Optional[Dict[str, Any]]]:
-    """Gather deduplicated answer payloads from db.submissions or existing evaluation."""
-    subs = list(
-        db.submissions.find(
-            {"tenant_id": tenant_id, "username": username, "session_id": session_id},
-            {"_id": 0},
-        ).sort("question_id", 1)
+    """Gather deduplicated answer payloads from db.submissions or existing evaluation in exact interview order."""
+    subs = _sort_submissions(
+        list(
+            db.submissions.find(
+                {"tenant_id": tenant_id, "username": username, "session_id": session_id},
+                {"_id": 0},
+            )
+        )
     )
     existing_eval = db.evaluations.find_one(
         {"tenant_id": tenant_id, "username": username, "session_id": session_id},
@@ -175,9 +197,11 @@ def _collect_attempt_inputs(
         if str(qid) in seen:
             continue
         seen.add(str(qid))
+        q_order = s.get("question_order")
         answers.append(
             {
                 "question_id": qid,
+                **({"question_order": int(q_order)} if q_order is not None else {}),
                 "question_text": s.get("question_text") or s.get("question") or "",
                 "category": s.get("question_category") or s.get("category") or "General",
                 "answer": s.get("answer_original") or s.get("answer") or "",
@@ -185,14 +209,16 @@ def _collect_attempt_inputs(
         )
 
     if not answers and existing_eval and existing_eval.get("questions"):
-        for idx, q in enumerate(existing_eval["questions"]):
+        for idx, q in enumerate(_sort_submissions(list(existing_eval["questions"]))):
             qid = _coerce_qid(q.get("question_id") or q.get("id") or (idx + 1), idx + 1)
             if str(qid) in seen:
                 continue
             seen.add(str(qid))
+            q_order = q.get("question_order")
             answers.append(
                 {
                     "question_id": qid,
+                    **({"question_order": int(q_order)} if q_order is not None else {}),
                     "question_text": q.get("question_text") or q.get("question") or "",
                     "category": q.get("category") or "General",
                     "answer": q.get("answer_original") or q.get("answer") or "",
@@ -238,6 +264,7 @@ async def _evaluate_session_core(
 
     for idx, ans in enumerate(answers):
         qid = _coerce_qid(ans.get("question_id", idx + 1), idx + 1)
+        q_order = ans.get("question_order")
         q_text = str(ans.get("question_text") or "")
         answer = clamp_answer_words(str(ans.get("answer") or ""))
         category = str(ans.get("category") or "General")
@@ -271,6 +298,7 @@ async def _evaluate_session_core(
                 image_url=image_url,
                 hide_from_student=hide_from_student,
                 send_text_only=send_text_only,
+                question_order=q_order,
             )
             continue
 
@@ -284,6 +312,7 @@ async def _evaluate_session_core(
                 **prior,
                 "id": qid,
                 "question_id": qid,
+                **({"question_order": q_order} if q_order is not None else {}),
                 "question": q_text,
                 "question_text": q_text,
                 "question_image": image_url,
@@ -295,6 +324,7 @@ async def _evaluate_session_core(
         image_b64 = None if send_text_only else _load_question_image_b64(image_url)
         item = {
             "id": qid,
+            "question_order": q_order,
             "question_text": q_text,
             "answer": answer,
             "category": category,
@@ -597,7 +627,17 @@ async def run_session_ai_evaluation_task(tenant_id: str, username: str, session_
     if has_subs == 0:
         return
     try:
-        await run_session_ai_evaluation(db, tenant_id, username, session_id, force=False)
+        existing_eval = await asyncio.to_thread(
+            db.evaluations.find_one,
+            {"tenant_id": tenant_id, "username": username, "session_id": session_id},
+            {"_id": 0, "done": 1, "questions": 1},
+        )
+        needs_force = bool(
+            existing_eval
+            and existing_eval.get("done")
+            and len(existing_eval.get("questions") or []) < has_subs
+        )
+        await run_session_ai_evaluation(db, tenant_id, username, session_id, force=needs_force)
     except Exception as exc:
         logger.warning("[eval-bg] Background evaluation ended with error for %s/%s: %s", username, session_id, exc)
 
@@ -613,12 +653,16 @@ def get_attempt_full_details(
         {"tenant_id": tenant_id, "username": username, "session_id": session_id},
         {"_id": 0},
     )
-    submissions = list(
-        db.submissions.find(
-            {"tenant_id": tenant_id, "username": username, "session_id": session_id},
-            {"_id": 0},
-        ).sort("question_id", 1)
+    submissions = _sort_submissions(
+        list(
+            db.submissions.find(
+                {"tenant_id": tenant_id, "username": username, "session_id": session_id},
+                {"_id": 0},
+            )
+        )
     )
+    if result and isinstance(result.get("questions"), list):
+        result["questions"] = _sort_submissions(list(result["questions"]))
     recordings = list(
         db.exam_recordings.find(
             {"tenant_id": tenant_id, "username": username, "session_id": session_id},
@@ -650,23 +694,32 @@ def get_attempt_full_details(
                     {"tenant_id": tenant_id, "username": username, "session_id": session_id, "video_file": rel},
                     {"$set": meta},
                 )
-    evidence = list(
-        db.proctoring_evidence.find(
-            {"tenant_id": tenant_id, "username": username, "session_id": session_id},
-            {"_id": 0},
-        ).sort("timestamp", 1)
+    evidence = sorted(
+        list(
+            db.proctoring_evidence.find(
+                {"tenant_id": tenant_id, "username": username, "session_id": session_id},
+                {"_id": 0},
+            )
+        ),
+        key=lambda d: str(d.get("timestamp") or ""),
     )
-    proctoring = list(
-        db.proctoring_logs.find(
-            {"tenant_id": tenant_id, "username": username, "session_id": session_id},
-            {"_id": 0},
-        ).sort("timestamp", 1)
+    proctoring = sorted(
+        list(
+            db.proctoring_logs.find(
+                {"tenant_id": tenant_id, "username": username, "session_id": session_id},
+                {"_id": 0},
+            )
+        ),
+        key=lambda d: str(d.get("timestamp") or ""),
     )
-    session_logs = list(
-        db.session_logs.find(
-            {"tenant_id": tenant_id, "username": username, "session_id": session_id},
-            {"_id": 0},
-        ).sort("timestamp", 1)
+    session_logs = sorted(
+        list(
+            db.session_logs.find(
+                {"tenant_id": tenant_id, "username": username, "session_id": session_id},
+                {"_id": 0},
+            )
+        ),
+        key=lambda d: str(d.get("timestamp") or ""),
     )
 
     return {

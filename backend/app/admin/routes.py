@@ -86,6 +86,7 @@ class UpdateStudentRequest(BaseModel):
     max_attempts: Optional[int] = Field(default=None, ge=1, le=20)
     is_terminated: Optional[bool] = None
     reset_face_id: bool = False
+    reset_voice_id: bool = False
     reset_attempts: bool = False
     group_id: Optional[str] = Field(default=None, max_length=64)
     preferred_categories: Optional[List[str]] = None
@@ -388,6 +389,7 @@ def update_student(username: str, body: UpdateStudentRequest, admin: dict = Depe
         max_attempts=body.max_attempts,
         is_terminated=body.is_terminated,
         reset_face_id=body.reset_face_id,
+        reset_voice_id=body.reset_voice_id,
         reset_attempts=body.reset_attempts,
         group_id_provided="group_id" in body.model_fields_set,
         group_id=body.group_id.strip() if body.group_id else None,

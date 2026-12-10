@@ -35,7 +35,7 @@ async def deliver_callback_event(
     """Deliver lifecycle events reliably, retrying terminal failure/completed callbacks."""
     ev_type = str(ev.get("event") or "")
     ev_status = str(ev.get("status") or "")
-    critical = ev_type == "completed" or (ev_type == "status" and ev_status in ("failed", "aborted", "unavailable"))
+    critical = ev_type in ("completed", "question_answer") or (ev_type == "status" and ev_status in ("failed", "aborted", "unavailable"))
     max_attempts = 3 if critical else 1
     for attempt in range(1, max_attempts + 1):
         try:
@@ -178,8 +178,17 @@ class MultiTenantBotPool:
                     else f"{bot_settings.backend_url}/meetings/bot-webrtc-signal"
                 )
             )
+            aud_url = str(
+                payload.get("audio_chunk_url")
+                or (
+                    cb_url.rsplit("/bot-callback", 1)[0] + "/bot-audio-chunk"
+                    if "/bot-callback" in cb_url
+                    else f"{bot_settings.backend_url}/meetings/bot-audio-chunk"
+                )
+            )
             sec_hdr = {"X-Bot-Secret": str(payload.get("secret") or _expected_secret())}
             frame_state = {"cam": "", "scr": "", "sending": False, "client": None}
+            audio_state: Dict[str, Any] = {"client": None}
 
             async def _flush_frames() -> None:
                 try:
@@ -231,6 +240,34 @@ class MultiTenantBotPool:
                 except Exception:
                     pass
 
+            async def _on_audio_pcm(pcm_b64: str, sample_rate: int, snap_b64: Optional[str]) -> Optional[Dict[str, Any]]:
+                client = audio_state.get("client")
+                if client is None:
+                    client = httpx.AsyncClient(timeout=8.0)
+                    audio_state["client"] = client
+                resp = await client.post(
+                    aud_url,
+                    json={
+                        "tenant_id": tid,
+                        "username": uname,
+                        "session_id": str(payload.get("session_id") or ""),
+                        "pcm_b64": pcm_b64,
+                        "sample_rate": int(sample_rate or 16000),
+                        "snapshot_b64": snap_b64,
+                    },
+                    headers=sec_hdr,
+                )
+                if resp.status_code >= 400:
+                    log.warning(
+                        "[Pool] bot-audio-chunk rejected (%s) for %s/%s: %s",
+                        resp.status_code,
+                        tid,
+                        uname,
+                        resp.text[:200],
+                    )
+                    return None
+                return resp.json()
+
             orch = InterviewOrchestrator(
                 tenant_id=tid,
                 username=uname,
@@ -244,6 +281,7 @@ class MultiTenantBotPool:
                 on_event_cb=_on_event,
                 on_frame_cb=_on_frame,
                 on_webrtc_cb=_on_webrtc_signal,
+                on_audio_pcm_cb=_on_audio_pcm,
             )
 
             bot_loop = asyncio.ProactorEventLoop() if sys.platform == "win32" else asyncio.new_event_loop()
@@ -256,11 +294,12 @@ class MultiTenantBotPool:
                     with self._lock:
                         if self._sessions.get(key) is handle:
                             self._sessions.pop(key, None)
-                    if frame_state["client"] is not None:
-                        try:
-                            bot_loop.run_until_complete(frame_state["client"].aclose())
-                        except Exception:
-                            pass
+                    for st_map in (frame_state, audio_state):
+                        if st_map.get("client") is not None:
+                            try:
+                                bot_loop.run_until_complete(st_map["client"].aclose())
+                            except Exception:
+                                pass
                     try:
                         bot_loop.close()
                     except Exception:
@@ -285,6 +324,7 @@ async def health():
         "active_sessions": active,
         "headless": bot_settings.headless,
         "backend_url": bot_settings.backend_url,
+        "pcm_audio_monitor": True,
     }
 
 

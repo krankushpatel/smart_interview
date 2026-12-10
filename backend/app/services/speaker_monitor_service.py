@@ -467,6 +467,8 @@ class SessionAudioMonitor:
     _last_mismatch_event_ts: float = 0.0
     _ref_count: int = 0
     pcm_ws_count: int = 0
+    _bot_acquired: bool = False
+    _pending_snapshot_b64: Optional[str] = None
 
     def set_baseline_embedding(self, emb: np.ndarray, source: str = "enrolled") -> None:
         norm = max(float(np.linalg.norm(emb)), 1e-12)
@@ -530,6 +532,7 @@ class SessionAudioMonitor:
             detail=detail,
             event_id=event_id,
             max_warnings=self.max_warnings,
+            snapshot_b64=getattr(self, "_pending_snapshot_b64", None),
         )
         return {
             "type": "proctor_alert",
@@ -654,8 +657,8 @@ class SessionAudioMonitor:
         needed_voiced_bytes = int(SAMPLE_RATE * 2.2) * 2
         if len(self._voiced_pcm_buf) >= needed_voiced_bytes:
             chunk_for_embed = bytes(self._voiced_pcm_buf[:needed_voiced_bytes])
-            # Keep 0.6s tail for smoother boundary overlap
-            keep_tail = int(SAMPLE_RATE * 0.6) * 2
+            # Keep 1.0s tail so sliding windows catch short speaker turns within ~3.4s
+            keep_tail = int(SAMPLE_RATE * 1.0) * 2
             del self._voiced_pcm_buf[: needed_voiced_bytes - keep_tail]
 
         return overlap_triggered, chunk_for_embed
@@ -704,9 +707,9 @@ class SessionAudioMonitor:
             confirmed = [(idx, c) for idx, c in active if c.count >= 2]
             if len(confirmed) >= 2:
                 return f"Multiple distinct voice profiles active in session ({len(confirmed)} speakers)"
-            # Also detect rapid clear switch if one cluster already established (>=2) and new cluster differs sharply (<0.58)
+            # Also detect rapid clear switch if one cluster already established (>=2) and new cluster differs sharply (<0.64)
             established = [c for _, c in active if c.count >= 2]
-            if established and max(cosine_similarity(emb, c.centroid) for c in established) < 0.58:
+            if established and max(cosine_similarity(emb, c.centroid) for c in established) < 0.64:
                 return "Second distinct speaker voice detected during active answer"
         return None
 
@@ -733,10 +736,20 @@ class SessionAudioMonitor:
             {"$set": {"voice_status": "verified"}},
         )
 
-    async def process_pcm_chunk(self, db: Any, pcm_bytes: bytes, source_sr: int = SAMPLE_RATE) -> List[Dict[str, Any]]:
+    async def process_pcm_chunk(
+        self,
+        db: Any,
+        pcm_bytes: bytes,
+        source_sr: int = SAMPLE_RATE,
+        *,
+        snapshot_b64: Optional[str] = None,
+        match_threshold: Optional[float] = None,
+    ) -> List[Dict[str, Any]]:
         """Process raw Int16 mono PCM stream for overlap, multi-speaker clusters, and enrolled voice verification."""
         if not pcm_bytes:
             return []
+
+        eff_threshold = float(match_threshold) if match_threshold is not None else VOICE_MATCH_THRESHOLD
 
         async with self._lock:
             overlap_triggered, chunk_for_embed = await asyncio.to_thread(
@@ -746,12 +759,16 @@ class SessionAudioMonitor:
             events: List[Dict[str, Any]] = []
 
             if overlap_triggered and self._can_emit("multiple_speakers_detected", now):
-                ev = await asyncio.to_thread(
-                    self._record_event,
-                    db,
-                    "multiple_speakers_detected",
-                    "Overlapping voices detected in microphone audio",
-                )
+                self._pending_snapshot_b64 = snapshot_b64
+                try:
+                    ev = await asyncio.to_thread(
+                        self._record_event,
+                        db,
+                        "multiple_speakers_detected",
+                        "Overlapping voices detected in microphone audio",
+                    )
+                finally:
+                    self._pending_snapshot_b64 = None
                 events.append(ev)
 
         if chunk_for_embed is None:
@@ -770,14 +787,18 @@ class SessionAudioMonitor:
             # Check enrolled candidate voiceprint match (require >= 2 consecutive mismatch chunks to suppress transient noise)
             if self.baseline_embedding is not None:
                 sim = cosine_similarity(self.baseline_embedding, emb)
-                if sim < VOICE_MATCH_THRESHOLD:
+                if sim < eff_threshold:
                     self._consecutive_voice_mismatch += 1
                     confirmed = self._consecutive_voice_mismatch >= 2
                     if confirmed:
                         self._consecutive_voice_mismatch = 0
                         if self._can_emit("voice_mismatch", now):
-                            detail = f"Speaker voice does not match registered candidate (similarity={sim:.2f}, threshold={VOICE_MATCH_THRESHOLD:.2f})"
-                            ev = await asyncio.to_thread(self._record_event, db, "voice_mismatch", detail)
+                            detail = f"Speaker voice does not match registered candidate (similarity={sim:.2f}, threshold={eff_threshold:.2f})"
+                            self._pending_snapshot_b64 = snapshot_b64
+                            try:
+                                ev = await asyncio.to_thread(self._record_event, db, "voice_mismatch", detail)
+                            finally:
+                                self._pending_snapshot_b64 = None
                             events.append(ev)
                 else:
                     self._consecutive_voice_mismatch = 0
@@ -787,7 +808,11 @@ class SessionAudioMonitor:
             # Check intra-session speaker clusters (catches 2-3 calm sequential speakers)
             multi_reason = self._update_clusters_and_check_multi(emb, now)
             if multi_reason and self._can_emit("multiple_speakers_detected", now):
-                ev = await asyncio.to_thread(self._record_event, db, "multiple_speakers_detected", multi_reason)
+                self._pending_snapshot_b64 = snapshot_b64
+                try:
+                    ev = await asyncio.to_thread(self._record_event, db, "multiple_speakers_detected", multi_reason)
+                finally:
+                    self._pending_snapshot_b64 = None
                 events.append(ev)
 
         return events
@@ -843,3 +868,34 @@ def release_session_monitor(tenant_id: str, username: str, session_id: Optional[
         mon._ref_count -= 1
         if mon._ref_count <= 0:
             _MONITORS.pop(key, None)
+
+
+def acquire_bot_session_monitor(
+    db: Any,
+    tenant_id: str,
+    username: str,
+    session_id: Optional[str],
+    max_warnings: int = 5,
+) -> SessionAudioMonitor:
+    """Acquire (or reuse idempotently) a persistent monitor held by an external bot meeting session."""
+    mon = acquire_session_monitor(db, tenant_id, username, session_id, max_warnings=max_warnings)
+    with _MONITORS_LOCK:
+        if mon._bot_acquired:
+            mon._ref_count -= 1
+        else:
+            mon._bot_acquired = True
+        return mon
+
+
+def release_bot_session_monitor(tenant_id: str, username: str, session_id: Optional[str]) -> None:
+    """Idempotently release the monitor reference held by a bot meeting session."""
+    sid = (session_id or "").strip()
+    if not sid:
+        return
+    key = (tenant_id, username, sid)
+    with _MONITORS_LOCK:
+        mon = _MONITORS.get(key)
+        if mon is None or not mon._bot_acquired:
+            return
+        mon._bot_acquired = False
+    release_session_monitor(tenant_id, username, sid)

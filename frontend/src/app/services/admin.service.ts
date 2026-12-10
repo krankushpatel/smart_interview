@@ -29,6 +29,7 @@ export interface StudentRow {
   attempts_taken: number;
   is_terminated?: boolean;
   face_registered?: boolean;
+  voice_registered?: boolean;
   face_photo_path?: string;
   preferred_categories?: string[];
   total_questions?: number | null;
@@ -161,6 +162,7 @@ export class AdminService {
       max_attempts?: number;
       is_terminated?: boolean;
       reset_face_id?: boolean;
+      reset_voice_id?: boolean;
       reset_attempts?: boolean;
       group_id?: string | null;
       preferred_categories?: string[];

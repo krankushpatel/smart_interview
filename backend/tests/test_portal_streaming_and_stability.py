@@ -948,6 +948,504 @@ class TestPortalStreamingAndStability(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([h["attempt_number"] for h in hist], [4, 3, 2, 1])
         self.assertEqual([h["session_id"] for h in hist], ["s_r3", "s_r2", "s_r1", "s_old"])
 
+    def test_meeting_launch_requires_prejoin_voice_enroll_every_attempt_and_consumes_pass(self) -> None:
+        import io
+        import wave
+        from unittest.mock import AsyncMock
+        from app.meetings import routes as meetings_routes
+
+        app = FastAPI()
+        app.include_router(meetings_routes.router, prefix="/meetings")
+        client = TestClient(app)
+
+        db = _FakeDB()
+        db.users.insert_one(
+            {
+                "tenant_id": "t1",
+                "username": "ankush",
+                "name": "Ankush Kumar",
+                "role": "student",
+                "face_registered": True,
+                "attempts_taken": 0,
+                "max_attempts": 3,
+            }
+        )
+        db.tenant_settings.insert_one({"tenant_id": "t1", "conferencing_provider": "zoom", "max_warnings": 5})
+
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(16000)
+            wf.writeframes(b"\x10\x05" * 16000)
+        wav_bytes = buf.getvalue()
+
+        dispatch_mock = AsyncMock(
+            return_value={
+                "provider": "zoom",
+                "session_id": "sess_zoom_1",
+                "redirect_url": "https://zoom.us/j/999888777?uname=Ankush",
+                "bot_dispatched": True,
+            }
+        )
+
+        with (
+            patch.object(meetings_routes, "get_db", return_value=db),
+            patch.object(meetings_routes, "is_tenant_active", return_value=True),
+            patch.object(meetings_routes, "resolve_student_timetable", return_value={"can_take_exam": True, "schedule": None}),
+            patch.object(meetings_routes, "prepare_and_dispatch_meeting", dispatch_mock),
+            patch("app.services.voice_check_service.get_effective_settings", create=True),
+            patch(
+                "app.services.platform_settings.get_effective_settings",
+                return_value={"stt_provider": "web_speech", "deepgram_api_key": ""},
+            ),
+            patch(
+                "app.services.speaker_monitor_service.enroll_student_voice",
+                return_value={"enrolled": True, "duration_sec": 2.0, "reason": "ok"},
+            ),
+        ):
+            # Step 1: Clicking Join Zoom from email must redirect straight to Voice Register Page (no bot dispatch yet)
+            r1 = client.get("/meetings/launch?tenant_id=t1&username=ankush", follow_redirects=False)
+            self.assertEqual(r1.status_code, 302)
+            loc = r1.headers.get("location", "")
+            self.assertIn("/meetings/voice-register-page", loc)
+            self.assertEqual(dispatch_mock.await_count, 0)
+
+            # Extract page token from redirect URL and render voice page without portal login
+            from urllib.parse import parse_qs, urlparse
+
+            q = parse_qs(urlparse(loc).query)
+            page_tok = q["token"][0]
+            page_resp = client.get(f"/meetings/voice-register-page?tenant_id=t1&username=ankush&token={page_tok}")
+            self.assertEqual(page_resp.status_code, 200)
+            self.assertIn("My name is Ankush Kumar and I am ready for the test", page_resp.text)
+            self.assertIn("2. Verify", page_resp.text)
+            self.assertIn("Start Interview", page_resp.text)
+            self.assertNotIn("Launching Bot", page_resp.text)
+
+            # Step 2: Wrong token rejected; valid token + phrase verifies & returns join_url
+            bad_enroll = client.post(
+                "/meetings/enroll-voice",
+                data={
+                    "tenant_id": "t1",
+                    "username": "ankush",
+                    "token": "bad.token",
+                    "spoken_transcript": "My name is Ankush Kumar and I am ready for the test",
+                },
+                files={"audio": ("voice.wav", wav_bytes, "audio/wav")},
+            )
+            self.assertEqual(bad_enroll.status_code, 403)
+
+            good_enroll = client.post(
+                "/meetings/enroll-voice",
+                data={
+                    "tenant_id": "t1",
+                    "username": "ankush",
+                    "token": page_tok,
+                    "spoken_transcript": "My name is Ankush Kumar and I am ready for the test",
+                },
+                files={"audio": ("voice.wav", wav_bytes, "audio/wav")},
+            )
+            self.assertEqual(good_enroll.status_code, 200)
+            payload = good_enroll.json()
+            self.assertTrue(payload["verified"])
+            self.assertTrue(payload["enrolled"])
+            join_url = payload["join_url"]
+            self.assertIn("voice_pass=", join_url)
+
+            # Step 3: Clicking Join button opens join_url -> enters Session Room waiting lobby & consumes nonce
+            r2 = client.get(join_url, follow_redirects=False)
+            self.assertEqual(r2.status_code, 302)
+            room_loc = r2.headers.get("location", "")
+            self.assertIn("/meetings/session-room", room_loc)
+            self.assertIn("session_id=sess_zoom_1", room_loc)
+            self.assertEqual(dispatch_mock.await_count, 1)
+
+            room_html = client.get(room_loc).text
+            self.assertIn("Preparing Your Interview Room", room_html)
+            self.assertNotIn("Bot", room_html)
+
+            # Step 4: Reusing old join_url or launching repeat attempt MUST require fresh voice enrollment again!
+            r_reuse = client.get(join_url, follow_redirects=False)
+            self.assertEqual(r_reuse.status_code, 302)
+            self.assertIn("/meetings/voice-register-page", r_reuse.headers.get("location", ""))
+            r_repeat = client.get("/meetings/launch?tenant_id=t1&username=ankush", follow_redirects=False)
+            self.assertEqual(r_repeat.status_code, 302)
+            self.assertIn("/meetings/voice-register-page", r_repeat.headers.get("location", ""))
+            self.assertEqual(dispatch_mock.await_count, 1)
+
+    def test_bot_audio_chunk_triggers_voice_mismatch_snapshot_and_terminates_without_refund(self) -> None:
+        from unittest.mock import AsyncMock
+        from app.meetings import routes as meetings_routes
+        from app.services.meeting_service import bot_internal_secret
+        from app.services.speaker_monitor_service import release_bot_session_monitor
+
+        app = FastAPI()
+        app.include_router(meetings_routes.router, prefix="/meetings")
+        client = TestClient(app)
+
+        db = _FakeDB()
+        baseline_vec = np.zeros(256, dtype=np.float32)
+        baseline_vec[0] = 1.0
+        intruder_vec = np.zeros(256, dtype=np.float32)
+        intruder_vec[1] = 1.0
+
+        db.users.insert_one(
+            {
+                "tenant_id": "t_bot",
+                "username": "bob",
+                "role": "student",
+                "attempts_taken": 1,
+                "max_attempts": 3,
+                "voice_embedding": baseline_vec.tolist(),
+            }
+        )
+        db.tenant_settings.insert_one({"tenant_id": "t_bot", "max_warnings": 1})
+        db.exam_sessions.insert_one(
+            {
+                "tenant_id": "t_bot",
+                "username": "bob",
+                "session_id": "sess_bot_v1",
+                "status": "active",
+                "attempt_number": 1,
+                "voice_embedding": baseline_vec.tolist(),
+                "warnings": 0,
+            }
+        )
+        db.live_exams.insert_one(
+            {
+                "tenant_id": "t_bot",
+                "username": "bob",
+                "session_id": "sess_bot_v1",
+                "warnings": 0,
+                "is_live": True,
+                "mode": "zoom",
+            }
+        )
+
+        # Voiced 16 kHz Int16 PCM (2.5 seconds speech-like multi-harmonic signal so VAD + 2.2s window pass)
+        t = np.linspace(0, 2.5, int(SAMPLE_RATE * 2.5), endpoint=False)
+        env = 0.55 + 0.45 * np.sin(2 * np.pi * 4.2 * t)
+        wave_f = env * (0.6 * np.sin(2 * np.pi * 155 * t) + 0.3 * np.sin(2 * np.pi * 310 * t) + 0.1 * np.sin(2 * np.pi * 680 * t))
+        sig = np.clip(wave_f * 16000, -32767, 32767).astype(np.int16)
+        pcm_b64 = base64.b64encode(sig.tobytes()).decode("ascii")
+        sec_hdr = {"X-Bot-Secret": bot_internal_secret()}
+        stop_bot_mock = AsyncMock(return_value={"stopped": True})
+
+        class _FakeEncoder:
+            @staticmethod
+            def embed_utterance(_wav):
+                return intruder_vec
+
+        try:
+            with (
+                patch.object(meetings_routes, "get_db", return_value=db),
+                patch.object(meetings_routes, "stop_bot_worker_session", stop_bot_mock),
+                patch.object(meetings_routes.admin_ws_manager, "schedule_broadcast", lambda *a, **kw: None),
+                patch("app.services.speaker_monitor_service.get_voice_encoder", return_value=_FakeEncoder()),
+                patch("app.services.proctoring_service._save_evidence_snapshot", return_value="evidence/t_bot/snap2.jpg"),
+                patch("webrtcvad.Vad.is_speech", return_value=True),
+            ):
+                # 1st mismatch chunk builds streak=1 (no strike yet)
+                res1 = client.post(
+                    "/meetings/bot-audio-chunk",
+                    json={
+                        "tenant_id": "t_bot",
+                        "username": "bob",
+                        "session_id": "sess_bot_v1",
+                        "pcm_b64": pcm_b64,
+                        "sample_rate": SAMPLE_RATE,
+                        "snapshot_b64": "data:image/jpeg;base64,/9j/4AAQ",
+                    },
+                    headers=sec_hdr,
+                )
+                self.assertEqual(res1.status_code, 200)
+                self.assertEqual(res1.json()["alerts"], [])
+                self.assertFalse(res1.json()["should_terminate"])
+
+                # 2nd consecutive mismatch chunk confirms intruder -> strike + snapshot + termination (max_warnings=1)
+                res2 = client.post(
+                    "/meetings/bot-audio-chunk",
+                    json={
+                        "tenant_id": "t_bot",
+                        "username": "bob",
+                        "session_id": "sess_bot_v1",
+                        "pcm_b64": pcm_b64,
+                        "sample_rate": SAMPLE_RATE,
+                        "snapshot_b64": "data:image/jpeg;base64,/9j/4AAQ",
+                    },
+                    headers=sec_hdr,
+                )
+                self.assertEqual(res2.status_code, 200)
+                body2 = res2.json()
+                self.assertTrue(body2["should_terminate"])
+                self.assertEqual(body2["alerts"][0]["event"], "voice_mismatch")
+                self.assertGreaterEqual(stop_bot_mock.await_count, 1)
+
+            sess_after = db.exam_sessions.find_one({"session_id": "sess_bot_v1"})
+            self.assertEqual(sess_after["status"], "terminated")
+            self.assertEqual(db.proctoring_logs.docs[0]["event"], "voice_mismatch")
+            self.assertGreaterEqual(len(db.proctoring_evidence.docs), 1)
+
+            # Terminated proctoring violation must NOT be refunded when bot reports abort later
+            refunded = exam_session_service.refund_failed_attempt_if_eligible(
+                db, "t_bot", "bob", "sess_bot_v1", reason="aborted", failure_code="aborted"
+            )
+            self.assertFalse(refunded)
+            self.assertEqual(db.users.find_one({"username": "bob"})["attempts_taken"], 1)
+        finally:
+            release_bot_session_monitor("t_bot", "bob", "sess_bot_v1")
+
+    def test_session_room_waits_for_ready_surfaces_simple_failure_and_sends_single_recovery_email(self) -> None:
+        from unittest.mock import AsyncMock
+        from app.meetings import routes as meetings_routes
+        from app.services import email_service
+        from app.services.meeting_service import bot_internal_secret, sign_session_room_token
+
+        app = FastAPI()
+        app.include_router(meetings_routes.router, prefix="/meetings")
+        client = TestClient(app)
+
+        db = _FakeDB()
+        db.tenants = _FakeCol()
+        db.tenants.insert_one({"tenant_id": "t_rec", "org_name": "Acme Campus", "is_active": True})
+        db.users.insert_one(
+            {
+                "tenant_id": "t_rec",
+                "username": "ria",
+                "name": "Ria Sharma",
+                "email": "ria@example.com",
+                "role": "student",
+                "attempts_taken": 1,
+                "max_attempts": 3,
+                "is_terminated": False,
+            }
+        )
+        db.exam_sessions.insert_one(
+            {
+                "tenant_id": "t_rec",
+                "username": "ria",
+                "session_id": "sess_wait_1",
+                "status": "active",
+                "started_at": datetime.now(timezone.utc).isoformat(),
+            }
+        )
+        db.live_exams.insert_one(
+            {
+                "tenant_id": "t_rec",
+                "username": "ria",
+                "session_id": "sess_wait_1",
+                "mode": "zoom",
+                "bot_status": "launching",
+                "candidate_join_url": "https://zoom.us/j/555111222?uname=Ria",
+                "is_live": True,
+                "started_at": datetime.now(timezone.utc).isoformat(),
+            }
+        )
+
+        tok = sign_session_room_token("t_rec", "ria", "sess_wait_1")
+        sec_hdr = {"X-Bot-Secret": bot_internal_secret()}
+        sent_emails: List[Dict[str, Any]] = []
+
+        async def _fake_send_email(to_email: str, subject: str, body: str, **kwargs):
+            sent_emails.append({"to": to_email, "subject": subject, "body": body, "html": kwargs.get("html_body", "")})
+            return True
+
+        with (
+            patch.object(meetings_routes, "get_db", return_value=db),
+            patch.object(meetings_routes, "is_tenant_active", return_value=True),
+            patch.object(meetings_routes.admin_ws_manager, "schedule_broadcast", lambda *a, **kw: None),
+            patch.object(email_service, "send_email_async", side_effect=_fake_send_email),
+            patch.object(email_service, "_get_smtp_config", return_value={"configured": True, "app_name": "SmartInterview"}),
+            patch("app.services.email_service.get_public_base_url", return_value="https://example.ngrok.dev"),
+        ):
+            # 1. Before interviewer enters room -> preparing & NO Zoom URL exposed yet
+            s1 = client.get(f"/meetings/session-status?tenant_id=t_rec&username=ria&session_id=sess_wait_1&token={tok}")
+            self.assertEqual(s1.status_code, 200)
+            self.assertEqual(s1.json()["state"], "preparing")
+            self.assertEqual(s1.json()["join_url"], "")
+
+            # 2. Bot signals waiting_for_candidate -> state=ready & join_url unlocked
+            cb_ready = client.post(
+                "/meetings/bot-callback",
+                json={"event": "status", "tenant_id": "t_rec", "username": "ria", "session_id": "sess_wait_1", "status": "waiting_for_candidate"},
+                headers=sec_hdr,
+            )
+            self.assertEqual(cb_ready.status_code, 200)
+            s2 = client.get(f"/meetings/session-status?tenant_id=t_rec&username=ria&session_id=sess_wait_1&token={tok}")
+            self.assertEqual(s2.json()["state"], "ready")
+            self.assertEqual(s2.json()["join_url"], "https://zoom.us/j/555111222?uname=Ria")
+
+            # 3. Bot fails twice (status callback + completed callback) -> simple message, ZERO refund/bot words, only ONE email sent
+            client.post(
+                "/meetings/bot-callback",
+                json={"event": "status", "tenant_id": "t_rec", "username": "ria", "session_id": "sess_wait_1", "status": "failed", "reason": "Bot was removed by host"},
+                headers=sec_hdr,
+            )
+            client.post(
+                "/meetings/bot-callback",
+                json={"event": "completed", "tenant_id": "t_rec", "username": "ria", "session_id": "sess_wait_1", "status": "failed", "reason": "Bot exited"},
+                headers=sec_hdr,
+            )
+
+            s3 = client.get(f"/meetings/session-status?tenant_id=t_rec&username=ria&session_id=sess_wait_1&token={tok}")
+            self.assertEqual(s3.json()["state"], "failed")
+            self.assertEqual(s3.json()["message"], "Technical issue detected — please try again.")
+            self.assertNotIn("refund", s3.json()["message"].lower())
+            self.assertNotIn("bot", s3.json()["message"].lower())
+
+            self.assertEqual(len(sent_emails), 1)
+            mail = sent_emails[0]
+            self.assertEqual(mail["to"], "ria@example.com")
+            self.assertIn("Technical issue detected", mail["html"])
+            self.assertIn("Click here to resume", mail["html"])
+            self.assertIn("/meetings/launch?tenant_id=t_rec&amp;username=ria", mail["html"])
+            self.assertIn("/meetings/launch?tenant_id=t_rec&username=ria", mail["body"])
+            import re
+
+            self.assertNotIn("refund", (mail["html"] + mail["body"] + mail["subject"]).lower())
+            self.assertIsNone(re.search(r"\bbot\b", mail["html"] + " " + mail["body"] + " " + mail["subject"], re.I))
+
+    def test_serial_question_order_partial_save_before_cut_and_proctor_terminated_flush(self) -> None:
+        from app.meetings import routes as meetings_routes
+        from app.services import evaluation_service
+        from app.services.meeting_service import bot_internal_secret
+
+        db = _FakeDB()
+        db.questions = _FakeCol()
+        db.evaluations = _FakeCol()
+        db.exam_recordings = _FakeCol()
+        db.screen_recordings = _FakeCol()
+        db.users.insert_one({"tenant_id": "t_ord", "username": "ankush", "name": "Ankush", "role": "student"})
+        db.exam_sessions.insert_one({"tenant_id": "t_ord", "username": "ankush", "session_id": "s_ord", "attempt_number": 1, "status": "active"})
+        db.live_exams.insert_one({"tenant_id": "t_ord", "username": "ankush", "session_id": "s_ord", "is_live": True, "bot_status": "in_progress"})
+        db.tenant_settings.insert_one({"tenant_id": "t_ord", "max_warnings": 1})
+
+        app = FastAPI()
+        app.include_router(meetings_routes.router, prefix="/meetings")
+        client = TestClient(app)
+        sec_hdr = {"X-Bot-Secret": bot_internal_secret()}
+
+        async def _fake_stop(*a, **kw):
+            return True
+
+        eval_tasks: List[tuple] = []
+
+        with (
+            patch.object(meetings_routes, "get_db", return_value=db),
+            patch.object(meetings_routes.admin_ws_manager, "schedule_broadcast", lambda *a, **kw: None),
+            patch.object(meetings_routes, "stop_bot_worker_session", side_effect=_fake_stop),
+            patch.object(
+                meetings_routes,
+                "finalize_recording_file",
+                return_value={"duration_sec": 45, "size_mb": 1.5, "has_audio": True, "seekable_fixed": True, "corrupted": False},
+            ),
+            patch.object(
+                meetings_routes,
+                "run_session_ai_evaluation_task",
+                lambda *a, **kw: eval_tasks.append(a),
+            ),
+        ):
+            # 1. Bot streams Q1 (id=18, order=1) and Q2 (id=4, order=2) live BEFORE Q3 cut/termination
+            r1 = client.post(
+                "/meetings/bot-callback",
+                json={
+                    "event": "question_answer",
+                    "tenant_id": "t_ord",
+                    "username": "ankush",
+                    "session_id": "s_ord",
+                    "question_order": 1,
+                    "question_id": 18,
+                    "question_text": "Explain microservices",
+                    "category": "Architecture",
+                    "answer": "Small independent services",
+                    "answered_count": 1,
+                    "total_questions": 4,
+                },
+                headers=sec_hdr,
+            )
+            r2 = client.post(
+                "/meetings/bot-callback",
+                json={
+                    "event": "question_answer",
+                    "tenant_id": "t_ord",
+                    "username": "ankush",
+                    "session_id": "s_ord",
+                    "question_order": 2,
+                    "question_id": 4,
+                    "question_text": "What is indexing?",
+                    "category": "Databases",
+                    "answer": "B-tree lookup structure",
+                    "answered_count": 2,
+                    "total_questions": 4,
+                },
+                headers=sec_hdr,
+            )
+            self.assertEqual(r1.status_code, 200)
+            self.assertEqual(r2.status_code, 200)
+            self.assertEqual(db.submissions.count_documents({"session_id": "s_ord"}), 2)
+
+            # 2. Proctor terminates session while candidate is on Q3 -> status becomes "terminated"
+            r_proc = client.post(
+                "/meetings/bot-callback",
+                json={
+                    "event": "proctor",
+                    "tenant_id": "t_ord",
+                    "username": "ankush",
+                    "session_id": "s_ord",
+                    "proctor_event": "face_mismatch",
+                    "detail": "Different person detected",
+                },
+                headers=sec_hdr,
+            )
+            self.assertEqual(r_proc.status_code, 200)
+            sess_after_proc = db.exam_sessions.find_one({"session_id": "s_ord"})
+            self.assertEqual(sess_after_proc["status"], "terminated")
+
+            # 3. Bot finishes unwinding and sends completed (aborted) with partial answers & recordings -> NO 409!
+            r_done = client.post(
+                "/meetings/bot-callback",
+                json={
+                    "event": "completed",
+                    "tenant_id": "t_ord",
+                    "username": "ankush",
+                    "session_id": "s_ord",
+                    "status": "aborted",
+                    "reason": "Interview aborted by system.",
+                    "video_file": "recordings/t_ord/s_ord.webm",
+                    "screen_file": "recordings/t_ord/screen_s_ord.webm",
+                    "duration_sec": 45,
+                    "answers": [
+                        {"question_order": 1, "question_id": 18, "question_text": "Explain microservices", "category": "Architecture", "answer": "", "status": "submitted"},
+                        {"question_order": 2, "question_id": 4, "question_text": "What is indexing?", "category": "Databases", "answer": "B-tree lookup structure", "status": "submitted"},
+                        {"question_order": 3, "question_id": 11, "question_text": "Explain REST vs GraphQL", "category": "Backend", "answer": "", "status": "skipped"},
+                        {"question_order": 4, "question_id": 7, "question_text": "Explain ACID", "category": "Databases", "answer": "", "status": "skipped"},
+                    ],
+                },
+                headers=sec_hdr,
+            )
+            self.assertEqual(r_done.status_code, 200)
+
+            # Verify non-empty Q1 answer was NOT overwritten by empty flush, session stayed terminated, & recordings saved
+            sess_final = db.exam_sessions.find_one({"session_id": "s_ord"})
+            self.assertEqual(sess_final["status"], "terminated")
+            self.assertNotIn("failure_reason", sess_final)
+            self.assertTrue(len(eval_tasks) >= 1)
+
+            with patch.object(evaluation_service, "finalize_recording_file", return_value={"duration_sec": 45, "size_mb": 1.5, "has_audio": True, "seekable_fixed": True, "corrupted": False}):
+                details = evaluation_service.get_attempt_full_details(db, "t_ord", "ankush", "s_ord")
+
+            # Attempt Preview must preserve exact interview serial order 18 -> 4 -> 11 -> 7 (NOT sorted 4 -> 7 -> 11 -> 18)
+            self.assertEqual([s["question_id"] for s in details["submissions"]], [18, 4, 11, 7])
+            self.assertEqual(details["submissions"][0]["answer"], "Small independent services")
+            self.assertEqual(details["submissions"][1]["answer"], "B-tree lookup structure")
+            self.assertEqual(details["submissions"][2]["answer"], "")
+            self.assertEqual(len(details["recordings"]), 1)
+            self.assertEqual(len(details["screen_recordings"]), 1)
+
+            collected, _ = evaluation_service._collect_attempt_inputs(db, "t_ord", "ankush", "s_ord")
+            self.assertEqual([c["question_id"] for c in collected], [18, 4, 11, 7])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -62,7 +62,7 @@
   let lastFaceApiVerifiedAt = 0;
   let lastSsdFallbackTime = 0;
   let consecutiveTinyMisses = 0;
-  const IDENTITY_HEARTBEAT_MS = 10000;
+  const IDENTITY_HEARTBEAT_MS = 4000;
   const SSD_FALLBACK_COOLDOWN_MS = 15000;
 
   function emitIdentityResult(payload) {
@@ -213,12 +213,77 @@
         return;
       }
 
+      // Sort descending by bounding box area and keep only significant foreground faces
+      // so distant background bystanders (<25% of primary face or <30px) never mask face mismatch.
+      dets.sort((a, b) => {
+        const ba = (a.detection || a).box;
+        const bb = (b.detection || b).box;
+        return (bb.width * bb.height) - (ba.width * ba.height);
+      });
+      const primaryDet = dets[0];
+      const pBox = (primaryDet.detection || primaryDet).box;
+      const primaryArea = Math.max(1, pBox.width * pBox.height);
+      const fgDets = dets.filter((d, idx) => {
+        if (idx === 0) return true;
+        const det = d.detection || d;
+        const box = det.box;
+        return box.width >= 30 && box.height >= 30 && (box.width * box.height) >= (primaryArea * 0.25);
+      });
+
       hasDetectedFace = true;
-      detectedFacesCount = dets.length;
+      detectedFacesCount = fgDets.length;
       faceMissingSince = 0;
       lastFaceApiVerifiedAt = now;
 
-      if (dets.length > 1) {
+      let computedMatch = true;
+      let computedDist = null;
+      let computedThreshold = resolveFaceThreshold(isArrival ? "arrival" : (isSeatSwap ? "seat_swap" : "continuous"));
+      let computedContext = isArrival ? "arrival" : (isSeatSwap ? "seat_swap" : "continuous");
+
+      if (wantDescriptor && primaryDet.descriptor) {
+        const raw = primaryDet.descriptor;
+        let norm = 0;
+        for (let i = 0; i < raw.length; i++) norm += raw[i] * raw[i];
+        norm = Math.sqrt(norm);
+        const live = new Array(128);
+        for (let i = 0; i < 128; i++) live[i] = norm > 0 ? raw[i] / norm : raw[i];
+
+        const templates = Array.isArray(expected[0]) ? expected : [expected];
+        let dist = 999;
+        for (const tmpl of templates) {
+          if (!Array.isArray(tmpl) || tmpl.length !== 128) continue;
+          let sumSq = 0;
+          for (let i = 0; i < 128; i++) {
+            const diff = live[i] - tmpl[i];
+            sumSq += diff * diff;
+          }
+          const d = Math.sqrt(sumSq);
+          if (d < dist) dist = d;
+        }
+        computedMatch = dist < computedThreshold;
+        computedDist = Number(dist.toFixed(4));
+        identityDistance = computedDist;
+      }
+
+      if (!computedMatch && wantDescriptor && primaryDet.descriptor) {
+        identityStatus = "mismatch";
+        identityMismatchCount += 1;
+        let snapshotB64 = "";
+        try { snapshotB64 = canvas.toDataURL("image/jpeg", 0.72); } catch (_) {}
+        emitIdentityResult({
+          match: false,
+          multipleFaces: fgDets.length > 1,
+          faceCount: fgDets.length,
+          hasFace: true,
+          distance: computedDist,
+          threshold: computedThreshold,
+          context: fgDets.length > 1 ? `${computedContext}_with_bystander` : computedContext,
+          snapshotB64,
+        });
+        return;
+      }
+
+      if (fgDets.length > 1) {
         identityStatus = "multiple_faces";
         if (now - lastMultiFaceEmitTime >= 8000) {
           lastMultiFaceEmitTime = now;
@@ -227,8 +292,10 @@
           emitIdentityResult({
             match: true,
             multipleFaces: true,
-            faceCount: dets.length,
+            faceCount: fgDets.length,
             hasFace: true,
+            distance: computedDist,
+            threshold: computedThreshold,
             context: "multi_face",
             snapshotB64: snap,
           });
@@ -236,53 +303,20 @@
         return;
       }
 
-      if (!wantDescriptor || !dets[0].descriptor) return;
+      if (!wantDescriptor || !primaryDet.descriptor) return;
 
-      const raw = dets[0].descriptor;
-      let norm = 0;
-      for (let i = 0; i < raw.length; i++) norm += raw[i] * raw[i];
-      norm = Math.sqrt(norm);
-      const live = new Array(128);
-      for (let i = 0; i < 128; i++) live[i] = norm > 0 ? raw[i] / norm : raw[i];
-
-      const templates = Array.isArray(expected[0]) ? expected : [expected];
-      let dist = 999;
-      for (const tmpl of templates) {
-        if (!Array.isArray(tmpl) || tmpl.length !== 128) continue;
-        let sumSq = 0;
-        for (let i = 0; i < 128; i++) {
-          const diff = live[i] - tmpl[i];
-          sumSq += diff * diff;
-        }
-        const d = Math.sqrt(sumSq);
-        if (d < dist) dist = d;
-      }
-      const context = isArrival ? "arrival" : (isSeatSwap ? "seat_swap" : "continuous");
-      const threshold = resolveFaceThreshold(context);
-      const match = dist < threshold;
-
-      identityDistance = Number(dist.toFixed(4));
-      identityStatus = match ? "verified" : "mismatch";
-      if (match) {
-        identityVerifiedOnce = true;
-        needsReverifyAfterMissing = false;
-      } else {
-        identityMismatchCount += 1;
-      }
-
-      let snapshotB64 = "";
-      if (!match) {
-        try { snapshotB64 = canvas.toDataURL("image/jpeg", 0.72); } catch (_) {}
-      }
+      identityStatus = "verified";
+      identityVerifiedOnce = true;
+      needsReverifyAfterMissing = false;
       emitIdentityResult({
-        match,
+        match: true,
         multipleFaces: false,
         faceCount: 1,
         hasFace: true,
-        distance: identityDistance,
-        threshold,
-        context,
-        snapshotB64,
+        distance: computedDist,
+        threshold: computedThreshold,
+        context: computedContext,
+        snapshotB64: "",
       });
     } catch (err) {
       console.warn("[CandidateVideoTap] Identity check error:", err);
@@ -353,7 +387,9 @@
       };
       const dets = window.pico.run_cascade(image, picoClassifier, params);
       const clusters = window.pico.cluster_detections(dets, 0.2);
-      const validFaces = clusters.filter(c => c[3] > 8.5);
+      const validRaw = clusters.filter(c => c[3] > 8.5);
+      const maxPicoSize = validRaw.length ? Math.max(...validRaw.map(c => c[2] || 0)) : 0;
+      const validFaces = validRaw.filter(c => c[2] >= 30 && c[2] >= (maxPicoSize * 0.45));
 
       if (validFaces.length > 0) {
         if (faceMissingSince > 0) {

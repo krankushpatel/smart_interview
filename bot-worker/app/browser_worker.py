@@ -230,6 +230,7 @@ class BrowserWorker:
         expected_descriptors: Optional[List[List[float]]] = None,
         on_frame_cb: Optional[Callable[[str, str], Awaitable[None]]] = None,
         on_webrtc_signal_cb: Optional[Callable[[Dict[str, Any]], Awaitable[None]]] = None,
+        on_audio_pcm_cb: Optional[Callable[[str, int], Awaitable[None]]] = None,
     ) -> None:
         self.config = config or bot_settings
         self.tenant_id = tenant_id
@@ -237,6 +238,7 @@ class BrowserWorker:
         self._expected_descriptor = expected_descriptors
         self._on_frame_cb = on_frame_cb
         self._on_webrtc_signal_cb = on_webrtc_signal_cb
+        self._on_audio_pcm_cb = on_audio_pcm_cb
 
         self._pw: Optional[Playwright] = None
         self._browser: Optional[Browser] = None
@@ -489,12 +491,17 @@ class BrowserWorker:
             if isinstance(payload, dict) and self._on_webrtc_signal_cb:
                 asyncio.create_task(self._on_webrtc_signal_cb(payload))
 
+        async def _on_audio_pcm(pcm_b64: str, sample_rate: int = 16000) -> None:
+            if isinstance(pcm_b64, str) and pcm_b64 and self._on_audio_pcm_cb:
+                asyncio.create_task(self._on_audio_pcm_cb(pcm_b64, int(sample_rate or 16000)))
+
         for name, fn in (
             ("__fetchBotModelFile", _fetch_model),
             ("__onIdentityCheckResult", _on_id_result),
             ("__onCandidateVideoChunk", _on_video_chunk),
             ("__onCandidateCameraFrame", _on_cam_frame),
             ("__onBotWebRtcSignal", _on_webrtc_signal),
+            ("__onCandidateAudioPcm", _on_audio_pcm),
         ):
             try:
                 await self._context.expose_function(name, fn)
@@ -663,6 +670,34 @@ class BrowserWorker:
             saved_file = str(save_path)
         best["saved_path"] = saved_file
         return best
+
+    async def start_live_pcm_stream(self) -> Dict[str, Any]:
+        """Enable 16 kHz Int16 mono PCM emission from the incoming meeting audio tap."""
+        if not self.page:
+            return {"ok": False}
+        best: Dict[str, Any] = {"ok": False}
+        for frame in self.page.frames:
+            try:
+                res = await frame.evaluate(
+                    "() => (window.__AI_INTERVIEWER_AUDIO__ && window.__AI_INTERVIEWER_AUDIO__.startPcmStream) ? window.__AI_INTERVIEWER_AUDIO__.startPcmStream() : {ok: false}"
+                )
+                if isinstance(res, dict) and res.get("ok"):
+                    best = res
+            except Exception:
+                continue
+        return best
+
+    async def stop_live_pcm_stream(self) -> None:
+        """Disable live PCM emission when leaving or finishing the interview."""
+        if not self.page:
+            return
+        for frame in self.page.frames:
+            try:
+                await frame.evaluate(
+                    "() => { if (window.__AI_INTERVIEWER_AUDIO__ && window.__AI_INTERVIEWER_AUDIO__.stopPcmStream) window.__AI_INTERVIEWER_AUDIO__.stopPcmStream(); }"
+                )
+            except Exception:
+                continue
 
     async def get_audio_status(self) -> Dict[str, Any]:
         if not self.page:
@@ -1239,24 +1274,53 @@ class BrowserWorker:
                                 if (dets.length === 0) {
                                     return resolve({ faceCount: 0, hasFace: false, multipleFaces: false, detector: detectorUsed });
                                 }
-                                if (dets.length > 1) {
-                                    return resolve({ faceCount: dets.length, hasFace: true, multipleFaces: true, detector: detectorUsed });
-                                }
+                                dets.sort((a, b) => (b.detection.box.width * b.detection.box.height) - (a.detection.box.width * a.detection.box.height));
+                                const primaryDet = dets[0];
+                                const primaryArea = Math.max(1, primaryDet.detection.box.width * primaryDet.detection.box.height);
+                                const fgDets = dets.filter((d, idx) => {
+                                    if (idx === 0) return true;
+                                    const b = d.detection.box;
+                                    return b.width >= 30 && b.height >= 30 && (b.width * b.height) >= (primaryArea * 0.25);
+                                });
                                 const hasExpected = Array.isArray(expected) && expected.length > 0;
-                                if (!hasExpected || !dets[0].descriptor) {
+                                let minDist = 999;
+                                let matched = true;
+                                if (hasExpected && primaryDet.descriptor) {
+                                    const raw = primaryDet.descriptor;
+                                    let norm = 0; for (let i = 0; i < raw.length; i++) norm += raw[i]*raw[i]; norm = Math.sqrt(norm);
+                                    const live = new Array(128); for (let i = 0; i < 128; i++) live[i] = norm > 0 ? raw[i]/norm : raw[i];
+                                    const templates = Array.isArray(expected[0]) ? expected : [expected];
+                                    for (const t of templates) {
+                                        if (!Array.isArray(t) || t.length !== 128) continue;
+                                        let s = 0; for (let i = 0; i < 128; i++) { const d = live[i] - t[i]; s += d*d; }
+                                        const dist = Math.sqrt(s); if (dist < minDist) minDist = dist;
+                                    }
+                                    matched = minDist < Number(threshold || 0.44);
+                                }
+                                if (hasExpected && primaryDet.descriptor && !matched) {
+                                    return resolve({
+                                        faceCount: fgDets.length,
+                                        hasFace: true,
+                                        multipleFaces: fgDets.length > 1,
+                                        distance: Number(minDist.toFixed(4)),
+                                        match: false,
+                                        detector: detectorUsed,
+                                    });
+                                }
+                                if (fgDets.length > 1) {
+                                    return resolve({
+                                        faceCount: fgDets.length,
+                                        hasFace: true,
+                                        multipleFaces: true,
+                                        distance: hasExpected && primaryDet.descriptor ? Number(minDist.toFixed(4)) : null,
+                                        match: true,
+                                        detector: detectorUsed,
+                                    });
+                                }
+                                if (!hasExpected || !primaryDet.descriptor) {
                                     return resolve({ faceCount: 1, hasFace: true, multipleFaces: false, detector: detectorUsed });
                                 }
-                                const raw = dets[0].descriptor;
-                                let norm = 0; for (let i = 0; i < raw.length; i++) norm += raw[i]*raw[i]; norm = Math.sqrt(norm);
-                                const live = new Array(128); for (let i = 0; i < 128; i++) live[i] = norm > 0 ? raw[i]/norm : raw[i];
-                                const templates = Array.isArray(expected[0]) ? expected : [expected];
-                                let minDist = 999;
-                                for (const t of templates) {
-                                    if (!Array.isArray(t) || t.length !== 128) continue;
-                                    let s = 0; for (let i = 0; i < 128; i++) { const d = live[i] - t[i]; s += d*d; }
-                                    const dist = Math.sqrt(s); if (dist < minDist) minDist = dist;
-                                }
-                                resolve({ faceCount: 1, hasFace: true, multipleFaces: false, distance: Number(minDist.toFixed(4)), match: minDist < Number(threshold || 0.44) });
+                                resolve({ faceCount: 1, hasFace: true, multipleFaces: false, distance: Number(minDist.toFixed(4)), match: matched });
                             } catch { resolve(null); }
                         };
                         img.onerror = () => resolve(null);
@@ -1276,7 +1340,17 @@ class BrowserWorker:
                     "has_face": has_face,
                     "updated_at": time.monotonic(),
                 }
-                if res.get("multipleFaces"):
+                if res.get("match") is False:
+                    self._push_identity_event({
+                        "match": False,
+                        "multipleFaces": bool(res.get("multipleFaces")),
+                        "faceCount": max(1, fc),
+                        "hasFace": True,
+                        "distance": res.get("distance", 0.0),
+                        "context": "continuous",
+                        "snapshotB64": frame_data,
+                    })
+                elif res.get("multipleFaces"):
                     self._push_identity_event({
                         "match": True,
                         "multipleFaces": True,

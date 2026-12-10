@@ -72,7 +72,9 @@ async def security_headers_middleware(request: Request, call_next):
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
-    if request.url.path.startswith(("/face-models", "/face-lib", "/meetings/face-register-page")):
+    if request.url.path.startswith(
+        ("/face-models", "/face-lib", "/meetings/face-register-page", "/meetings/voice-register-page", "/meetings/session-room")
+    ):
         response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
     return response
 

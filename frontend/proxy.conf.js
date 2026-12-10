@@ -19,6 +19,14 @@ module.exports = {
       }
     },
   },
+  "/meetings/ws": {
+    target: BACKEND_WS,
+    ws: true,
+    secure: false,
+    changeOrigin: true,
+    timeout: 0,
+    proxyTimeout: 0,
+  },
   "/meetings": { ...baseHttpOpts },
   "/face-lib": { ...baseHttpOpts },
   "/face-models": { ...baseHttpOpts },

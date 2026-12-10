@@ -10,11 +10,12 @@ from urllib.parse import urlencode
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 import websockets
 
-from app.auth.dependencies import verify_ws_access
+from app.auth.dependencies import is_tenant_active, verify_ws_access
 from app.db import get_db
 from app.realtime.admin_ws_manager import admin_ws_manager
 from app.realtime.screen_manager import screen_manager
 from app.realtime.webrtc_signaling import signaling_manager
+from app.services.meeting_service import verify_voice_page_token
 from app.services.platform_settings import get_effective_settings
 from app.services.settings_resolver import get_org_exam_settings
 from app.services.speaker_monitor_service import acquire_session_monitor, release_session_monitor
@@ -409,15 +410,21 @@ async def ws_audio_proctor(websocket: WebSocket, tenant_id: str, username: str):
         _exit_portal_socket(canon_tid, canon_user)
 
 
-@router.websocket("/ws/stt-stream/{tenant_id}/{username}")
-async def ws_stt_stream(websocket: WebSocket, tenant_id: str, username: str):
-    """Live linear16 PCM -> Deepgram streaming STT + speaker diarization proxy."""
-    user = await _auth_or_close(websocket, tenant_id=tenant_id, username=username, roles=("student",))
-    if not user:
-        return
-    await websocket.accept()
-    eff_tid = str(user.get("tenant_id") or tenant_id or "default").strip().lower()
-    eff_user = str(user.get("username") or username or "").strip()
+async def relay_deepgram_stt_socket(
+    websocket: WebSocket,
+    *,
+    db: Any,
+    tenant_id: str,
+    username: str,
+    sample_rate: int = 16000,
+    session_id: str = "",
+    is_voice_check: bool = False,
+    manage_portal_socket: bool = False,
+    user: Optional[Dict[str, Any]] = None,
+) -> None:
+    """Shared linear16 PCM -> Deepgram live transcription (and optional speaker monitor) WebSocket relay."""
+    eff_tid = (tenant_id or "default").strip().lower()
+    eff_user = (username or "").strip()
 
     eff = await asyncio.to_thread(get_effective_settings)
     stt_provider = str(eff.get("stt_provider") or "deepgram").strip().lower()
@@ -429,12 +436,7 @@ async def ws_stt_stream(websocket: WebSocket, tenant_id: str, username: str):
 
     dg_model = str(eff.get("deepgram_model") or "nova-3").strip()
     dg_lang = str(eff.get("deepgram_language") or "en").strip() or "en"
-    sample_rate = _parse_sample_rate(websocket.query_params.get("sample_rate") or "16000")
-    session_id = (websocket.query_params.get("session_id") or "").strip()
-    purpose = (websocket.query_params.get("purpose") or "").strip().lower()
-    is_voice_check = purpose == "voice_check"
 
-    db = get_db()
     max_w = 5
     if not is_voice_check:
         org = await asyncio.to_thread(get_org_exam_settings, db, eff_tid)
@@ -474,12 +476,24 @@ async def ws_stt_stream(websocket: WebSocket, tenant_id: str, username: str):
     canon_tid = eff_tid
     canon_user = eff_user
     monitor = None
+    if manage_portal_socket:
+        canon_tid, canon_user = _enter_portal_socket(user or {}, eff_tid, eff_user)
     if not is_voice_check:
-        canon_tid, canon_user = _enter_portal_socket(user, eff_tid, eff_user)
         monitor = await asyncio.to_thread(
             acquire_session_monitor, db, canon_tid, canon_user, session_id, max_warnings=max_w
         )
-    await websocket.send_json({"type": "connected", "model": dg_model, "sample_rate": sample_rate})
+    try:
+        await websocket.send_json({"type": "connected", "model": dg_model, "sample_rate": sample_rate})
+    except (WebSocketDisconnect, Exception):
+        if not is_voice_check:
+            release_session_monitor(canon_tid, canon_user, session_id)
+        if manage_portal_socket:
+            _exit_portal_socket(canon_tid, canon_user)
+        try:
+            await dg_ws.close()
+        except Exception:
+            pass
+        return
 
     async def client_to_deepgram() -> None:
         try:
@@ -572,6 +586,7 @@ async def ws_stt_stream(websocket: WebSocket, tenant_id: str, username: str):
     finally:
         if not is_voice_check:
             release_session_monitor(canon_tid, canon_user, session_id)
+        if manage_portal_socket:
             _exit_portal_socket(canon_tid, canon_user)
         try:
             await dg_ws.close()
@@ -581,3 +596,52 @@ async def ws_stt_stream(websocket: WebSocket, tenant_id: str, username: str):
             await websocket.close()
         except Exception:
             pass
+
+
+@router.websocket("/ws/stt-stream/{tenant_id}/{username}")
+async def ws_stt_stream(websocket: WebSocket, tenant_id: str, username: str):
+    """Live linear16 PCM -> Deepgram streaming STT + speaker diarization proxy."""
+    user = await _auth_or_close(websocket, tenant_id=tenant_id, username=username, roles=("student",))
+    if not user:
+        return
+    await websocket.accept()
+    eff_tid = str(user.get("tenant_id") or tenant_id or "default").strip().lower()
+    eff_user = str(user.get("username") or username or "").strip()
+    sample_rate = _parse_sample_rate(websocket.query_params.get("sample_rate") or "16000")
+    session_id = (websocket.query_params.get("session_id") or "").strip()
+    purpose = (websocket.query_params.get("purpose") or "").strip().lower()
+    is_voice_check = purpose == "voice_check"
+    await relay_deepgram_stt_socket(
+        websocket,
+        db=get_db(),
+        tenant_id=eff_tid,
+        username=eff_user,
+        sample_rate=sample_rate,
+        session_id=session_id,
+        is_voice_check=is_voice_check,
+        manage_portal_socket=(not is_voice_check),
+        user=user,
+    )
+
+
+@router.websocket("/ws/voice-check-stt")
+async def ws_meeting_voice_check_stt_ws(websocket: WebSocket):
+    """Token-authorized live Deepgram STT stream over /ws proxy for pre-join voice verification."""
+    tid = (websocket.query_params.get("tenant_id") or "default").strip().lower()
+    uname = (websocket.query_params.get("username") or "").strip()
+    tok = (websocket.query_params.get("token") or "").strip()
+    db = get_db()
+    if not uname or not is_tenant_active(db, tid) or not verify_voice_page_token(tid, uname, tok):
+        await websocket.close(code=4403)
+        return
+    await websocket.accept()
+    sample_rate = _parse_sample_rate(websocket.query_params.get("sample_rate") or "16000")
+    await relay_deepgram_stt_socket(
+        websocket,
+        db=db,
+        tenant_id=tid,
+        username=uname,
+        sample_rate=sample_rate,
+        is_voice_check=True,
+        manage_portal_socket=False,
+    )

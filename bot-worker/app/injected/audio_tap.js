@@ -21,7 +21,17 @@
   let audioCtx = null;
   let mixerDest = null;
   let analyser = null;
+  let pcmInputGain = null;
+  let pcmProc = null;
+  let pcmMuteSink = null;
+  let pcmEnabled = false;
+  let pcmChunks = [];
+  let pcmBufferedSamples = 0;
+  let pcmWindowPeak = 0;
+  let pcmChunksEmitted = 0;
   let silentKeepAlive = null;
+  const PCM_TARGET_SR = 16000;
+  const PCM_FLUSH_SAMPLES = 24000; // 1.5s at 16 kHz mono Int16
 
   const tappedTrackIds = new Set();
   const activeSources = new Map();
@@ -67,6 +77,8 @@
       mixerDest = audioCtx.createMediaStreamDestination();
       analyser = audioCtx.createAnalyser();
       analyser.fftSize = 512;
+      pcmInputGain = audioCtx.createGain();
+      pcmInputGain.gain.value = 1.0;
 
       // True digital-zero keep-alive clock so MediaRecorder maintains timestamps without sine bleed
       if (typeof audioCtx.createConstantSource === "function") {
@@ -147,6 +159,9 @@
       safeConnect(source, mixerDest);
       if (analyser) {
         safeConnect(source, analyser);
+      }
+      if (pcmInputGain) {
+        safeConnect(source, pcmInputGain);
       }
       activeSources.set(track.id, { source, sinkEl });
 
@@ -332,6 +347,79 @@
     });
   }
 
+  function downsample16kInt16(float32, inputSr) {
+    if (inputSr === PCM_TARGET_SR) {
+      const out = new Int16Array(float32.length);
+      for (let i = 0; i < float32.length; i++) {
+        const s = Math.max(-1, Math.min(1, float32[i]));
+        out[i] = s < 0 ? s * 32768 : s * 32767;
+      }
+      return out;
+    }
+    const ratio = inputSr / PCM_TARGET_SR;
+    const newLen = Math.max(1, Math.round(float32.length / ratio));
+    const out = new Int16Array(newLen);
+    for (let i = 0; i < newLen; i++) {
+      const pos = i * ratio;
+      const idx = Math.floor(pos);
+      const frac = pos - idx;
+      const s0 = float32[idx] || 0;
+      const s1 = float32[Math.min(float32.length - 1, idx + 1)] || s0;
+      const v = Math.max(-1, Math.min(1, s0 + (s1 - s0) * frac));
+      out[i] = v < 0 ? v * 32768 : v * 32767;
+    }
+    return out;
+  }
+
+  function int16ArrayToBase64(int16) {
+    const bytes = new Uint8Array(int16.buffer, int16.byteOffset, int16.byteLength);
+    let bin = "";
+    const step = 0x8000;
+    for (let i = 0; i < bytes.length; i += step) {
+      bin += String.fromCharCode.apply(null, bytes.subarray(i, Math.min(i + step, bytes.length)));
+    }
+    return btoa(bin);
+  }
+
+  function resolvePcmEmitFn() {
+    if (typeof window.__onCandidateAudioPcm === "function") return window.__onCandidateAudioPcm;
+    try {
+      if (typeof window.parent !== "undefined" && typeof window.parent.__onCandidateAudioPcm === "function") {
+        return window.parent.__onCandidateAudioPcm;
+      }
+    } catch (_) {}
+    try {
+      if (typeof window.top !== "undefined" && typeof window.top.__onCandidateAudioPcm === "function") {
+        return window.top.__onCandidateAudioPcm;
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  function flushPcmWindow() {
+    if (!pcmChunks.length || pcmBufferedSamples <= 0) return;
+    const peak = pcmWindowPeak;
+    const merged = new Int16Array(pcmBufferedSamples);
+    let off = 0;
+    for (const ch of pcmChunks) {
+      merged.set(ch, off);
+      off += ch.length;
+    }
+    pcmChunks = [];
+    pcmBufferedSamples = 0;
+    pcmWindowPeak = 0;
+    const emitFn = resolvePcmEmitFn();
+    if (peak < 0.004 || !emitFn) return;
+    try {
+      const b64 = int16ArrayToBase64(merged);
+      pcmChunksEmitted += 1;
+      if (pcmChunksEmitted === 1) {
+        console.log("[AudioTap] First 16kHz PCM chunk emitted to live speaker proctor.");
+      }
+      emitFn(b64, PCM_TARGET_SR);
+    } catch (_) {}
+  }
+
   // Public API called from Python via Playwright evaluate(...)
   window.__AI_INTERVIEWER_AUDIO__ = {
     startSegment(qIndex = 0) {
@@ -476,6 +564,8 @@
         voicedDurationMs: segmentVoicedFrames * 150,
         lastSpeechAt,
         msSinceSpeech: lastSpeechAt ? Date.now() - lastSpeechAt : null,
+        pcmEnabled,
+        pcmChunksEmitted,
       };
     },
 
@@ -539,6 +629,54 @@
           resolve({ ok: false, sizeBytes: 0, base64: "" });
         }
       });
+    },
+
+    startPcmStream() {
+      if (!ensureAudioGraph() || !pcmInputGain) return { ok: false };
+      if (pcmEnabled && pcmProc) return { ok: true, alreadyRunning: true, tappedTracks: tappedTrackIds.size };
+      try {
+        pcmChunks = [];
+        pcmBufferedSamples = 0;
+        pcmWindowPeak = 0;
+        pcmMuteSink = audioCtx.createGain();
+        pcmMuteSink.gain.value = 0;
+        pcmProc = audioCtx.createScriptProcessor(4096, 1, 1);
+        pcmProc.onaudioprocess = (ev) => {
+          if (!pcmEnabled) return;
+          const input = ev.inputBuffer.getChannelData(0);
+          let maxAbs = 0;
+          for (let i = 0; i < input.length; i++) {
+            const a = Math.abs(input[i]);
+            if (a > maxAbs) maxAbs = a;
+          }
+          if (maxAbs > pcmWindowPeak) pcmWindowPeak = maxAbs;
+          const resampled = downsample16kInt16(input, audioCtx.sampleRate || 48000);
+          pcmChunks.push(resampled);
+          pcmBufferedSamples += resampled.length;
+          if (pcmBufferedSamples >= PCM_FLUSH_SAMPLES) {
+            flushPcmWindow();
+          }
+        };
+        safeConnect(pcmInputGain, pcmProc);
+        safeConnect(pcmProc, pcmMuteSink);
+        safeConnect(pcmMuteSink, audioCtx.destination);
+        pcmEnabled = true;
+        return { ok: true, tappedTracks: tappedTrackIds.size };
+      } catch (e) {
+        return { ok: false, error: String(e) };
+      }
+    },
+
+    stopPcmStream() {
+      pcmEnabled = false;
+      pcmChunks = [];
+      pcmBufferedSamples = 0;
+      pcmWindowPeak = 0;
+      try { if (pcmProc) pcmProc.disconnect(); } catch (_) {}
+      try { if (pcmMuteSink) pcmMuteSink.disconnect(); } catch (_) {}
+      pcmProc = null;
+      pcmMuteSink = null;
+      return { ok: true };
     },
   };
 })();

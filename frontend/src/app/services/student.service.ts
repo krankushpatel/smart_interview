@@ -67,6 +67,7 @@ export class StudentService {
     answer: string;
     answered_count: number;
     next_question_index: number;
+    question_order?: number;
   }) {
     return lastValueFrom(
       this.http.post<any>(`${this.base}/submit-answer`, payload).pipe(
@@ -121,6 +122,12 @@ export class StudentService {
 
   launchMeeting() {
     return lastValueFrom(this.http.post<any>(`${this.base}/launch-meeting`, {}));
+  }
+
+  getMeetingSessionStatus(sessionId: string) {
+    return lastValueFrom(
+      this.http.get<any>(`${this.base}/meeting-session-status/${encodeURIComponent(sessionId)}`)
+    );
   }
 
   getEvaluation(sessionId: string) {

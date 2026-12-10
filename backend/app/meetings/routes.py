@@ -2,13 +2,27 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import html
 import logging
+import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 from urllib.parse import quote
 
-from fastapi import APIRouter, BackgroundTasks, Body, Depends, Header, HTTPException, Query, status
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Body,
+    Depends,
+    File,
+    Form,
+    Header,
+    HTTPException,
+    Query,
+    UploadFile,
+    status,
+)
 from fastapi.responses import HTMLResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
@@ -18,6 +32,7 @@ from app.db import get_db
 from app.realtime.admin_ws_manager import admin_ws_manager
 from app.realtime.screen_manager import screen_manager
 from app.services.evaluation_service import run_session_ai_evaluation_task
+from app.services.email_service import send_interview_recovery_email_async
 from app.services.exam_session_service import (
     end_exam_session,
     refund_failed_attempt_if_eligible,
@@ -41,8 +56,14 @@ from app.services.meeting_service import (
     launch_bot_worker_session,
     normalize_meeting_room_key,
     sign_face_page_token,
+    sign_session_room_token,
+    sign_voice_page_token,
+    sign_voice_pass_token,
     stop_bot_worker_session,
     verify_face_page_token,
+    verify_session_room_token,
+    verify_voice_page_token,
+    verify_voice_pass_token,
 )
 from app.services.platform_settings import (
     get_effective_settings,
@@ -52,7 +73,12 @@ from app.services.platform_settings import (
 from app.services.proctoring_service import record_proctor_event
 from app.services.question_service import select_interview_questions_for_student
 from app.services.settings_resolver import get_org_exam_settings, resolve_effective_student_settings
+from app.services.speaker_monitor_service import (
+    acquire_bot_session_monitor,
+    release_bot_session_monitor,
+)
 from app.services.timetable_service import resolve_student_timetable
+from app.services.voice_check_service import verify_and_enroll_voice_sample
 
 log = logging.getLogger("interview_new.meetings")
 router = APIRouter()
@@ -441,6 +467,7 @@ async def prepare_and_dispatch_meeting(
         "deepgram_language": eff_platform.get("deepgram_language", "en"),
         "callback_url": f"{settings.frontend_url if False else f'http://localhost:{settings.backend_port}'}/meetings/bot-callback",
         "frame_url": f"http://localhost:{settings.backend_port}/meetings/bot-frame",
+        "audio_chunk_url": f"http://localhost:{settings.backend_port}/meetings/bot-audio-chunk",
         "secret": bot_internal_secret(),
     }
     if provider == "google_meet":
@@ -450,7 +477,7 @@ async def prepare_and_dispatch_meeting(
 
     dispatch_res = await launch_bot_worker_session(bot_payload)
     if not dispatch_res.get("dispatched"):
-        dispatch_err = str(dispatch_res.get("error") or "Interview bot worker is temporarily unavailable. Please retry in a few seconds.")
+        dispatch_err = str(dispatch_res.get("error") or "Interview host is temporarily unavailable. Please retry in a few seconds.")
         end_exam_session(db, tenant_id, username, session_id, completed=False, termination_reason="")
         if not reused_bot and not active_live:
             refund_failed_attempt_if_eligible(
@@ -498,6 +525,11 @@ async def prepare_and_dispatch_meeting(
         if "uname=" not in join_url:
             candidate_url = f"{join_url}{sep}uname={disp_name}"
 
+    db.live_exams.update_one(
+        {"tenant_id": tenant_id, "username": username, "session_id": session_id},
+        {"$set": {"candidate_join_url": candidate_url, "mode": provider}},
+    )
+
     return {
         "provider": provider,
         "session_id": session_id,
@@ -507,12 +539,154 @@ async def prepare_and_dispatch_meeting(
     }
 
 
+_PROVIDER_LABELS = {
+    "zoom": "Zoom Meeting",
+    "google_meet": "Google Meet",
+    "microsoft_teams": "Microsoft Teams",
+    "web_portal": "Web Portal",
+}
+
+
+def _safe_student_status_message(state: str, *, termination_reason: str = "") -> str:
+    if state == "completed":
+        return "Your interview has been completed. You may close this page."
+    if state == "terminated":
+        return termination_reason.strip() or "Your interview session has ended."
+    if state == "failed":
+        return "Technical issue detected — please try again."
+    if state in ("ready", "in_progress"):
+        return "Your interview room is ready. Click below to open your meeting."
+    return "Preparing your interview room. Please wait a few seconds..."
+
+
+def build_meeting_session_state(db: Any, tenant_id: str, username: str, session_id: str) -> Dict[str, Any]:
+    """Build candidate-safe waiting-room & companion status state without exposing internal bot/attempt terms."""
+    sess = db.exam_sessions.find_one(
+        {"tenant_id": tenant_id, "username": username, "session_id": session_id},
+        {"_id": 0, "status": 1, "termination_reason": 1, "started_at": 1},
+    )
+    live = db.live_exams.find_one(
+        {"tenant_id": tenant_id, "username": username, "session_id": session_id},
+        {"_id": 0, "bot_status": 1, "mode": 1, "candidate_join_url": 1, "is_live": 1, "started_at": 1},
+    )
+    provider = str((live or {}).get("mode") or "zoom").strip().lower()
+    provider_label = _PROVIDER_LABELS.get(provider, "Meeting")
+    sess_st = str((sess or {}).get("status") or "").strip().lower()
+    bot_st = str((live or {}).get("bot_status") or "launching").strip().lower()
+    term_reason = str((sess or {}).get("termination_reason") or "").strip()
+
+    if sess_st == "terminated":
+        state = "terminated"
+    elif sess_st == "completed" or bot_st == "completed":
+        state = "completed"
+    elif bot_st in ("failed", "aborted", "unavailable", "no_show") or (sess_st == "abandoned" and not (live or {}).get("is_live")):
+        state = "failed"
+    elif bot_st in ("in_progress", "active"):
+        state = "in_progress"
+    elif bot_st == "waiting_for_candidate":
+        state = "ready"
+    else:
+        state = "preparing"
+
+    stalled = False
+    if state == "preparing":
+        raw_started = str((live or {}).get("started_at") or (sess or {}).get("started_at") or "").strip()
+        if raw_started:
+            try:
+                dt = datetime.fromisoformat(raw_started.replace("Z", "+00:00"))
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                if (datetime.now(timezone.utc) - dt.astimezone(timezone.utc)).total_seconds() >= 75:
+                    stalled = True
+            except Exception:
+                pass
+
+    join_url = str((live or {}).get("candidate_join_url") or "").strip() if state in ("ready", "in_progress") else ""
+    return {
+        "session_id": session_id,
+        "provider": provider,
+        "provider_label": provider_label,
+        "state": state,
+        "stalled": stalled,
+        "join_url": join_url,
+        "message": _safe_student_status_message(state, termination_reason=term_reason),
+        "ended": state in ("completed", "terminated", "failed"),
+    }
+
+
+def _trigger_technical_recovery_email_if_needed(
+    db: Any,
+    background_tasks: BackgroundTasks,
+    *,
+    tenant_id: str,
+    username: str,
+    session_id: str,
+    status_val: str,
+) -> bool:
+    """Queue at most one candidate-friendly recovery email when a session stops due to a technical failure."""
+    if (status_val or "").strip().lower() not in ("failed", "aborted", "unavailable"):
+        return False
+    sid = (session_id or "").strip()
+    if not sid:
+        return False
+    claimed = db.exam_sessions.find_one_and_update(
+        {
+            "tenant_id": tenant_id,
+            "username": username,
+            "session_id": sid,
+            "status": {"$ne": "terminated"},
+            "recovery_email_sent": {"$ne": True},
+        },
+        {"$set": {"recovery_email_sent": True}},
+    )
+    if not claimed:
+        return False
+    user = db.users.find_one(
+        {"tenant_id": tenant_id, "username": username, "role": "student"},
+        {"_id": 0, "email": 1, "name": 1, "is_terminated": 1},
+    )
+    if not user or user.get("is_terminated"):
+        return False
+    to_email = (user.get("email") or "").strip()
+    if not to_email or "@" not in to_email:
+        return False
+    tenants_col = getattr(db, "tenants", None)
+    tenant_doc = (
+        tenants_col.find_one({"tenant_id": tenant_id}, {"_id": 0, "org_name": 1, "name": 1, "admin_email": 1})
+        if tenants_col is not None
+        else {}
+    ) or {}
+    org_name = (tenant_doc.get("org_name") or tenant_doc.get("name") or "").strip()
+    live = db.live_exams.find_one(
+        {"tenant_id": tenant_id, "username": username, "session_id": sid},
+        {"_id": 0, "mode": 1},
+    ) or {}
+    background_tasks.add_task(
+        send_interview_recovery_email_async,
+        to_email=to_email,
+        candidate_name=(user.get("name") or username).strip(),
+        tenant_id=tenant_id,
+        username=username,
+        org_name=org_name,
+        provider=str(live.get("mode") or "zoom"),
+        reply_to=str(tenant_doc.get("admin_email") or ""),
+    )
+    return True
+
+
+def _resolve_meeting_provider(db: Any, tenant_id: str, sched_info: Dict[str, Any]) -> str:
+    schedule = (sched_info or {}).get("schedule") or {}
+    org_settings = get_org_exam_settings(db, tenant_id) or {}
+    return str(schedule.get("conferencing_provider") or org_settings.get("conferencing_provider") or "web_portal").strip().lower()
+
+
 @router.get("/launch")
 async def launch_meeting_from_email(
     username: str = Query(...),
     tenant_id: str = Query(default="default"),
+    voice_pass: Optional[str] = Query(default=None),
 ):
-    """1-click verified launcher from schedule email (Checks 1-4 + Bot Dispatch + Redirect)."""
+    """1-click verified launcher from schedule email (Checks 1-4 + Every-Attempt Voice Gate + Bot Dispatch + Redirect)."""
     db = get_db()
     tid = tenant_id.strip().lower()
     uname = username.strip()
@@ -593,6 +767,19 @@ async def launch_meeting_from_email(
             action_label="Register Face ID Now",
         )
 
+    provider = _resolve_meeting_provider(db, tid, sched)
+    if provider != "web_portal":
+        has_valid_voice_pass = verify_voice_pass_token(
+            tid,
+            uname,
+            voice_pass or "",
+            expected_nonce=user.get("voice_pass_nonce"),
+        )
+        if not has_valid_voice_pass:
+            v_tok = quote(sign_voice_page_token(tid, uname))
+            v_url = f"/meetings/voice-register-page?tenant_id={quote(tid)}&username={quote(uname)}&token={v_tok}"
+            return RedirectResponse(url=v_url, status_code=status.HTTP_302_FOUND)
+
     try:
         result = await prepare_and_dispatch_meeting(
             db=db,
@@ -603,7 +790,8 @@ async def launch_meeting_from_email(
             sched_info=sched,
         )
     except HTTPException as exc:
-        retry_url = f"/meetings/launch?tenant_id={quote(tid)}&username={quote(uname)}"
+        vp_q = f"&voice_pass={quote(voice_pass)}" if voice_pass else ""
+        retry_url = f"/meetings/launch?tenant_id={quote(tid)}&username={quote(uname)}{vp_q}"
         is_busy = exc.status_code == status.HTTP_409_CONFLICT
         return _render_gate_page(
             headline="Interview Room Currently Busy" if is_busy else "Unable to Launch Interview",
@@ -617,7 +805,308 @@ async def launch_meeting_from_email(
             action_label="Retry Joining Now" if is_busy else "",
             status_code=exc.status_code,
         )
+    if provider != "web_portal":
+        db.users.update_one(
+            {"tenant_id": tid, "username": uname, "role": "student"},
+            {"$unset": {"voice_pass_nonce": ""}},
+        )
+        room_tok = sign_session_room_token(tid, uname, result["session_id"])
+        room_url = (
+            f"/meetings/session-room?tenant_id={quote(tid)}"
+            f"&username={quote(uname)}"
+            f"&session_id={quote(result['session_id'])}"
+            f"&token={quote(room_tok)}"
+        )
+        return RedirectResponse(url=room_url, status_code=status.HTTP_302_FOUND)
     return RedirectResponse(url=result["redirect_url"])
+
+
+_SESSION_ROOM_TEMPLATE = """<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1.0" />
+  <title>Preparing Your Interview</title>
+  <style>
+    *{box-sizing:border-box;}
+    body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:#0f172a;color:#f8fafc;margin:0;padding:20px;min-height:100vh;display:flex;align-items:center;justify-content:center;}
+    .card{width:100%;max-width:500px;background:#1e293b;border:1px solid #334155;border-radius:18px;padding:28px 22px;text-align:center;box-shadow:0 24px 48px rgba(0,0,0,0.45);}
+    .top-badge{display:inline-flex;align-items:center;gap:6px;padding:4px 12px;border-radius:999px;font-size:11px;font-weight:700;text-transform:uppercase;background:rgba(59,130,246,0.16);color:#93c5fd;border:1px solid rgba(59,130,246,0.4);margin-bottom:10px;}
+    h1{font-size:21px;margin:0 0 6px;}
+    .sub{font-size:13px;color:#94a3b8;margin:0 0 18px;}
+    .pills{display:flex;gap:8px;justify-content:center;margin-bottom:16px;flex-wrap:wrap;}
+    .pill{font-size:12px;padding:6px 12px;border-radius:999px;background:#0f172a;color:#94a3b8;border:1px solid #334155;font-weight:700;}
+    .pill.active{background:rgba(37,99,235,0.22);color:#93c5fd;border-color:#3b82f6;}
+    .pill.done{background:rgba(16,185,129,0.22);color:#6ee7b7;border-color:#10b981;}
+    .pill.err{background:rgba(239,68,68,0.2);color:#fca5a5;border-color:#ef4444;}
+    .status{margin:14px 0;padding:13px 14px;border-radius:12px;font-size:14px;line-height:1.5;background:rgba(59,130,246,0.14);color:#93c5fd;border:1px solid rgba(59,130,246,0.35);}
+    .status.ok{background:rgba(16,185,129,0.15);color:#6ee7b7;border-color:rgba(16,185,129,0.4);}
+    .status.err{background:rgba(239,68,68,0.15);color:#fca5a5;border-color:rgba(239,68,68,0.4);}
+    .btn{width:100%;padding:14px 18px;border:none;border-radius:10px;font-size:15px;font-weight:700;cursor:pointer;display:inline-block;text-decoration:none;margin-top:10px;}
+    .btn-success{background:#10b981;color:#fff;}
+    .btn-retry{background:#f59e0b;color:#0f172a;}
+    .btn-ghost{background:transparent;color:#94a3b8;border:1px solid #334155;font-size:13px;padding:10px 14px;}
+    .spinner{display:inline-block;width:14px;height:14px;border:2px solid rgba(147,197,253,0.35);border-top-color:#93c5fd;border-radius:50%;animation:spin .8s linear infinite;vertical-align:-2px;margin-right:8px;}
+    @keyframes spin{to{transform:rotate(360deg);}}
+    .foot{margin-top:14px;font-size:12px;color:#64748b;line-height:1.5;}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="top-badge">__PROVIDER_LABEL__ &middot; Interview Status</div>
+    <h1 id="headline">Preparing Your Interview Room...</h1>
+    <p class="sub">__CANDIDATE_DISP__ (@__USERNAME__) &middot; __TENANT_ID__</p>
+    <div class="pills">
+      <span class="pill done">1. Identity &amp; Voice ✓</span>
+      <span id="pRoom" class="pill active">2. Interview Room (Connecting...)</span>
+    </div>
+    <div id="statusMsg" class="status"><span class="spinner"></span>Connecting your interview room. Please stay on this page...</div>
+    <div id="readyBox" style="display:none;">
+      <a id="openCallBtn" href="#" target="_blank" rel="noopener noreferrer" class="btn btn-success">Open __PROVIDER_LABEL__ &rarr;</a>
+    </div>
+    <div id="retryBox" style="display:none;">
+      <a id="retryBtn" href="__RETRY_URL__" class="btn btn-retry">Click here to resume &rarr;</a>
+    </div>
+    <div id="slowHint" style="display:none;">
+      <a href="__RETRY_URL__" class="btn btn-ghost">Taking too long? Click here to try again</a>
+    </div>
+    <p id="footMsg" class="foot">Keep this tab open so we can alert you immediately if any interruption happens during your interview.</p>
+  </div>
+  <script>
+  (() => {
+    const CFG = __CONFIG_JSON__;
+    const headlineEl = document.getElementById('headline');
+    const pRoom = document.getElementById('pRoom');
+    const statusMsg = document.getElementById('statusMsg');
+    const readyBox = document.getElementById('readyBox');
+    const openCallBtn = document.getElementById('openCallBtn');
+    const retryBox = document.getElementById('retryBox');
+    const slowHint = document.getElementById('slowHint');
+    const footMsg = document.getElementById('footMsg');
+
+    let pollTimer = null;
+    let openedCall = false;
+    let currentJoinUrl = '';
+    let stopped = false;
+
+    function playAlertChime(isError) {
+      try {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return;
+        const ctx = new AC();
+        const now = ctx.currentTime;
+        const freqs = isError ? [440, 330] : [587, 784];
+        freqs.forEach((f, idx) => {
+          const osc = ctx.createOscillator();
+          const g = ctx.createGain();
+          osc.type = 'sine';
+          osc.frequency.value = f;
+          g.gain.setValueAtTime(0.08, now + idx * 0.16);
+          g.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.16 + 0.22);
+          osc.connect(g);
+          g.connect(ctx.destination);
+          osc.start(now + idx * 0.16);
+          osc.stop(now + idx * 0.16 + 0.24);
+        });
+      } catch (_) {}
+    }
+
+    function applyState(data) {
+      const state = String((data && data.state) || 'preparing');
+      if (state === 'ready' || state === 'in_progress') {
+        if (data.join_url) currentJoinUrl = data.join_url;
+        slowHint.style.display = 'none';
+        retryBox.style.display = 'none';
+        if (!openedCall) {
+          if (pRoom.textContent.indexOf('Ready') === -1) playAlertChime(false);
+          headlineEl.textContent = 'Your Interview Room Is Ready';
+          pRoom.className = 'pill done';
+          pRoom.textContent = '2. Interview Room ✓ Ready';
+          statusMsg.className = 'status ok';
+          statusMsg.textContent = 'Click below to open ' + CFG.providerLabel + '. Keep this tab open while in the meeting.';
+          readyBox.style.display = 'block';
+          openCallBtn.href = currentJoinUrl || '#';
+        } else {
+          headlineEl.textContent = 'Interview In Progress';
+          pRoom.className = 'pill done';
+          pRoom.textContent = '2. Interview Active';
+          statusMsg.className = 'status ok';
+          statusMsg.textContent = 'Meeting open in ' + CFG.providerLabel + '. Keep this tab open until your interview finishes.';
+        }
+        return;
+      }
+
+      if (state === 'failed') {
+        stopped = true;
+        if (pollTimer) clearInterval(pollTimer);
+        playAlertChime(true);
+        headlineEl.textContent = 'Technical Issue Detected';
+        pRoom.className = 'pill err';
+        pRoom.textContent = '2. Interrupted';
+        statusMsg.className = 'status err';
+        statusMsg.textContent = data.message || 'Technical issue detected — please try again.';
+        readyBox.style.display = 'none';
+        slowHint.style.display = 'none';
+        retryBox.style.display = 'block';
+        footMsg.textContent = 'Click above to restart your check and resume your interview.';
+        return;
+      }
+
+      if (state === 'terminated') {
+        stopped = true;
+        if (pollTimer) clearInterval(pollTimer);
+        headlineEl.textContent = 'Interview Session Ended';
+        pRoom.className = 'pill err';
+        pRoom.textContent = '2. Session Ended';
+        statusMsg.className = 'status err';
+        statusMsg.textContent = data.message || 'Your interview session has ended.';
+        readyBox.style.display = 'none';
+        retryBox.style.display = 'none';
+        slowHint.style.display = 'none';
+        return;
+      }
+
+      if (state === 'completed') {
+        stopped = true;
+        if (pollTimer) clearInterval(pollTimer);
+        headlineEl.textContent = 'Interview Completed';
+        pRoom.className = 'pill done';
+        pRoom.textContent = '2. Completed ✓';
+        statusMsg.className = 'status ok';
+        statusMsg.textContent = data.message || 'Your interview has been completed.';
+        readyBox.style.display = 'none';
+        retryBox.style.display = 'none';
+        slowHint.style.display = 'none';
+        return;
+      }
+
+      if (data && data.stalled) {
+        slowHint.style.display = 'block';
+      }
+    }
+
+    async function pollStatus() {
+      if (stopped) return;
+      try {
+        const url = '/meetings/session-status?tenant_id=' + encodeURIComponent(CFG.tenantId)
+          + '&username=' + encodeURIComponent(CFG.username)
+          + '&session_id=' + encodeURIComponent(CFG.sessionId)
+          + '&token=' + encodeURIComponent(CFG.token);
+        const resp = await fetch(url, { cache: 'no-store' });
+        if (!resp.ok) return;
+        const data = await resp.json();
+        applyState(data);
+      } catch (_) {}
+    }
+
+    openCallBtn.addEventListener('click', (ev) => {
+      if (!currentJoinUrl) {
+        ev.preventDefault();
+        return;
+      }
+      openCallBtn.href = currentJoinUrl;
+      openedCall = true;
+      headlineEl.textContent = 'Interview In Progress';
+      statusMsg.className = 'status ok';
+      statusMsg.textContent = 'Opening ' + CFG.providerLabel + '... Keep this tab open so we can alert you if any technical issue happens.';
+    });
+
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) void pollStatus(); });
+    window.addEventListener('focus', () => { void pollStatus(); });
+    void pollStatus();
+    pollTimer = setInterval(() => { void pollStatus(); }, 1800);
+  })();
+  </script>
+</body>
+</html>"""
+
+
+@router.get("/session-room", response_class=HTMLResponse)
+async def meeting_session_room_page(
+    username: str = Query(...),
+    tenant_id: str = Query(default="default"),
+    session_id: str = Query(...),
+    token: str = Query(...),
+):
+    """Pre-join waiting lobby & live status companion page that prevents opening broken rooms."""
+    db = get_db()
+    tid = tenant_id.strip().lower()
+    uname = username.strip()
+    sid = session_id.strip()
+    if not is_tenant_active(db, tid):
+        return _render_gate_page(
+            headline="Organization Inactive",
+            message="This organization is currently inactive.",
+            candidate_name=uname,
+            username=uname,
+            tenant_id=tid,
+            badge="Organization Inactive",
+            status_code=status.HTTP_403_FORBIDDEN,
+        )
+    if not verify_session_room_token(tid, uname, sid, token):
+        return _render_gate_page(
+            headline="Session Link Expired",
+            message="This interview link has expired. Please launch again.",
+            candidate_name=uname,
+            username=uname,
+            tenant_id=tid,
+            badge="Session Expired",
+            badge_color="#f59e0b",
+            action_url=f"/meetings/launch?tenant_id={quote(tid)}&username={quote(uname)}",
+            action_label="Click here to resume",
+            status_code=status.HTTP_403_FORBIDDEN,
+        )
+    user = db.users.find_one({"tenant_id": tid, "username": uname, "role": "student"}, {"_id": 0, "name": 1})
+    if not user:
+        raise HTTPException(status_code=404, detail="Student not found.")
+
+    disp = (user.get("name") or uname).strip()
+    state_info = build_meeting_session_state(db, tid, uname, sid)
+    retry_url = f"/meetings/launch?tenant_id={quote(tid)}&username={quote(uname)}"
+    import json as _json
+
+    cfg_json = _json.dumps(
+        {
+            "tenantId": tid,
+            "username": uname,
+            "sessionId": sid,
+            "token": token,
+            "provider": state_info["provider"],
+            "providerLabel": state_info["provider_label"],
+        }
+    )
+    html_doc = (
+        _SESSION_ROOM_TEMPLATE
+        .replace("__PROVIDER_LABEL__", html.escape(state_info["provider_label"]))
+        .replace("__CANDIDATE_DISP__", html.escape(disp))
+        .replace("__USERNAME__", html.escape(uname))
+        .replace("__TENANT_ID__", html.escape(tid))
+        .replace("__RETRY_URL__", html.escape(retry_url))
+        .replace("__CONFIG_JSON__", cfg_json)
+    )
+    return HTMLResponse(
+        content=html_doc,
+        headers={"Cache-Control": "no-store, no-cache, must-revalidate, max-age=0"},
+    )
+
+
+@router.get("/session-status")
+async def get_meeting_session_status(
+    username: str = Query(...),
+    tenant_id: str = Query(default="default"),
+    session_id: str = Query(...),
+    token: str = Query(...),
+):
+    """Return candidate-safe room readiness & live technical interruption state for polling."""
+    db = get_db()
+    tid = tenant_id.strip().lower()
+    uname = username.strip()
+    sid = session_id.strip()
+    if not is_tenant_active(db, tid):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Organization inactive.")
+    if not verify_session_room_token(tid, uname, sid, token):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid or expired session token.")
+    return {"success": True, **build_meeting_session_state(db, tid, uname, sid)}
 
 
 @router.get("/face-register-page", response_class=HTMLResponse)
@@ -990,6 +1479,647 @@ async def register_face_from_page(body: PageRegisterFacePayload):
     return {"success": True, **res}
 
 
+_VOICE_PAGE_TEMPLATE = """<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1.0" />
+  <title>Pre-Join Voice Verification</title>
+  <style>
+    *{box-sizing:border-box;}
+    body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:#0f172a;color:#f8fafc;margin:0;padding:20px;min-height:100vh;display:flex;align-items:center;justify-content:center;}
+    .card{width:100%;max-width:500px;background:#1e293b;border:1px solid #334155;border-radius:18px;padding:26px 22px;text-align:center;box-shadow:0 24px 48px rgba(0,0,0,0.45);}
+    .top-badge{display:inline-flex;align-items:center;gap:6px;padding:4px 12px;border-radius:999px;font-size:11px;font-weight:700;text-transform:uppercase;background:rgba(59,130,246,0.16);color:#93c5fd;border:1px solid rgba(59,130,246,0.4);margin-bottom:10px;}
+    h1{font-size:21px;margin:0 0 6px;}
+    .sub{font-size:13px;color:#94a3b8;margin:0 0 16px;}
+    .pills{display:flex;gap:8px;justify-content:center;margin-bottom:16px;flex-wrap:wrap;}
+    .pill{font-size:12px;padding:6px 12px;border-radius:999px;background:#0f172a;color:#94a3b8;border:1px solid #334155;font-weight:700;}
+    .pill.active{background:rgba(37,99,235,0.22);color:#93c5fd;border-color:#3b82f6;}
+    .pill.done{background:rgba(16,185,129,0.22);color:#6ee7b7;border-color:#10b981;}
+    .prompt-box{background:#0f172a;border:1px solid #334155;border-radius:12px;padding:16px;margin-bottom:14px;text-align:left;}
+    .prompt-lbl{font-size:11px;font-weight:700;text-transform:uppercase;color:#64748b;letter-spacing:0.05em;margin-bottom:6px;}
+    .prompt-text{font-size:16px;font-weight:600;color:#f8fafc;line-height:1.5;}
+    .meter-wrap{height:10px;background:#0f172a;border:1px solid #334155;border-radius:999px;overflow:hidden;margin-bottom:12px;}
+    .meter-fill{height:100%;width:0%;background:linear-gradient(90deg,#3b82f6,#10b981);transition:width 0.08s linear;}
+    .transcript-box{background:#020617;border:1px dashed #334155;border-radius:10px;padding:10px 12px;min-height:44px;font-size:13px;color:#cbd5e1;margin-bottom:14px;text-align:left;}
+    .transcript-lbl{font-size:11px;color:#64748b;margin-bottom:3px;display:block;}
+    .status{margin:12px 0;padding:11px 13px;border-radius:10px;font-size:13px;line-height:1.45;background:rgba(59,130,246,0.14);color:#93c5fd;border:1px solid rgba(59,130,246,0.35);}
+    .status.ok{background:rgba(16,185,129,0.15);color:#6ee7b7;border-color:rgba(16,185,129,0.4);}
+    .status.err{background:rgba(239,68,68,0.15);color:#fca5a5;border-color:rgba(239,68,68,0.4);}
+    .btn{width:100%;padding:13px 18px;border:none;border-radius:10px;font-size:15px;font-weight:700;cursor:pointer;display:block;transition:opacity 0.15s,background 0.15s;}
+    .btn:disabled{opacity:0.55;cursor:not-allowed;}
+    .btn-primary{background:#2563eb;color:#fff;}
+    .btn-warn{background:#f59e0b;color:#0f172a;margin-top:8px;}
+    .btn-success{background:#10b981;color:#fff;margin-top:10px;font-size:16px;}
+    .btn-ghost{background:transparent;color:#94a3b8;border:1px solid #334155;margin-top:10px;font-size:13px;padding:10px 14px;}
+    .foot{margin-top:14px;font-size:11px;color:#64748b;line-height:1.5;}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="top-badge">__PROVIDER_LABEL__ &middot; Pre-Join Voice Check</div>
+    <h1>Voice Enrollment &amp; Verification</h1>
+    <p class="sub">__CANDIDATE_DISP__ (@__USERNAME__) &middot; __TENANT_ID__ &middot; Attempt __ATTEMPT_NUM__ of __MAX_ATTEMPTS__</p>
+    <div class="pills">
+      <span id="pSpeak" class="pill active">1. Enroll Voice</span>
+      <span id="pVerify" class="pill">2. Verify</span>
+    </div>
+    <div class="prompt-box">
+      <div class="prompt-lbl">Please read this sentence aloud clearly:</div>
+      <div class="prompt-text">"My name is __CANDIDATE_DISP__ and I am ready for the test"</div>
+    </div>
+    <div class="meter-wrap"><div id="meterFill" class="meter-fill"></div></div>
+    <div class="transcript-box">
+      <span class="transcript-lbl">Live Speech Heard:</span>
+      <span id="transcriptText">Tap the button below and speak the sentence above.</span>
+    </div>
+    <div id="statusMsg" class="status">Required before opening __PROVIDER_LABEL__ for this attempt.</div>
+    <button id="startBtn" type="button" class="btn btn-primary">Tap &amp; Speak to Verify Voice</button>
+    <button id="stopBtn" type="button" class="btn btn-warn" style="display:none;">Done Speaking &mdash; Verify Now</button>
+    <div id="doneBox" style="display:none;">
+      <button id="joinMeetingBtn" type="button" class="btn btn-success">Start Interview &rarr;</button>
+      <button id="reRecordBtn" type="button" class="btn btn-ghost">Re-record Voice Sample</button>
+    </div>
+    <p class="foot">Your voice sample is verified before joining so only you can speak during the live interview.</p>
+  </div>
+  <script>
+  (() => {
+    const CFG = __CONFIG_JSON__;
+    const pSpeak = document.getElementById('pSpeak');
+    const pVerify = document.getElementById('pVerify');
+    const meterFill = document.getElementById('meterFill');
+    const transcriptEl = document.getElementById('transcriptText');
+    const statusMsg = document.getElementById('statusMsg');
+    const startBtn = document.getElementById('startBtn');
+    const stopBtn = document.getElementById('stopBtn');
+    const doneBox = document.getElementById('doneBox');
+    const joinBtn = document.getElementById('joinMeetingBtn');
+    const reRecordBtn = document.getElementById('reRecordBtn');
+
+    const isMobile = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent || '')
+      || ((navigator.maxTouchPoints || 0) > 1 && window.innerWidth < 900);
+
+    let audioCtx = null;
+    let micStream = null;
+    let procNode = null;
+    let sttWs = null;
+    let speechRec = null;
+    let sttSource = 'deepgram';
+    let pcmChunks = [];
+    let totalSamples = 0;
+    let finalizedText = '';
+    let interimText = '';
+    let isRecording = false;
+    let isSubmitting = false;
+    let autoSubmitTimer = null;
+    let maxCapTimer = null;
+    let verifiedJoinUrl = '';
+
+    function setStatus(text, kind) {
+      statusMsg.textContent = text;
+      statusMsg.className = 'status' + (kind ? ' ' + kind : '');
+    }
+
+    function normalizeWords(text) {
+      return String(text || '')
+        .toLowerCase()
+        .replace(/\\bi['’]m\\b/g, 'i am')
+        .replace(/\\bname['’]s\\b/g, 'name is')
+        .replace(/\\biam\\b/g, 'i am')
+        .replace(/\\b4\\b/g, 'for')
+        .replace(/[^a-z0-9\\s]/g, ' ')
+        .trim()
+        .split(/\\s+/)
+        .filter(Boolean);
+    }
+
+    function clientPhraseMatches(transcript) {
+      const words = normalizeWords(transcript);
+      if (words.length < 3) return false;
+      const wset = new Set(words);
+      const hasReady = wset.has('ready');
+      const hasTest = wset.has('test') || wset.has('tests') || wset.has('testing');
+      if (!hasReady || !hasTest) return false;
+      if (isMobile) return words.length >= 4;
+      const nameWords = normalizeWords(CFG.candidateName).filter(w => w.length >= 2);
+      const hasAnchor = wset.has('my') || wset.has('name') || wset.has('am');
+      if (!hasAnchor) return false;
+      if (!nameWords.length) return words.length >= 6;
+      return nameWords.some(nw => words.some(sw => sw === nw || (nw.length >= 3 && sw.startsWith(nw.slice(0, 3)))));
+    }
+
+    function downsampleTo16k(float32, inputSr) {
+      if (inputSr === 16000) {
+        const out = new Int16Array(float32.length);
+        for (let i = 0; i < float32.length; i++) {
+          const s = Math.max(-1, Math.min(1, float32[i]));
+          out[i] = s < 0 ? s * 32768 : s * 32767;
+        }
+        return out;
+      }
+      const ratio = inputSr / 16000;
+      const newLen = Math.max(1, Math.round(float32.length / ratio));
+      const out = new Int16Array(newLen);
+      for (let i = 0; i < newLen; i++) {
+        const pos = i * ratio;
+        const idx = Math.floor(pos);
+        const frac = pos - idx;
+        const s0 = float32[idx] || 0;
+        const s1 = float32[Math.min(float32.length - 1, idx + 1)] || s0;
+        const v = Math.max(-1, Math.min(1, s0 + (s1 - s0) * frac));
+        out[i] = v < 0 ? v * 32768 : v * 32767;
+      }
+      return out;
+    }
+
+    function encodeWav16k(chunks, sampleCount) {
+      const buf = new ArrayBuffer(44 + sampleCount * 2);
+      const view = new DataView(buf);
+      const writeStr = (off, str) => {
+        for (let i = 0; i < str.length; i++) view.setUint8(off + i, str.charCodeAt(i));
+      };
+      writeStr(0, 'RIFF');
+      view.setUint32(4, 36 + sampleCount * 2, true);
+      writeStr(8, 'WAVE');
+      writeStr(12, 'fmt ');
+      view.setUint32(16, 16, true);
+      view.setUint16(20, 1, true);
+      view.setUint16(22, 1, true);
+      view.setUint32(24, 16000, true);
+      view.setUint32(28, 32000, true);
+      view.setUint16(32, 2, true);
+      view.setUint16(34, 16, true);
+      writeStr(36, 'data');
+      view.setUint32(40, sampleCount * 2, true);
+      const pcmOut = new Int16Array(buf, 44);
+      let off = 0;
+      for (const ch of chunks) {
+        pcmOut.set(ch, off);
+        off += ch.length;
+      }
+      return new Blob([buf], { type: 'audio/wav' });
+    }
+
+    function cleanupCapture() {
+      if (autoSubmitTimer) { clearTimeout(autoSubmitTimer); autoSubmitTimer = null; }
+      if (maxCapTimer) { clearTimeout(maxCapTimer); maxCapTimer = null; }
+      try { if (speechRec) speechRec.stop(); } catch (_) {}
+      speechRec = null;
+      try { if (sttWs && sttWs.readyState <= 1) sttWs.close(); } catch (_) {}
+      sttWs = null;
+      try { if (procNode) procNode.disconnect(); } catch (_) {}
+      procNode = null;
+      try { if (audioCtx) audioCtx.close(); } catch (_) {}
+      audioCtx = null;
+      if (micStream) {
+        micStream.getTracks().forEach(t => { try { t.stop(); } catch (_) {} });
+        micStream = null;
+      }
+      isRecording = false;
+      meterFill.style.width = '0%';
+    }
+
+    function maybeScheduleAutoVerify() {
+      if (!isRecording || isSubmitting || autoSubmitTimer) return;
+      const combined = (finalizedText + ' ' + interimText).trim();
+      transcriptEl.textContent = combined || 'Listening...';
+      if (clientPhraseMatches(combined) && totalSamples >= 25600) {
+        setStatus('Sentence matched! Saving your voiceprint and passing Verify step...', '');
+        pSpeak.className = 'pill done';
+        pSpeak.textContent = '1. Voice Enrolled ✓';
+        autoSubmitTimer = setTimeout(() => { void finishAndEnroll(); }, 500);
+      }
+    }
+
+    function startWebSpeechFallback() {
+      const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (!SR) return;
+      try {
+        sttSource = 'web_speech';
+        speechRec = new SR();
+        speechRec.lang = 'en-US';
+        speechRec.interimResults = true;
+        speechRec.continuous = true;
+        speechRec.onresult = (ev) => {
+          let fin = '';
+          let inter = '';
+          for (let i = 0; i < ev.results.length; i++) {
+            const txt = (ev.results[i][0] && ev.results[i][0].transcript) || '';
+            if (ev.results[i].isFinal) fin += ' ' + txt;
+            else inter += ' ' + txt;
+          }
+          finalizedText = fin.trim();
+          interimText = inter.trim();
+          maybeScheduleAutoVerify();
+        };
+        speechRec.onerror = () => {};
+        speechRec.start();
+      } catch (_) {}
+    }
+
+    async function startRecording() {
+      if (isRecording || isSubmitting) return;
+      verifiedJoinUrl = '';
+      doneBox.style.display = 'none';
+      pSpeak.className = 'pill active';
+      pSpeak.textContent = '1. Enroll Voice';
+      pVerify.className = 'pill';
+      pVerify.textContent = '2. Verify';
+      pcmChunks = [];
+      totalSamples = 0;
+      finalizedText = '';
+      interimText = '';
+      transcriptEl.textContent = 'Listening... speak clearly now.';
+      setStatus('Listening... Read: "My name is ' + CFG.candidateName + ' and I am ready for the test"', '');
+
+      try {
+        micStream = await navigator.mediaDevices.getUserMedia({
+          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+        });
+      } catch (err) {
+        setStatus('Microphone permission is required. Please allow mic access and tap again.', 'err');
+        return;
+      }
+
+      const AC = window.AudioContext || window.webkitAudioContext;
+      audioCtx = new AC();
+      if (audioCtx.state === 'suspended') {
+        try { await audioCtx.resume(); } catch (_) {}
+      }
+      const srcNode = audioCtx.createMediaStreamSource(micStream);
+      procNode = audioCtx.createScriptProcessor(4096, 1, 1);
+      isRecording = true;
+      startBtn.style.display = 'none';
+      stopBtn.style.display = 'block';
+      stopBtn.disabled = false;
+
+      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const wsUrl = proto + '//' + window.location.host + '/ws/voice-check-stt?tenant_id='
+        + encodeURIComponent(CFG.tenantId) + '&username=' + encodeURIComponent(CFG.username)
+        + '&token=' + encodeURIComponent(CFG.token) + '&sample_rate=16000';
+      let wsReady = false;
+      try {
+        sttWs = new WebSocket(wsUrl);
+        sttWs.binaryType = 'arraybuffer';
+        sttWs.onmessage = (ev) => {
+          try {
+            const msg = JSON.parse(ev.data || '{}');
+            if (msg.type === 'connected') {
+              wsReady = true;
+              sttSource = 'deepgram';
+            } else if (msg.type === 'fallback') {
+              wsReady = false;
+              startWebSpeechFallback();
+            } else if (msg.type === 'transcript') {
+              const t = String(msg.transcript || '').trim();
+              if (msg.is_final) {
+                if (t) finalizedText = (finalizedText + ' ' + t).trim();
+                interimText = '';
+              } else {
+                interimText = t;
+              }
+              maybeScheduleAutoVerify();
+            }
+          } catch (_) {}
+        };
+        sttWs.onerror = () => { if (!wsReady && isRecording) startWebSpeechFallback(); };
+      } catch (_) {
+        startWebSpeechFallback();
+      }
+
+      procNode.onaudioprocess = (ev) => {
+        if (!isRecording) return;
+        const input = ev.inputBuffer.getChannelData(0);
+        let sum = 0;
+        for (let i = 0; i < input.length; i++) sum += input[i] * input[i];
+        const rms = Math.sqrt(sum / Math.max(1, input.length));
+        meterFill.style.width = Math.min(100, Math.round(rms * 420)) + '%';
+
+        const int16 = downsampleTo16k(input, audioCtx.sampleRate || 16000);
+        pcmChunks.push(int16);
+        totalSamples += int16.length;
+        if (wsReady && sttWs && sttWs.readyState === WebSocket.OPEN) {
+          try { sttWs.send(int16.buffer); } catch (_) {}
+        }
+      };
+
+      srcNode.connect(procNode);
+      procNode.connect(audioCtx.destination);
+      maxCapTimer = setTimeout(() => { if (isRecording) void finishAndEnroll(); }, 12000);
+    }
+
+    async function finishAndEnroll() {
+      if (isSubmitting) return;
+      if (totalSamples < 19200) {
+        cleanupCapture();
+        stopBtn.style.display = 'none';
+        startBtn.style.display = 'block';
+        startBtn.textContent = 'Try Speaking Again';
+        setStatus('Recording was too short. Please hold the mic on and read the full sentence clearly.', 'err');
+        return;
+      }
+
+      const chunksCopy = pcmChunks.slice();
+      const samplesCopy = totalSamples;
+      const transcriptVal = (finalizedText + ' ' + interimText).trim();
+      cleanupCapture();
+      isSubmitting = true;
+      stopBtn.disabled = true;
+      stopBtn.style.display = 'none';
+      pSpeak.className = 'pill done';
+      pSpeak.textContent = '1. Enroll Voice ✓';
+      pVerify.className = 'pill active';
+      pVerify.textContent = '2. Verify (Checking...)';
+      setStatus('Verifying your spoken sentence and enrolling voiceprint...', '');
+
+      try {
+        const wavBlob = encodeWav16k(chunksCopy, samplesCopy);
+        const fd = new FormData();
+        fd.append('tenant_id', CFG.tenantId);
+        fd.append('username', CFG.username);
+        fd.append('token', CFG.token);
+        fd.append('spoken_transcript', transcriptVal);
+        fd.append('is_mobile', isMobile ? 'true' : 'false');
+        fd.append('stt_source', sttSource);
+        fd.append('audio', wavBlob, 'voice_check.wav');
+
+        const resp = await fetch('/meetings/enroll-voice', { method: 'POST', body: fd });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok || !data.verified || !data.enrolled || !data.join_url) {
+          const msg = data.detail || 'Voice verification failed. Please speak the full sentence clearly and try again.';
+          pVerify.className = 'pill';
+          pVerify.textContent = '2. Verify';
+          pSpeak.className = 'pill active';
+          pSpeak.textContent = '1. Enroll Voice';
+          setStatus(msg, 'err');
+          startBtn.style.display = 'block';
+          startBtn.textContent = 'Try Speaking Again';
+          return;
+        }
+
+        verifiedJoinUrl = data.join_url;
+        if (data.transcript) transcriptEl.textContent = data.transcript;
+        pSpeak.className = 'pill done';
+        pSpeak.textContent = '1. Enroll Voice ✓';
+        pVerify.className = 'pill done';
+        pVerify.textContent = '2. Verify ✓ Passed';
+        setStatus('Verify Passed! Click "Start Interview" below to open ' + CFG.providerLabel + '.', 'ok');
+        startBtn.style.display = 'none';
+        doneBox.style.display = 'block';
+        joinBtn.disabled = false;
+        joinBtn.textContent = 'Start Interview (' + CFG.providerLabel + ') →';
+      } catch (err) {
+        pVerify.className = 'pill';
+        pVerify.textContent = '2. Verify';
+        setStatus('Network error while verifying voice. Please try again.', 'err');
+        startBtn.style.display = 'block';
+        startBtn.textContent = 'Try Speaking Again';
+      } finally {
+        isSubmitting = false;
+      }
+    }
+
+    startBtn.addEventListener('click', () => { void startRecording(); });
+    stopBtn.addEventListener('click', () => { void finishAndEnroll(); });
+    reRecordBtn.addEventListener('click', () => { void startRecording(); });
+    joinBtn.addEventListener('click', () => {
+      if (!verifiedJoinUrl) return;
+      joinBtn.disabled = true;
+      joinBtn.textContent = 'Starting Interview & Opening ' + CFG.providerLabel + '...';
+      window.location.assign(verifiedJoinUrl);
+    });
+  })();
+  </script>
+</body>
+</html>"""
+
+
+@router.get("/voice-register-page", response_class=HTMLResponse)
+async def meeting_voice_register_page(
+    username: str = Query(...),
+    tenant_id: str = Query(default="default"),
+    token: Optional[str] = Query(default=None),
+):
+    """Standalone per-attempt Voice Enrollment & Verification page prior to opening Zoom/Meet/Teams."""
+    db = get_db()
+    tid = tenant_id.strip().lower()
+    uname = username.strip()
+    if not is_tenant_active(db, tid):
+        return _render_gate_page(
+            headline="Organization Inactive",
+            message="This organization has been deactivated by the platform administrator. Interviews are currently unavailable.",
+            candidate_name=uname,
+            username=uname,
+            tenant_id=tid,
+            badge="Organization Inactive",
+            status_code=status.HTTP_403_FORBIDDEN,
+        )
+    user = db.users.find_one({"tenant_id": tid, "username": uname, "role": "student"}, {"_id": 0, "password_hash": 0})
+    if not user:
+        raise HTTPException(status_code=404, detail="Student not found.")
+
+    disp = (user.get("name") or uname).strip()
+    launch_url = f"/meetings/launch?tenant_id={quote(tid)}&username={quote(uname)}"
+    tok = (token or "").strip()
+    if not verify_voice_page_token(tid, uname, tok):
+        return _render_gate_page(
+            headline="Voice Check Link Expired",
+            message="This pre-join voice verification link has expired or is invalid. Launch again to generate a fresh link.",
+            candidate_name=disp,
+            username=uname,
+            tenant_id=tid,
+            badge="Link Expired",
+            badge_color="#f59e0b",
+            action_url=launch_url,
+            action_label="Refresh Voice Check Link",
+            status_code=status.HTTP_403_FORBIDDEN,
+        )
+
+    effective = resolve_effective_student_settings(db, tid, group_id=user.get("group_id"), student_doc=user)
+    attempts_taken = int(user.get("attempts_taken", 0))
+    max_attempts = int(effective.get("max_attempts", user.get("max_attempts", 3)))
+    sched = resolve_student_timetable(db, tid, user)
+    provider = _resolve_meeting_provider(db, tid, sched)
+    provider_label = _PROVIDER_LABELS.get(provider, "Meeting")
+
+    if user.get("is_terminated") or attempts_taken >= max_attempts or not sched.get("can_take_exam") or not user.get("face_registered"):
+        return RedirectResponse(url=launch_url, status_code=status.HTTP_302_FOUND)
+
+    import json as _json
+
+    cfg_json = _json.dumps(
+        {
+            "tenantId": tid,
+            "username": uname,
+            "token": tok,
+            "candidateName": disp,
+            "provider": provider,
+            "providerLabel": provider_label,
+        }
+    )
+    html_doc = (
+        _VOICE_PAGE_TEMPLATE
+        .replace("__PROVIDER_LABEL__", html.escape(provider_label))
+        .replace("__CANDIDATE_DISP__", html.escape(disp))
+        .replace("__USERNAME__", html.escape(uname))
+        .replace("__TENANT_ID__", html.escape(tid))
+        .replace("__ATTEMPT_NUM__", str(min(attempts_taken + 1, max(1, max_attempts))))
+        .replace("__MAX_ATTEMPTS__", str(max(1, max_attempts)))
+        .replace("__CONFIG_JSON__", cfg_json)
+    )
+    return HTMLResponse(
+        content=html_doc,
+        headers={"Cache-Control": "no-store, no-cache, must-revalidate, max-age=0"},
+    )
+
+
+@router.post("/enroll-voice")
+async def enroll_voice_from_page(
+    tenant_id: str = Form(...),
+    username: str = Form(...),
+    token: str = Form(...),
+    spoken_transcript: str = Form(""),
+    is_mobile: bool = Form(False),
+    stt_source: str = Form(""),
+    audio: UploadFile = File(...),
+):
+    """Verify spoken phrase and enroll voiceprint on every pre-join attempt, issuing a one-attempt voice_pass."""
+    tid = tenant_id.strip().lower()
+    uname = username.strip()
+    if not verify_voice_page_token(tid, uname, token):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid or expired voice verification token.")
+    db = get_db()
+    if not is_tenant_active(db, tid):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Organization is currently inactive.")
+
+    user = db.users.find_one(
+        {"tenant_id": tid, "username": uname, "role": "student"},
+        {"_id": 0, "username": 1, "name": 1, "is_terminated": 1, "termination_reason": 1},
+    )
+    if user is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Student not found.")
+    if user.get("is_terminated"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=user.get("termination_reason") or "Access has been terminated.",
+        )
+
+    disp = (user.get("name") or uname).strip()
+    raw = await audio.read()
+    res = await verify_and_enroll_voice_sample(
+        db=db,
+        tenant_id=tid,
+        username=uname,
+        audio_bytes=raw,
+        student_name=disp,
+        spoken_transcript=spoken_transcript,
+        is_mobile=bool(is_mobile),
+        stt_source=stt_source,
+        require_enrolled=True,
+    )
+
+    nonce = secrets.token_urlsafe(18)
+    await asyncio.to_thread(
+        db.users.update_one,
+        {"tenant_id": tid, "username": uname, "role": "student"},
+        {"$set": {"voice_pass_nonce": nonce, "voice_registered": True}},
+    )
+    voice_pass = sign_voice_pass_token(tid, uname, nonce)
+    join_url = f"/meetings/launch?tenant_id={quote(tid)}&username={quote(uname)}&voice_pass={quote(voice_pass)}"
+    return {
+        **res,
+        "voice_pass": voice_pass,
+        "join_url": join_url,
+    }
+
+
+@router.post("/bot-audio-chunk")
+async def ingest_bot_audio_chunk(
+    background_tasks: BackgroundTasks,
+    payload: dict = Body(...),
+    x_bot_secret: Optional[str] = Header(default=None),
+):
+    """Analyze live candidate PCM audio chunks forwarded from Zoom/Meet/Teams bot-worker."""
+    _verify_bot_secret(x_bot_secret)
+    db = get_db()
+    tid = str(payload.get("tenant_id") or "default").strip().lower()
+    uname = str(payload.get("username") or "").strip()
+    sid = str(payload.get("session_id") or "").strip()
+    pcm_b64 = str(payload.get("pcm_b64") or "").strip()
+    if not uname or not sid or not pcm_b64:
+        return {"ok": True, "alerts": [], "should_terminate": False}
+
+    try:
+        sr = max(8000, min(48000, int(payload.get("sample_rate") or 16000)))
+    except Exception:
+        sr = 16000
+    snapshot_b64 = payload.get("snapshot_b64")
+    if not isinstance(snapshot_b64, str) or not snapshot_b64.strip():
+        snapshot_b64 = None
+
+    sess = await asyncio.to_thread(
+        db.exam_sessions.find_one,
+        {"tenant_id": tid, "username": uname, "session_id": sid},
+        {"_id": 0, "status": 1},
+    )
+    if not sess or sess.get("status") in ("completed", "terminated", "abandoned"):
+        release_bot_session_monitor(tid, uname, sid)
+        return {"ok": True, "alerts": [], "should_terminate": False, "ended": True}
+
+    try:
+        pcm_bytes = base64.b64decode(pcm_b64, validate=False)
+    except Exception:
+        return {"ok": True, "alerts": [], "should_terminate": False}
+    if not pcm_bytes:
+        return {"ok": True, "alerts": [], "should_terminate": False}
+
+    org = await asyncio.to_thread(get_org_exam_settings, db, tid)
+    max_w = int((org or {}).get("max_warnings", 5))
+    monitor = await asyncio.to_thread(
+        acquire_bot_session_monitor,
+        db,
+        tid,
+        uname,
+        sid,
+        max_warnings=max_w,
+    )
+    alerts = await monitor.process_pcm_chunk(
+        db,
+        pcm_bytes,
+        source_sr=sr,
+        snapshot_b64=snapshot_b64,
+        match_threshold=0.67,
+    )
+    if alerts:
+        log.info(
+            "[BotAudio] Alerts triggered for %s/%s (sid=%s): %s",
+            tid,
+            uname,
+            sid,
+            [a.get("event") for a in alerts],
+        )
+        admin_ws_manager.schedule_broadcast(db, tid)
+
+    should_terminate = any(bool(a.get("should_terminate")) for a in alerts)
+    if should_terminate:
+        term_ev = next((a for a in alerts if a.get("should_terminate")), {})
+        ev_label = "Voice Identity Mismatch" if term_ev.get("event") == "voice_mismatch" else "Multiple Speakers Detected"
+        end_exam_session(
+            db=db,
+            tenant_id=tid,
+            username=uname,
+            session_id=sid,
+            completed=False,
+            termination_reason=f"Exceeded maximum proctoring warnings ({max_w}) - {ev_label}",
+        )
+        release_bot_session_monitor(tid, uname, sid)
+        await stop_bot_worker_session(tid, uname)
+        if db.submissions.count_documents({"tenant_id": tid, "username": uname, "session_id": sid}) > 0:
+            background_tasks.add_task(run_session_ai_evaluation_task, tid, uname, sid)
+
+    return {"ok": True, "alerts": alerts, "should_terminate": should_terminate}
+
+
 @router.post("/bot-frame")
 async def ingest_bot_frame(
     payload: dict = Body(...),
@@ -1057,6 +2187,7 @@ async def handle_bot_callback(
             upd["failure_code"] = failure_code
         if bot_st in ("failed", "aborted", "unavailable"):
             upd["is_live"] = False
+            release_bot_session_monitor(tid, uname, sid)
             if sid:
                 refund_failed_attempt_if_eligible(
                     db,
@@ -1065,6 +2196,14 @@ async def handle_bot_callback(
                     sid,
                     reason=detail_msg or f"Bot status reported {bot_st}.",
                     failure_code=failure_code or bot_st,
+                )
+                _trigger_technical_recovery_email_if_needed(
+                    db,
+                    background_tasks,
+                    tenant_id=tid,
+                    username=uname,
+                    session_id=sid,
+                    status_val=bot_st,
                 )
         db.live_exams.update_one(
             {"tenant_id": tid, "username": uname, "session_id": sid},
@@ -1086,6 +2225,25 @@ async def handle_bot_callback(
             },
         )
         admin_ws_manager.schedule_broadcast(db, tid)
+    elif event == "question_answer":
+        qid = int(payload.get("question_id") or payload.get("question_order") or 1)
+        q_order = int(payload.get("question_order") or 1)
+        total_q = int(payload.get("total_questions") or q_order)
+        ans_cnt = int(payload.get("answered_count") or q_order)
+        submit_question_answer(
+            db=db,
+            tenant_id=tid,
+            username=uname,
+            session_id=sid,
+            question_id=qid,
+            question_text=str(payload.get("question_text") or payload.get("question") or ""),
+            question_category=str(payload.get("category") or "Technical"),
+            answer=str(payload.get("answer") or ""),
+            answered_count=ans_cnt,
+            next_question_index=min(total_q, ans_cnt + 1),
+            question_order=q_order,
+            allow_finalized_flush=True,
+        )
     elif event == "proctor":
         org = get_org_exam_settings(db, tid)
         max_w = int(org.get("max_warnings", 5))
@@ -1122,6 +2280,7 @@ async def handle_bot_callback(
         answers = payload.get("answers") or []
         for idx, ans in enumerate(answers):
             qid = int(ans.get("question_id") or (idx + 1))
+            q_order = int(ans.get("question_order") or (idx + 1))
             submit_question_answer(
                 db=db,
                 tenant_id=tid,
@@ -1133,6 +2292,8 @@ async def handle_bot_callback(
                 answer=str(ans.get("answer") or ""),
                 answered_count=idx + 1,
                 next_question_index=idx + 1,
+                question_order=q_order,
+                allow_finalized_flush=True,
             )
         video_file = payload.get("video_file")
         audio_file = payload.get("audio_file")
@@ -1204,7 +2365,16 @@ async def handle_bot_callback(
             if temp_aud is not None and temp_aud.exists():
                 temp_aud.unlink(missing_ok=True)
         bot_status_final = str(payload.get("status") or "completed")
-        is_technical_exit = bot_status_final in ("failed", "no_show", "aborted", "unavailable")
+        existing_sess = (
+            db.exam_sessions.find_one(
+                {"tenant_id": tid, "username": uname, "session_id": sid},
+                {"_id": 0, "status": 1},
+            )
+            if sid
+            else None
+        )
+        was_terminated = bool(existing_sess and existing_sess.get("status") == "terminated")
+        is_technical_exit = bot_status_final in ("failed", "no_show", "aborted", "unavailable") and not was_terminated
         resolved_code = failure_code or (bot_status_final if is_technical_exit else "")
         resolved_reason = detail_msg or (f"Bot exited with status: {bot_status_final}" if is_technical_exit else "")
         end_exam_session(
@@ -1212,10 +2382,10 @@ async def handle_bot_callback(
             tenant_id=tid,
             username=uname,
             session_id=sid,
-            completed=(not is_technical_exit),
+            completed=(not is_technical_exit and not was_terminated),
             termination_reason="",
         )
-        if sid and bot_status_final in ("failed", "aborted", "unavailable") and not answers:
+        if sid and bot_status_final in ("failed", "aborted", "unavailable") and not answers and not was_terminated:
             refund_failed_attempt_if_eligible(
                 db,
                 tid,
@@ -1229,7 +2399,8 @@ async def handle_bot_callback(
                 {"tenant_id": tid, "username": uname, "session_id": sid},
                 {"$set": {"failure_reason": resolved_reason, "failure_code": resolved_code, "updated_at": now}},
             )
-        live_final_upd: Dict[str, Any] = {"bot_status": bot_status_final, "updated_at": now}
+        effective_bot_status = "terminated" if was_terminated and bot_status_final == "aborted" else bot_status_final
+        live_final_upd: Dict[str, Any] = {"bot_status": effective_bot_status, "updated_at": now}
         if is_technical_exit:
             live_final_upd["bot_error"] = resolved_reason
             live_final_upd["failure_reason"] = resolved_reason
@@ -1250,7 +2421,17 @@ async def handle_bot_callback(
                 }
             )
         admin_ws_manager.schedule_broadcast(db, tid)
-        if answers:
+        release_bot_session_monitor(tid, uname, sid)
+        if bot_status_final in ("failed", "aborted", "unavailable") and not was_terminated:
+            _trigger_technical_recovery_email_if_needed(
+                db,
+                background_tasks,
+                tenant_id=tid,
+                username=uname,
+                session_id=sid,
+                status_val=bot_status_final,
+            )
+        if answers or (sid and db.submissions.count_documents({"tenant_id": tid, "username": uname, "session_id": sid}) > 0):
             background_tasks.add_task(run_session_ai_evaluation_task, tid, uname, sid)
 
     return {"ok": True}

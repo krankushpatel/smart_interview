@@ -751,6 +751,7 @@ export class ExamRunnerComponent implements OnInit, OnDestroy {
         answer: answerPayload,
         answered_count: this.currentIndex + 1,
         next_question_index: Math.min(this.questions.length, this.currentIndex + 2),
+        question_order: this.currentIndex + 1,
       });
 
       if (this.isLastQuestion) {

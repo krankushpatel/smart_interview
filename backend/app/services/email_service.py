@@ -345,6 +345,74 @@ async def send_schedule_email_async(
     )
 
 
+async def send_interview_recovery_email_async(
+    *,
+    to_email: str,
+    candidate_name: str,
+    tenant_id: str,
+    username: str,
+    org_name: str = "",
+    provider: str = "zoom",
+    reply_to: str = "",
+) -> bool:
+    """Send a simple recovery email when an interview session stops due to a technical issue."""
+    cfg = _get_smtp_config()
+    if not cfg["configured"] or not (to_email or "").strip():
+        return False
+
+    base_url = get_public_base_url().rstrip("/")
+    t_q = quote((tenant_id or "default").strip().lower())
+    u_q = quote((username or "").strip())
+    resume_url = (
+        f"{base_url}/student"
+        if (provider or "").strip().lower() == "web_portal"
+        else f"{base_url}/meetings/launch?tenant_id={t_q}&username={u_q}"
+    )
+    disp_org = (org_name or "").strip() or cfg.get("app_name") or "Interview Portal"
+    subject = f"Technical issue detected — please try again ({disp_org})"
+    html_body = f"""<!doctype html>
+<html>
+<head><meta charset="utf-8"></head>
+<body style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;background:#f8fafc;margin:0;padding:20px;color:#1e293b;">
+  <div style="max-width:560px;margin:0 auto;background:#ffffff;border-radius:12px;overflow:hidden;border:1px solid #e2e8f0;box-shadow:0 4px 16px rgba(0,0,0,0.06);">
+    <div style="background:#dc2626;color:#ffffff;padding:20px 24px;text-align:center;">
+      <h1 style="margin:0;font-size:19px;font-weight:700;">Technical Issue Detected</h1>
+      <p style="margin:6px 0 0;opacity:0.92;font-size:13px;">{html.escape(disp_org)}</p>
+    </div>
+    <div style="padding:24px;">
+      <p style="font-size:15px;margin-top:0;">Hello <strong>{html.escape(candidate_name or username)}</strong>,</p>
+      <p style="font-size:14px;line-height:1.6;color:#334155;">
+        Technical issue detected &mdash; please try again. Your interview was interrupted before it could finish properly.
+      </p>
+      <div style="margin:22px 0;text-align:center;">
+        <a href="{html.escape(resume_url)}" style="display:inline-block;background:#2563eb;color:#ffffff !important;padding:13px 26px;border-radius:8px;font-weight:700;text-decoration:none;font-size:15px;">
+          Click here to resume
+        </a>
+      </div>
+      <p style="font-size:12px;color:#64748b;margin:0;line-height:1.5;">
+        If the button does not work, copy and open this link in your browser:<br />
+        <a href="{html.escape(resume_url)}" style="color:#2563eb;word-break:break-all;">{html.escape(resume_url)}</a>
+      </p>
+    </div>
+  </div>
+</body>
+</html>"""
+    plain_body = (
+        f"Hello {candidate_name or username},\n\n"
+        "Technical issue detected - please try again.\n"
+        "Your interview was interrupted before finishing.\n\n"
+        f"Click here to resume: {resume_url}\n"
+    )
+    return await send_email_async(
+        to_email=to_email,
+        subject=subject,
+        body=plain_body,
+        html_body=html_body,
+        sender_display=disp_org,
+        reply_to=reply_to,
+    )
+
+
 async def send_student_credentials_email_async(
     to_email: str,
     candidate_name: str,

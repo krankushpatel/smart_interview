@@ -164,20 +164,37 @@ def submit_question_answer(
     answer: str,
     answered_count: int,
     next_question_index: int,
+    question_order: Optional[int] = None,
+    allow_finalized_flush: bool = False,
 ) -> Dict[str, Any]:
     """Persist a single question's response to db.submissions and update live_exams progress."""
     session = db.exam_sessions.find_one(
         {"tenant_id": tenant_id, "username": username, "session_id": session_id},
         {"_id": 0, "attempt_number": 1, "status": 1},
     )
-    if session and session.get("status") in ("completed", "terminated", "abandoned", "ended"):
+    sess_status = (session or {}).get("status")
+    is_finalized = sess_status in ("completed", "terminated", "abandoned", "ended")
+    if session and is_finalized and not allow_finalized_flush:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=f"Exam session has already {session.get('status')}.",
+            detail=f"Exam session has already {sess_status}.",
         )
     user = db.users.find_one({"tenant_id": tenant_id, "username": username}, {"_id": 0, "name": 1}) or {}
     now = datetime.now(timezone.utc).isoformat()
+    cleaned_answer = answer.strip()
+    if not cleaned_answer:
+        existing_sub = db.submissions.find_one(
+            {"tenant_id": tenant_id, "username": username, "session_id": session_id, "question_id": question_id},
+            {"_id": 0, "answer": 1},
+        )
+        if existing_sub and str(existing_sub.get("answer") or "").strip():
+            cleaned_answer = str(existing_sub["answer"]).strip()
 
+    resolved_order = (
+        int(question_order)
+        if question_order is not None and int(question_order) > 0
+        else (int(answered_count) if answered_count and int(answered_count) > 0 else None)
+    )
     sub_doc = {
         "tenant_id": tenant_id,
         "username": username,
@@ -185,9 +202,10 @@ def submit_question_answer(
         "session_id": session_id,
         "attempt_number": (session or {}).get("attempt_number", 1),
         "question_id": question_id,
+        **({"question_order": resolved_order} if resolved_order is not None else {}),
         "question_text": question_text,
         "question_category": question_category or "General",
-        "answer": answer.strip(),
+        "answer": cleaned_answer,
         "decision": "Pending Evaluation",
         "submitted_at": now,
     }
@@ -197,11 +215,12 @@ def submit_question_answer(
         upsert=True,
     )
 
-    db.live_exams.update_one(
-        {"tenant_id": tenant_id, "username": username, "session_id": session_id},
-        {"$set": {"answered_count": answered_count, "question_index": next_question_index, "updated_at": now}},
-    )
-    admin_ws_manager.schedule_broadcast(db, tenant_id)
+    if not is_finalized:
+        db.live_exams.update_one(
+            {"tenant_id": tenant_id, "username": username, "session_id": session_id},
+            {"$set": {"answered_count": answered_count, "question_index": next_question_index, "updated_at": now}},
+        )
+        admin_ws_manager.schedule_broadcast(db, tenant_id)
     return {"saved": True, "submitted_at": now}
 
 
@@ -481,6 +500,7 @@ def refund_failed_attempt_if_eligible(
             "tenant_id": tenant_id,
             "username": username,
             "session_id": sid,
+            "status": {"$ne": "terminated"},
             "attempt_refunded": {"$ne": True},
         },
         {

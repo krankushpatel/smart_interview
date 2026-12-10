@@ -70,10 +70,14 @@ export class StudentPage implements OnInit, OnDestroy {
   meetingWarnings = 0;
   meetingWarningMsg = '';
   meetingProctorNotice = '';
+  meetingRoomState: 'preparing' | 'ready' | 'in_progress' | 'completed' | 'terminated' | 'failed' = 'preparing';
+  meetingRoomNotice = '';
 
   private activeStream: MediaStream | null = null;
   private meetingStream: MediaStream | null = null;
   private meetingNoticeSub?: Subscription;
+  private meetingStatusTimer: ReturnType<typeof setInterval> | null = null;
+  private meetingOpenedOnce = false;
   private readyScreenTimer: ReturnType<typeof setInterval> | null = null;
   private readyDisplayBusy = false;
   private onReadyScreenChange = () => {
@@ -697,10 +701,10 @@ export class StudentPage implements OnInit, OnDestroy {
         this.stopReadyDisplayWatch();
         const res = await this.studentService.launchMeeting();
         this.meetingInfo = res;
+        this.meetingRoomState = 'preparing';
+        this.meetingRoomNotice = 'Preparing your interview room. Please stay on this page...';
+        this.meetingOpenedOnce = false;
         this.step = 'meeting-live';
-        if (res?.redirect_url) {
-          window.open(res.redirect_url, '_blank', 'noopener');
-        }
         await this.startMeetingCompanion(res.session_id);
         return;
       }
@@ -796,6 +800,56 @@ export class StudentPage implements OnInit, OnDestroy {
         this.stopMeetingCompanion();
       },
     });
+    this.startMeetingStatusPoll(sessionId);
+  }
+
+  openMeetingWindow(): void {
+    const url = this.meetingInfo?.redirect_url;
+    if (!url) return;
+    this.meetingOpenedOnce = true;
+    window.open(url, '_blank', 'noopener');
+  }
+
+  private startMeetingStatusPoll(sessionId: string): void {
+    this.stopMeetingStatusPoll();
+    const checkOnce = async () => {
+      try {
+        const res = await this.studentService.getMeetingSessionStatus(sessionId);
+        const st = (res?.state || 'preparing') as typeof this.meetingRoomState;
+        this.meetingRoomState = st;
+        if (res?.join_url && this.meetingInfo) {
+          this.meetingInfo = { ...this.meetingInfo, redirect_url: res.join_url };
+        }
+        if (st === 'ready' || st === 'in_progress') {
+          this.meetingRoomNotice = this.meetingOpenedOnce
+            ? `Your ${this.providerLabel} interview is active. Keep this tab open.`
+            : `Your ${this.providerLabel} room is ready. Click Open below to start.`;
+        } else if (st === 'failed') {
+          this.meetingRoomNotice = '';
+          this.meetingWarningMsg = res?.message || 'Technical issue detected — please try again.';
+          this.stopMeetingStatusPoll();
+        } else if (st === 'terminated') {
+          this.meetingWarningMsg = res?.message || 'Your interview session has ended.';
+          this.stopMeetingCompanion();
+        } else if (st === 'completed') {
+          this.meetingRoomNotice = res?.message || 'Your interview has been completed.';
+          this.stopMeetingStatusPoll();
+        }
+      } catch {
+        /* ignore transient network poll errors */
+      }
+    };
+    void checkOnce();
+    this.meetingStatusTimer = setInterval(() => {
+      void checkOnce();
+    }, 2000);
+  }
+
+  private stopMeetingStatusPoll(): void {
+    if (this.meetingStatusTimer) {
+      clearInterval(this.meetingStatusTimer);
+      this.meetingStatusTimer = null;
+    }
   }
 
   exitMeetingCompanion(): void {
@@ -810,6 +864,7 @@ export class StudentPage implements OnInit, OnDestroy {
   }
 
   private stopMeetingCompanion(): void {
+    this.stopMeetingStatusPoll();
     this.proctor.stop();
     this.meetingNoticeSub?.unsubscribe();
     this.meetingNoticeSub = undefined;

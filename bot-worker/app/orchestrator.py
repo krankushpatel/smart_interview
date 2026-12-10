@@ -30,6 +30,7 @@ class QuestionAnswerRecord:
     question_text: str
     category: str
     status: str
+    question_order: int = 0
     answer: str = ""
     word_count: int = 0
     duration_sec: int = 0
@@ -91,6 +92,7 @@ class InterviewOrchestrator:
         on_event_cb: Optional[Callable[[Dict[str, Any]], Awaitable[None]]] = None,
         on_frame_cb: Optional[Callable[[str, str], Awaitable[None]]] = None,
         on_webrtc_cb: Optional[Callable[[Dict[str, Any]], Awaitable[None]]] = None,
+        on_audio_pcm_cb: Optional[Callable[[str, int, Optional[str]], Awaitable[Optional[Dict[str, Any]]]]] = None,
     ) -> None:
         self.tenant_id = tenant_id
         self.username = username
@@ -101,6 +103,7 @@ class InterviewOrchestrator:
         self.config = config
         self.on_event_cb = on_event_cb
         self.on_webrtc_cb = on_webrtc_cb
+        self.on_audio_pcm_cb = on_audio_pcm_cb
 
         self.questions: List[InterviewQuestion] = [
             InterviewQuestion(
@@ -125,12 +128,16 @@ class InterviewOrchestrator:
             expected_descriptors=expected_descriptors,
             on_frame_cb=on_frame_cb,
             on_webrtc_signal_cb=on_webrtc_cb,
+            on_audio_pcm_cb=self._on_candidate_audio_pcm,
         )
         self.adapter: Optional[BasePlatformAdapter] = None
         self._abort_requested = False
         self._last_identity_seq = 0
         self._last_identity_warn_ts = 0.0
         self._last_multi_face_warn_ts = 0.0
+        self._last_voice_warn_ts = 0.0
+        self._pcm_first_logged = False
+        self._pcm_upload_lock = asyncio.Lock()
         self._face_missing_since = 0.0
         self._face_missing_streak = 0
         self._last_face_warn_ts = 0.0
@@ -142,9 +149,9 @@ class InterviewOrchestrator:
         self._abort_requested = True
 
     async def force_abort_now(self) -> None:
-        """Signal abort first so run() unwinds cleanly without crashing on a closed page."""
+        """Signal abort first so run() unwinds, flushes saved answers/recordings, and closes cleanly."""
         self._abort_requested = True
-        for _ in range(15):
+        for _ in range(45):
             if self.status in ("completed", "failed", "aborted", "no_show") or self.worker.page is None:
                 return
             await asyncio.sleep(0.2)
@@ -152,6 +159,42 @@ class InterviewOrchestrator:
             await self.worker.stop()
         except Exception:
             pass
+
+    def _pad_remaining_questions(self, records: List[QuestionAnswerRecord]) -> None:
+        """Fill unasked questions as skipped in exact interview serial order."""
+        seen_orders = {r.question_order for r in records if r.question_order > 0}
+        seen_ids = {r.question_id for r in records}
+        for q_idx, q in enumerate(self.questions):
+            q_order = q_idx + 1
+            if q_order in seen_orders or (not seen_orders and q.question_id in seen_ids):
+                continue
+            records.append(
+                QuestionAnswerRecord(
+                    question_id=q.question_id,
+                    question_text=q.text,
+                    category=q.category,
+                    status="skipped",
+                    question_order=q_order,
+                )
+            )
+
+    @staticmethod
+    def _serialize_records(records: List[QuestionAnswerRecord]) -> List[Dict[str, Any]]:
+        ordered = sorted(
+            records,
+            key=lambda r: (0, r.question_order) if r.question_order > 0 else (1, r.question_id),
+        )
+        return [
+            {
+                "question_order": r.question_order or (idx + 1),
+                "question_id": r.question_id,
+                "question_text": r.question_text,
+                "category": r.category,
+                "answer": r.answer,
+                "status": r.status,
+            }
+            for idx, r in enumerate(ordered)
+        ]
 
     async def send_proctor_chat(self, text: str) -> bool:
         """Allow Admin Live View ('Talk to Student') to post an immediate chat alert into the call."""
@@ -185,6 +228,48 @@ class InterviewOrchestrator:
             except Exception:
                 pass
 
+    async def _on_candidate_audio_pcm(self, pcm_b64: str, sample_rate: int) -> None:
+        """Forward live meeting audio PCM to backend voice monitor and surface warnings/termination."""
+        if self.status != "in_progress" or self._abort_requested or not self.on_audio_pcm_cb:
+            return
+        async with self._pcm_upload_lock:
+            if self.status != "in_progress" or self._abort_requested:
+                return
+            try:
+                snap = await self.worker.get_latest_snapshot()
+                res = await self.on_audio_pcm_cb(pcm_b64, sample_rate, snap)
+                if not self._pcm_first_logged:
+                    self._pcm_first_logged = True
+                    log.info("[Orchestrator:%s] Live meeting PCM stream active (sr=%s).", self.session_id, sample_rate)
+            except Exception as exc:
+                log.warning("[Orchestrator:%s] Live audio PCM check failed: %s", self.session_id, exc)
+                return
+            if not isinstance(res, dict):
+                return
+            alerts = res.get("alerts") or []
+            now = time.monotonic()
+            if alerts and self.adapter and (self._last_voice_warn_ts == 0.0 or now - self._last_voice_warn_ts >= 12.0):
+                self._last_voice_warn_ts = now
+                for alert in alerts:
+                    ev = str(alert.get("event") or "")
+                    if ev == "voice_mismatch":
+                        await self.adapter.send_chat(
+                            "⚠️ Voice mismatch detected. Only the registered candidate may speak during this interview."
+                        )
+                        break
+                    if ev == "multiple_speakers_detected":
+                        await self.adapter.send_chat(
+                            "⚠️ Multiple speakers detected in audio. Please ensure nobody else is speaking nearby."
+                        )
+                        break
+            if res.get("should_terminate"):
+                log.warning("[Orchestrator:%s] Terminated by backend voice/speaker proctoring.", self.session_id)
+                if self.adapter:
+                    await self.adapter.send_chat(
+                        "⛔ Interview terminated: maximum voice/speaker proctoring warnings exceeded."
+                    )
+                self.request_abort()
+
     async def run(self) -> InterviewResult:
         started_at = time.time()
         audio_dir = self.config.audio_dir / self.tenant_id / self.session_id
@@ -197,7 +282,7 @@ class InterviewOrchestrator:
         aud_path = self.config.uploads_dir / aud_rel
 
         records: List[QuestionAnswerRecord] = []
-        pending_stt: List[tuple[QuestionAnswerRecord, asyncio.Task[TranscriptionResult]]] = []
+        pending_answer_tasks: List[asyncio.Task[None]] = []
         final_status = "completed"
         err_msg: Optional[str] = None
 
@@ -241,6 +326,7 @@ class InterviewOrchestrator:
             self._screen_share_active = shared
             await self.adapter.open_chat()
             await self.worker.start_screencast_stream()
+            await self._emit({"event": "status", "status": "waiting_for_candidate"})
             await self._emit_webrtc({"type": "peer-status", "role": "bot", "status": "online", "username": self.username})
 
             if not await self._wait_for_candidate():
@@ -291,6 +377,7 @@ class InterviewOrchestrator:
             await asyncio.sleep(min(8.0, float(self.config.ready_buffer_sec)))
 
             self.status = "in_progress"
+            await self.worker.start_live_pcm_stream()
             await self._emit({"event": "status", "status": "in_progress"})
             await self.adapter.read_new_messages()
 
@@ -311,12 +398,15 @@ class InterviewOrchestrator:
                 )
                 await self.adapter.send_chat(f"Question {idx + 1} of {total} ({q.category}):\n{q.text}\n\nType /submit when done or /skip to skip.")
                 q_start = time.time()
+                await self.worker.start_live_pcm_stream()
                 await self.worker.start_audio_segment(idx)
                 outcome = await self._wait_question_outcome(idx, q, q_start)
                 elapsed = max(1, int(round(time.time() - q_start)))
 
+                # Do not transcribe an incomplete current question if the candidate directly cut/left the call.
                 q_audio = audio_dir / f"q{idx + 1}.webm"
-                stop_info = await self.worker.stop_audio_segment(save_path=q_audio if outcome != "skipped" else None)
+                should_save_audio = outcome not in ("skipped", "disconnected")
+                stop_info = await self.worker.stop_audio_segment(save_path=q_audio if should_save_audio else None)
                 saved_audio = stop_info.get("saved_path")
                 voiced_frames = stop_info.get("voicedFrames")
                 max_rms = float(stop_info.get("maxRms") or 0)
@@ -325,32 +415,61 @@ class InterviewOrchestrator:
                     and int(voiced_frames) == 0
                     and max_rms < 0.016
                 )
+                rec_status = "skipped" if outcome == "disconnected" else outcome
                 rec = QuestionAnswerRecord(
                     question_id=q.question_id,
                     question_text=q.text,
                     category=q.category,
-                    status=outcome,
+                    status=rec_status,
+                    question_order=idx + 1,
                     duration_sec=elapsed,
                     audio_path=saved_audio,
                 )
                 records.append(rec)
-                if outcome in ("submitted", "auto_submitted", "ended") and saved_audio and not noise_only_audio:
-                    pending_stt.append((rec, asyncio.create_task(self.transcriber.transcribe_file(Path(saved_audio)))))
+
+                async def _finalize_and_emit_question(
+                    target_rec: QuestionAnswerRecord = rec,
+                    audio_file_path: Optional[str] = saved_audio,
+                    should_stt: bool = (outcome in ("submitted", "auto_submitted", "ended") and not noise_only_audio),
+                    answered_idx: int = idx + 1,
+                ) -> None:
+                    if should_stt and audio_file_path:
+                        try:
+                            tr = await asyncio.wait_for(
+                                self.transcriber.transcribe_file(Path(audio_file_path)),
+                                timeout=60.0,
+                            )
+                            target_rec.answer = tr.text
+                            target_rec.word_count = tr.word_count
+                        except Exception as exc:
+                            log.warning("[Orchestrator:%s] Q%s live STT failed: %s", self.session_id, answered_idx, exc)
+                    await self._emit(
+                        {
+                            "event": "question_answer",
+                            "question_order": target_rec.question_order,
+                            "question_id": target_rec.question_id,
+                            "question_text": target_rec.question_text,
+                            "category": target_rec.category,
+                            "answer": target_rec.answer,
+                            "status": target_rec.status,
+                            "answered_count": answered_idx,
+                            "total_questions": total,
+                        }
+                    )
+
+                if outcome != "disconnected":
+                    pending_answer_tasks.append(asyncio.create_task(_finalize_and_emit_question()))
 
                 if outcome == "ended":
                     await self.adapter.send_chat("Interview ended. Generating evaluation...")
                     break
                 if outcome == "disconnected":
-                    rec.status = "auto_submitted"
                     break
                 if idx + 1 < total and not self._abort_requested:
                     await self.worker.show_transition(f"Question {idx + 1} Recorded", "Loading next question...")
                     await asyncio.sleep(2.0)
 
-            seen_ids = {r.question_id for r in records}
-            for q in self.questions:
-                if q.question_id not in seen_ids:
-                    records.append(QuestionAnswerRecord(q.question_id, q.text, q.category, "skipped"))
+            self._pad_remaining_questions(records)
 
             if not self._abort_requested and self.worker.page is not None and await self.adapter.is_in_call():
                 await self.worker.show_completed(self.candidate_name)
@@ -382,13 +501,8 @@ class InterviewOrchestrator:
             if not self._abort_requested and self.worker.page is not None and await self.adapter.is_in_call():
                 await self.adapter.leave()
 
-            for rec, task in pending_stt:
-                try:
-                    tr = await asyncio.wait_for(task, timeout=60.0)
-                    rec.answer = tr.text
-                    rec.word_count = tr.word_count
-                except Exception:
-                    pass
+            if pending_answer_tasks:
+                await asyncio.gather(*pending_answer_tasks, return_exceptions=True)
 
             if self._abort_requested:
                 final_status = "aborted"
@@ -416,19 +530,22 @@ class InterviewOrchestrator:
                 "screen_file": saved_screen_rel,
                 "screen_size_mb": screen_size_mb,
                 "duration_sec": int(max(1, result.finished_at - result.started_at)),
-                "answers": [
-                    {
-                        "question_id": r.question_id,
-                        "question_text": r.question_text,
-                        "category": r.category,
-                        "answer": r.answer,
-                        "status": r.status,
-                    }
-                    for r in records
-                ],
+                "answers": self._serialize_records(records),
             })
             return result
         except Exception as exc:
+            if pending_answer_tasks:
+                try:
+                    await asyncio.wait_for(asyncio.gather(*pending_answer_tasks, return_exceptions=True), timeout=15.0)
+                except Exception:
+                    pass
+            has_prior_records = any(bool((r.answer or "").strip()) or r.status in ("submitted", "auto_submitted", "ended") for r in records)
+            if has_prior_records:
+                self._pad_remaining_questions(records)
+                serialized_partial = self._serialize_records(records)
+            else:
+                serialized_partial = []
+
             if self._abort_requested:
                 self.status = "aborted"
                 await self._emit({
@@ -436,9 +553,9 @@ class InterviewOrchestrator:
                     "status": "aborted",
                     "failure_code": "aborted",
                     "reason": "Interview session stopped.",
-                    "answers": [],
+                    "answers": serialized_partial,
                 })
-                return InterviewResult(self.tenant_id, self.username, self.session_id, self.candidate_name, self.provider, "aborted", error="Interview session stopped.", started_at=started_at, finished_at=time.time())
+                return InterviewResult(self.tenant_id, self.username, self.session_id, self.candidate_name, self.provider, "aborted", answers=records if has_prior_records else [], error="Interview session stopped.", started_at=started_at, finished_at=time.time())
             log.exception("[Orchestrator:%s] Fatal error", self.session_id)
             self.status = "failed"
             err_msg = str(exc)
@@ -448,10 +565,11 @@ class InterviewOrchestrator:
                 "failure_code": "bot_crash",
                 "reason": err_msg,
                 "error": err_msg,
-                "answers": [],
+                "answers": serialized_partial,
             })
-            return InterviewResult(self.tenant_id, self.username, self.session_id, self.candidate_name, self.provider, "failed", error=err_msg, started_at=started_at, finished_at=time.time())
+            return InterviewResult(self.tenant_id, self.username, self.session_id, self.candidate_name, self.provider, "failed", answers=records if has_prior_records else [], error=err_msg, started_at=started_at, finished_at=time.time())
         finally:
+            await self.worker.stop_live_pcm_stream()
             await self._emit_webrtc({"type": "peer-status", "role": "bot", "status": "offline", "username": self.username})
             await self.worker.stop()
 
@@ -584,6 +702,7 @@ class InterviewOrchestrator:
                     left_since = 0.0
 
                 await self._check_face_presence(now)
+                await self.worker.start_live_pcm_stream()
 
             if now - last_share_check >= 15.0:
                 last_share_check = now
@@ -645,17 +764,6 @@ class InterviewOrchestrator:
             self._last_identity_seq = payload["seq"]
 
             face_count = int(payload.get("faceCount") or (2 if payload.get("multipleFaces") else (1 if payload.get("hasFace", True) else 0)))
-            if payload.get("multipleFaces") or face_count > 1:
-                self._face_missing_since = 0.0
-                self._face_missing_streak = 0
-                await self._emit_multi_face(
-                    now,
-                    face_count=face_count,
-                    detail=f"Multiple faces detected ({face_count} faces, source={payload.get('context', 'unknown')})",
-                    snapshot_b64=payload.get("snapshotB64"),
-                )
-                continue
-
             if payload.get("hasFace") is False or face_count == 0:
                 continue
 
@@ -677,6 +785,18 @@ class InterviewOrchestrator:
                     })
                     if self.adapter:
                         await self.adapter.send_chat("⚠️ Identity mismatch detected. Registered candidate must remain on camera.")
+                continue
+
+            if payload.get("multipleFaces") or face_count > 1:
+                self._face_missing_since = 0.0
+                self._face_missing_streak = 0
+                await self._emit_multi_face(
+                    now,
+                    face_count=face_count,
+                    detail=f"Multiple faces detected ({face_count} faces, source={payload.get('context', 'unknown')})",
+                    snapshot_b64=payload.get("snapshotB64"),
+                )
+                continue
 
     async def _check_face_presence(self, now: float) -> None:
         st = await self.worker.get_candidate_video_status()

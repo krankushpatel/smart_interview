@@ -320,10 +320,10 @@
     </div>
 
     <div class="permission-notice" *ngIf="scheduledProvider !== 'web_portal'">
-      <div class="perm-icon">🤖</div>
+      <div class="perm-icon">🎥</div>
       <div>
-        <strong>AI Interview Bot Companion</strong>
-        <p>The bot joins {{ providerLabel }} automatically and conducts + records the interview. Keep this companion tab open for live proctoring.</p>
+        <strong>Automated Interview Session</strong>
+        <p>Your interviewer joins {{ providerLabel }} automatically and conducts + records the interview. Keep this companion tab open for live proctoring.</p>
       </div>
     </div>
 
@@ -336,7 +336,7 @@
         [disabled]="busy || (scheduledProvider === 'web_portal' && !proctor.isMobileDevice() && (portalDisplayBlocked || portalDisplayUnsupported))"
         (click)="launchPortalExam()"
       >
-        {{ busy ? 'Launching...' : (scheduledProvider === 'web_portal' ? 'Start Web Portal Exam →' : 'Launch ' + providerLabel + ' & Start Bot →') }}
+        {{ busy ? 'Starting Interview...' : (scheduledProvider === 'web_portal' ? 'Start Web Portal Exam →' : 'Start Interview in ' + providerLabel + ' →') }}
       </button>
     </div>
   </div>
@@ -345,23 +345,46 @@
   <div class="portal-card wide-card" *ngIf="step === 'meeting-live' && meetingInfo">
     <div class="head-row">
       <div>
-        <div class="status-badge ok">{{ providerLabel }} Session Active</div>
-        <h2>Interview Running in {{ providerLabel }}</h2>
+        <div
+          class="status-badge"
+          [class.ok]="meetingRoomState === 'ready' || meetingRoomState === 'in_progress' || meetingRoomState === 'completed'"
+          [class.warn]="meetingRoomState === 'preparing'"
+          [class.err]="meetingRoomState === 'failed' || meetingRoomState === 'terminated'"
+        >
+          {{
+            meetingRoomState === 'preparing' ? 'Preparing Room...' :
+            meetingRoomState === 'ready' ? providerLabel + ' Ready' :
+            meetingRoomState === 'in_progress' ? providerLabel + ' Active' :
+            meetingRoomState === 'completed' ? 'Interview Completed' :
+            meetingRoomState === 'failed' ? 'Technical Issue Detected' : 'Session Ended'
+          }}
+        </div>
+        <h2>{{ meetingRoomState === 'preparing' ? 'Connecting Your ' + providerLabel + ' Room' : 'Interview in ' + providerLabel }}</h2>
       </div>
-      <span class="status-badge" [class.ok]="meetingInfo.bot_dispatched" [class.warn]="!meetingInfo.bot_dispatched">
-        {{ meetingInfo.bot_dispatched ? 'AI Interview Bot Dispatched' : 'Bot Dispatch Pending' }}
+      <span
+        class="status-badge"
+        [class.ok]="meetingRoomState === 'ready' || meetingRoomState === 'in_progress' || meetingRoomState === 'completed'"
+        [class.warn]="meetingRoomState === 'preparing'"
+        [class.err]="meetingRoomState === 'failed' || meetingRoomState === 'terminated'"
+      >
+        {{
+          meetingRoomState === 'preparing' ? 'Please Wait...' :
+          meetingRoomState === 'failed' ? 'Try Again' :
+          meetingRoomState === 'completed' ? 'Completed ✓' :
+          meetingRoomState === 'terminated' ? 'Ended' : 'Room Ready ✓'
+        }}
       </span>
     </div>
 
-    <p class="sub">
-      Your {{ providerLabel }} interview window is active and monitored live. Keep this companion tab open until the interview concludes.
+    <p class="sub" *ngIf="meetingRoomState !== 'failed'">
+      {{ meetingRoomNotice || ('Keep this companion tab open until the interview concludes.') }}
     </p>
 
     <div class="msg-ok" *ngIf="meetingProctorNotice" style="margin-bottom: 12px;">
       <strong>Proctor Message:</strong> {{ meetingProctorNotice }}
     </div>
     <div class="msg-err" *ngIf="meetingWarningMsg">{{ meetingWarningMsg }}</div>
-    <div class="msg-err" *ngIf="meetingInfo.bot_error">Bot notice: {{ meetingInfo.bot_error }}</div>
+    <div class="msg-err" *ngIf="meetingRoomState === 'preparing' && meetingInfo.bot_error">Session notice: {{ meetingInfo.bot_error }}</div>
 
     <div class="schedule-card">
       <div class="sched-row">
@@ -383,16 +406,17 @@
     </div>
 
     <div class="actions spread">
-      <button type="button" class="btn-secondary" (click)="exitMeetingCompanion()">Back &amp; Refresh Status</button>
-      <a
-        *ngIf="meetingInfo.redirect_url"
-        [href]="meetingInfo.redirect_url"
-        target="_blank"
-        rel="noopener"
+      <button type="button" class="btn-secondary" (click)="exitMeetingCompanion()">
+        {{ meetingRoomState === 'failed' ? 'Click here to resume →' : 'Back & Refresh Status' }}
+      </button>
+      <button
+        *ngIf="(meetingRoomState === 'ready' || meetingRoomState === 'in_progress') && meetingInfo.redirect_url"
+        type="button"
+        (click)="openMeetingWindow()"
         class="btn-primary link-btn"
       >
         Open {{ providerLabel }} Window ↗
-      </a>
+      </button>
     </div>
   </div>
 

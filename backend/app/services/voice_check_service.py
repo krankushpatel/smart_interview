@@ -1,8 +1,10 @@
 """Strict voice-check phrase matching and Deepgram WAV verification helpers."""
 from __future__ import annotations
 
+import asyncio
 import re
-from typing import Any, Dict, List
+from typing import Any, Callable, Dict, List, Optional
+from fastapi import HTTPException, status
 import httpx
 
 
@@ -310,3 +312,107 @@ async def transcribe_voice_check_with_deepgram(
     if not alts:
         return ""
     return str((alts[0] or {}).get("transcript") or "").strip()
+
+
+async def verify_and_enroll_voice_sample(
+    *,
+    db: Any,
+    tenant_id: str,
+    username: str,
+    audio_bytes: bytes,
+    student_name: str,
+    session_id: str = "",
+    spoken_transcript: str = "",
+    is_mobile: bool = False,
+    stt_source: str = "",
+    require_enrolled: bool = False,
+    get_settings_fn: Optional[Callable[[], Dict[str, Any]]] = None,
+    transcribe_fn: Optional[Callable[..., Any]] = None,
+    enroll_fn: Optional[Callable[..., Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """Validate audio payload, verify required spoken phrase (Deepgram or live transcript), and enroll voiceprint."""
+    if not audio_bytes:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Audio sample is empty.")
+    if len(audio_bytes) > 10 * 1024 * 1024:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail="Audio sample exceeds 10 MB limit.",
+        )
+
+    if get_settings_fn is None:
+        from app.services.platform_settings import get_effective_settings as get_settings_fn
+    if transcribe_fn is None:
+        transcribe_fn = transcribe_voice_check_with_deepgram
+    if enroll_fn is None:
+        from app.services.speaker_monitor_service import enroll_student_voice as enroll_fn
+
+    eff = await asyncio.to_thread(get_settings_fn)
+    stt_provider = str(eff.get("stt_provider") or "deepgram").strip().lower()
+    dg_key = str(eff.get("deepgram_api_key") or "").strip()
+
+    verified_transcript = (spoken_transcript or "").strip()
+    if stt_provider == "deepgram" and dg_key:
+        dg_model = str(eff.get("deepgram_model") or "nova-3").strip()
+        dg_lang = str(eff.get("deepgram_language") or "en").strip() or "en"
+        try:
+            dg_transcript = await transcribe_fn(
+                audio_bytes,
+                dg_key=dg_key,
+                dg_model=dg_model,
+                dg_lang=dg_lang,
+                timeout_sec=8.0,
+            )
+        except VoiceCheckNetworkError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Internet connection is too slow or unavailable for speech verification. Please check your connection and try again.",
+            ) from exc
+
+        if not dg_transcript:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="No clear speech detected in your microphone recording. Please read the sentence clearly and try again.",
+            )
+        verified_transcript = dg_transcript
+        check = verify_voice_check_transcript(dg_transcript, student_name, is_mobile=bool(is_mobile))
+        if not check.get("verified"):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"{check['detail']} (Heard: \"{dg_transcript}\")",
+            )
+    else:
+        if not verified_transcript:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Speech verification transcript is missing. Please check your microphone and internet connection.",
+            )
+        check = verify_voice_check_transcript(verified_transcript, student_name, is_mobile=bool(is_mobile))
+        if not check.get("verified"):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"{check['detail']} (Heard: \"{verified_transcript}\")",
+            )
+
+    res = await asyncio.to_thread(
+        enroll_fn,
+        db,
+        tenant_id,
+        username,
+        audio_bytes,
+        session_id=session_id.strip() or None,
+    )
+    if require_enrolled and not res.get("enrolled"):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=res.get("reason")
+            or "Voice sample was too short or unclear to build a voiceprint. Please read the sentence clearly and try again.",
+        )
+
+    return {
+        "success": True,
+        "verified": True,
+        "transcript": verified_transcript,
+        "verification_mode": check.get("mode", "strict_web"),
+        "stt_source": stt_source or ("deepgram" if dg_key else "web_speech"),
+        **res,
+    }

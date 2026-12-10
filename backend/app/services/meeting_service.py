@@ -33,26 +33,145 @@ def bot_internal_secret() -> str:
 
 
 FACE_PAGE_TOKEN_TTL_SEC = max(300, int(os.getenv("FACE_PAGE_TOKEN_TTL_SEC", "86400")))
+VOICE_PAGE_TOKEN_TTL_SEC = max(300, int(os.getenv("VOICE_PAGE_TOKEN_TTL_SEC", "1800")))
+VOICE_PASS_TOKEN_TTL_SEC = max(120, int(os.getenv("VOICE_PASS_TOKEN_TTL_SEC", "900")))
+SESSION_ROOM_TOKEN_TTL_SEC = max(600, int(os.getenv("SESSION_ROOM_TOKEN_TTL_SEC", "10800")))
 
 
-def sign_face_page_token(tenant_id: str, username: str, ttl_sec: Optional[int] = None) -> str:
-    ttl = max(60, int(ttl_sec if ttl_sec is not None else FACE_PAGE_TOKEN_TTL_SEC))
+def _sign_scoped_token(
+    scope: str,
+    tenant_id: str,
+    username: str,
+    ttl_sec: int,
+    nonce: str = "",
+) -> str:
+    """Sign an expiring HMAC-SHA256 token scoped to a tenant/candidate pair."""
+    ttl = max(60, int(ttl_sec))
     exp_ts = int(time.time()) + ttl
-    payload = f"face-reg:{tenant_id}:{username}:{exp_ts}"
+    payload = f"{scope}:{tenant_id}:{username}:{nonce}:{exp_ts}" if nonce else f"{scope}:{tenant_id}:{username}:{exp_ts}"
     sig = hmac.new(settings.jwt_secret_key.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256).hexdigest()
-    return f"{exp_ts}.{sig}"
+    return f"{exp_ts}.{nonce}.{sig}" if nonce else f"{exp_ts}.{sig}"
 
 
-def verify_face_page_token(tenant_id: str, username: str, token: str) -> bool:
-    raw = (token or "").strip()
-    exp_str, sep, sig = raw.partition(".")
-    if not sep or not exp_str.isdigit() or not sig:
+def _verify_scoped_token(
+    scope: str,
+    tenant_id: str,
+    username: str,
+    token: str,
+    *,
+    require_nonce: bool = False,
+    expected_nonce: Optional[str] = None,
+) -> bool:
+    """Verify an expiring scoped HMAC token and optional single-use nonce."""
+    parts = (token or "").strip().split(".")
+    if require_nonce:
+        if len(parts) != 3:
+            return False
+        exp_str, nonce, sig = parts
+        if not nonce or not expected_nonce or not hmac.compare_digest(str(expected_nonce), nonce):
+            return False
+    else:
+        if len(parts) != 2:
+            return False
+        exp_str, sig = parts
+        nonce = ""
+    if not exp_str.isdigit() or not sig:
         return False
     if int(time.time()) > int(exp_str):
         return False
-    payload = f"face-reg:{tenant_id}:{username}:{exp_str}"
+    payload = f"{scope}:{tenant_id}:{username}:{nonce}:{exp_str}" if nonce else f"{scope}:{tenant_id}:{username}:{exp_str}"
     expected_sig = hmac.new(settings.jwt_secret_key.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256).hexdigest()
     return hmac.compare_digest(expected_sig, sig)
+
+
+def sign_face_page_token(tenant_id: str, username: str, ttl_sec: Optional[int] = None) -> str:
+    return _sign_scoped_token(
+        "face-reg",
+        tenant_id,
+        username,
+        ttl_sec if ttl_sec is not None else FACE_PAGE_TOKEN_TTL_SEC,
+    )
+
+
+def verify_face_page_token(tenant_id: str, username: str, token: str) -> bool:
+    return _verify_scoped_token("face-reg", tenant_id, username, token)
+
+
+def sign_voice_page_token(tenant_id: str, username: str, ttl_sec: Optional[int] = None) -> str:
+    """Sign a short-lived token authorizing standalone pre-join voice enrollment."""
+    return _sign_scoped_token(
+        "voice-reg",
+        tenant_id,
+        username,
+        ttl_sec if ttl_sec is not None else VOICE_PAGE_TOKEN_TTL_SEC,
+    )
+
+
+def verify_voice_page_token(tenant_id: str, username: str, token: str) -> bool:
+    """Validate a pre-join voice enrollment page token."""
+    return _verify_scoped_token("voice-reg", tenant_id, username, token)
+
+
+def sign_voice_pass_token(
+    tenant_id: str,
+    username: str,
+    nonce: str,
+    ttl_sec: Optional[int] = None,
+) -> str:
+    """Sign a per-attempt voice-pass token bound to a server-stored nonce."""
+    return _sign_scoped_token(
+        "voice-pass",
+        tenant_id,
+        username,
+        ttl_sec if ttl_sec is not None else VOICE_PASS_TOKEN_TTL_SEC,
+        nonce=nonce,
+    )
+
+
+def verify_voice_pass_token(
+    tenant_id: str,
+    username: str,
+    token: str,
+    expected_nonce: Optional[str] = None,
+) -> bool:
+    """Validate a per-attempt voice-pass token against the candidate's active nonce."""
+    return _verify_scoped_token(
+        "voice-pass",
+        tenant_id,
+        username,
+        token,
+        require_nonce=True,
+        expected_nonce=expected_nonce,
+    )
+
+
+def sign_session_room_token(
+    tenant_id: str,
+    username: str,
+    session_id: str,
+    ttl_sec: Optional[int] = None,
+) -> str:
+    """Sign an expiring token authorizing the pre-join waiting room & live status monitor."""
+    clean_sid = (session_id or "").strip()
+    return _sign_scoped_token(
+        f"session-room:{clean_sid}",
+        tenant_id,
+        username,
+        ttl_sec if ttl_sec is not None else SESSION_ROOM_TOKEN_TTL_SEC,
+    )
+
+
+def verify_session_room_token(
+    tenant_id: str,
+    username: str,
+    session_id: str,
+    token: str,
+) -> bool:
+    """Validate a pre-join waiting room & status monitor token."""
+    clean_sid = (session_id or "").strip()
+    if not clean_sid:
+        return False
+    return _verify_scoped_token(f"session-room:{clean_sid}", tenant_id, username, token)
 
 
 def normalize_meeting_room_key(provider: str, url: str) -> str:

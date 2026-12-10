@@ -140,6 +140,7 @@ def update_student_record(
     max_attempts: Optional[int] = None,
     is_terminated: Optional[bool] = None,
     reset_face_id: bool = False,
+    reset_voice_id: bool = False,
     reset_attempts: bool = False,
     group_id_provided: bool = False,
     group_id: Optional[str] = None,
@@ -198,6 +199,11 @@ def update_student_record(
         set_fields["face_photo_path"] = ""
         set_fields["face_registered_at"] = ""
     unset_fields: Dict[str, Any] = {}
+    if reset_voice_id:
+        set_fields["voice_registered"] = False
+        set_fields["voice_registered_at"] = ""
+        unset_fields["voice_embedding"] = ""
+        unset_fields["voice_pass_nonce"] = ""
     if preferred_categories is not None:
         set_fields["preferred_categories"] = [c.strip() for c in preferred_categories if c.strip()]
 

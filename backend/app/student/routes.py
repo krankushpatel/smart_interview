@@ -28,9 +28,10 @@ from app.services.timetable_service import resolve_student_timetable
 from app.services.voice_check_service import (
     VoiceCheckNetworkError,
     transcribe_voice_check_with_deepgram,
+    verify_and_enroll_voice_sample,
     verify_voice_check_transcript,
 )
-from app.meetings.routes import prepare_and_dispatch_meeting
+from app.meetings.routes import build_meeting_session_state, prepare_and_dispatch_meeting
 
 router = APIRouter(dependencies=[Depends(require_student)])
 
@@ -61,6 +62,7 @@ class SubmitAnswerPayload(BaseModel):
     answer: str = ""
     answered_count: int = 1
     next_question_index: int = 1
+    question_order: Optional[int] = None
 
 
 class ProctorEventPayload(BaseModel):
@@ -173,76 +175,22 @@ async def student_enroll_voice(
 ):
     """Verify required Voice Check phrase (with Deepgram fallback/check) and enroll candidate voiceprint."""
     raw = await audio.read()
-    if not raw:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Audio sample is empty.")
-    if len(raw) > 10 * 1024 * 1024:
-        raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="Audio sample exceeds 10 MB limit.")
-
     eff_name = (student_name or student.get("name") or student.get("username") or "").strip()
-    eff = await asyncio.to_thread(get_effective_settings)
-    stt_provider = str(eff.get("stt_provider") or "deepgram").strip().lower()
-    dg_key = str(eff.get("deepgram_api_key") or "").strip()
-
-    verified_transcript = spoken_transcript.strip()
-    if stt_provider == "deepgram" and dg_key:
-        dg_model = str(eff.get("deepgram_model") or "nova-3").strip()
-        dg_lang = str(eff.get("deepgram_language") or "en").strip() or "en"
-        try:
-            dg_transcript = await transcribe_voice_check_with_deepgram(
-                raw,
-                dg_key=dg_key,
-                dg_model=dg_model,
-                dg_lang=dg_lang,
-                timeout_sec=8.0,
-            )
-        except VoiceCheckNetworkError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="Internet connection is too slow or unavailable for speech verification. Please check your connection and try again.",
-            ) from exc
-
-        if not dg_transcript:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail="No clear speech detected in your microphone recording. Please read the sentence clearly and try again.",
-            )
-        verified_transcript = dg_transcript
-        check = verify_voice_check_transcript(dg_transcript, eff_name, is_mobile=bool(is_mobile))
-        if not check.get("verified"):
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail=f"{check['detail']} (Heard: \"{dg_transcript}\")",
-            )
-    else:
-        if not verified_transcript:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail="Speech verification transcript is missing. Please check your microphone and internet connection.",
-            )
-        check = verify_voice_check_transcript(verified_transcript, eff_name, is_mobile=bool(is_mobile))
-        if not check.get("verified"):
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail=f"{check['detail']} (Heard: \"{verified_transcript}\")",
-            )
-
-    db = get_db()
-    res = await asyncio.to_thread(
-        enroll_student_voice,
-        db,
-        student["tenant_id"],
-        student["username"],
-        raw,
-        session_id=session_id.strip() or None,
+    return await verify_and_enroll_voice_sample(
+        db=get_db(),
+        tenant_id=student["tenant_id"],
+        username=student["username"],
+        audio_bytes=raw,
+        student_name=eff_name,
+        session_id=session_id,
+        spoken_transcript=spoken_transcript,
+        is_mobile=bool(is_mobile),
+        stt_source=stt_source,
+        require_enrolled=False,
+        get_settings_fn=get_effective_settings,
+        transcribe_fn=transcribe_voice_check_with_deepgram,
+        enroll_fn=enroll_student_voice,
     )
-    return {
-        "success": True,
-        "verified": True,
-        "transcript": verified_transcript,
-        "verification_mode": check.get("mode", "strict_web"),
-        "stt_source": stt_source or ("deepgram" if dg_key else "web_speech"),
-        **res,
-    }
 
 
 @router.post("/verify-face")
@@ -318,6 +266,7 @@ def student_submit_answer(body: SubmitAnswerPayload, student: dict = Depends(req
         answer=body.answer,
         answered_count=body.answered_count,
         next_question_index=body.next_question_index,
+        question_order=body.question_order,
     )
     return {"success": True, **res}
 
@@ -502,6 +451,16 @@ async def student_launch_meeting(student: dict = Depends(require_student)):
         sched_info=sched,
     )
     return {"success": True, **res}
+
+
+@router.get("/meeting-session-status/{session_id}")
+def student_meeting_session_status(session_id: str, student: dict = Depends(require_student)):
+    """Poll room readiness & live technical interruption state from the student companion view."""
+    db = get_db()
+    return {
+        "success": True,
+        **build_meeting_session_state(db, student["tenant_id"], student["username"], session_id),
+    }
 
 
 @router.post("/send-report")
