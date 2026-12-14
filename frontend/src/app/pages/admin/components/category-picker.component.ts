@@ -2,11 +2,12 @@ import { Component, EventEmitter, Input, OnChanges, Output } from '@angular/core
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { CategoryOption } from '../../../services/admin.service';
+import { UiSelectComponent, UiSelectOption } from '../../../components/ui-select/ui-select.component';
 
 @Component({
   selector: 'app-category-picker',
   standalone: true,
-  imports: [CommonModule, FormsModule],
+  imports: [CommonModule, FormsModule, UiSelectComponent],
   template: `
     <div class="picker-wrap">
       <div class="summary-bar">
@@ -30,10 +31,13 @@ import { CategoryOption } from '../../../services/admin.service';
 
       <div class="picker-drawer" *ngIf="expanded">
         <div class="filter-row">
-          <select [(ngModel)]="selectedClass">
-            <option value="">All Classes / Subjects</option>
-            <option *ngFor="let cl of availableClasses" [value]="cl">{{ cl }}</option>
-          </select>
+          <app-ui-select
+            [compact]="true"
+            [(ngModel)]="selectedClass"
+            [options]="availableClasses"
+            [prefixOptions]="classPrefixOptions"
+            placeholder="All Classes / Subjects"
+          ></app-ui-select>
           <input type="text" [(ngModel)]="search" placeholder="Search category..." />
         </div>
 
@@ -90,6 +94,7 @@ export class CategoryPickerComponent implements OnChanges {
   @Output() saveClicked = new EventEmitter<string[]>();
 
   expanded = false;
+  readonly classPrefixOptions: UiSelectOption[] = [{ value: '', label: 'All Classes / Subjects' }];
   selectedClass = '';
   search = '';
   selectedSet = new Set<string>();

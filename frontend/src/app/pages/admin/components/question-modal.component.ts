@@ -3,12 +3,13 @@ import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { AdminService, GroupRow, QuestionRow } from '../../../services/admin.service';
 import { AuthService } from '../../../services/auth.service';
+import { UiSelectComponent } from '../../../components/ui-select/ui-select.component';
 import { environment } from '../../../../environments/environment';
 
 @Component({
   selector: 'app-question-modal',
   standalone: true,
-  imports: [CommonModule, FormsModule],
+  imports: [CommonModule, FormsModule, UiSelectComponent],
   template: `
     <div class="modal-backdrop" *ngIf="open" (click)="closed.emit()">
       <div class="modal-box" (click)="$event.stopPropagation()">
@@ -58,11 +59,7 @@ import { environment } from '../../../../environments/environment';
             <!-- Difficulty -->
             <div class="field">
               <label>Difficulty</label>
-              <select [(ngModel)]="difficulty">
-                <option value="Easy">Easy</option>
-                <option value="Medium">Medium</option>
-                <option value="Hard">Hard</option>
-              </select>
+              <app-ui-select [(ngModel)]="difficulty" [options]="difficultyOptions"></app-ui-select>
             </div>
 
             <!-- Searchable Class / Subject Dropdown -->
@@ -300,6 +297,7 @@ export class QuestionModalComponent implements OnChanges {
   private auth = inject(AuthService);
 
   mode: 'single' | 'bulk' = 'single';
+  readonly difficultyOptions = ['Easy', 'Medium', 'Hard'];
   qText = '';
   category = 'General';
   className = 'General';

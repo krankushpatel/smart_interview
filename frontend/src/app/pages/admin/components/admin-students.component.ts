@@ -12,6 +12,7 @@ import { ScheduleModalComponent } from './schedule-modal.component';
 import { QuestionModalComponent } from './question-modal.component';
 import { AdminQuestionsComponent } from './admin-questions.component';
 import { ResetFilterButtonComponent } from './reset-filter-button.component';
+import { UiSelectComponent, UiSelectOption } from '../../../components/ui-select/ui-select.component';
 
 @Component({
   selector: 'app-admin-students',
@@ -29,6 +30,7 @@ import { ResetFilterButtonComponent } from './reset-filter-button.component';
     QuestionModalComponent,
     AdminQuestionsComponent,
     ResetFilterButtonComponent,
+    UiSelectComponent,
   ],
   template: `
     <div class="panel">
@@ -64,10 +66,16 @@ import { ResetFilterButtonComponent } from './reset-filter-button.component';
 
         <div class="bulk-bar" *ngIf="selectedUsernames.size > 0">
           <span>{{ selectedUsernames.size }} selected</span>
-          <select [(ngModel)]="assignGroupId" class="inline-select">
-            <option value="">Choose group...</option>
-            <option *ngFor="let g of groups" [value]="g.group_id">{{ g.name }}</option>
-          </select>
+          <app-ui-select
+            class="inline-select"
+            [compact]="true"
+            [(ngModel)]="assignGroupId"
+            [options]="groups"
+            optionValueKey="group_id"
+            optionLabelKey="name"
+            [prefixOptions]="assignGroupPrefixOptions"
+            placeholder="Choose group..."
+          ></app-ui-select>
           <button type="button" class="btn-sm primary" [disabled]="!assignGroupId" (click)="assignSelectedToGroup()">Assign to Group</button>
           <button type="button" class="btn-sm primary" (click)="openBulkSchedule()">Bulk Schedule</button>
           <button type="button" class="btn-sm" (click)="selectedUsernames.clear()">Clear</button>
@@ -343,7 +351,7 @@ import { ResetFilterButtonComponent } from './reset-filter-button.component';
       &:hover { color: var(--text-primary); background: var(--accent-soft); }
     }
     .bulk-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 10px 14px; margin-bottom: 12px; border-radius: 10px; background: rgba(59,130,246,0.1); border: 1px solid rgba(59,130,246,0.3); font-size: 0.88rem; font-weight: 600; }
-    .inline-select { padding: 6px 10px; border-radius: 7px; border: 1px solid var(--border-color); background: var(--bg-primary); color: var(--text-primary); }
+    .inline-select { min-width: 170px; width: auto; }
     .group-header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-bottom: 14px; padding-bottom: 12px; border-bottom: 1px solid var(--border-color); }
     .group-title { flex: 1; min-width: 180px; h3 { margin: 0 0 2px; } }
     .list-grid { display: grid; gap: 10px; }
@@ -387,6 +395,7 @@ export class AdminStudentsComponent implements OnInit, OnChanges {
   search = '';
   groupSearch = '';
   groups: GroupRow[] = [];
+  readonly assignGroupPrefixOptions: UiSelectOption[] = [{ value: '', label: 'Choose group...' }];
   selectedGroup: GroupRow | null = null;
   selectedUsernames = new Set<string>();
   assignGroupId = '';

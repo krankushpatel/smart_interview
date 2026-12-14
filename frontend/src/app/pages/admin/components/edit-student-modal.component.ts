@@ -2,11 +2,12 @@ import { Component, EventEmitter, Input, OnChanges, Output, inject } from '@angu
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { AdminService, GroupRow, StudentRow } from '../../../services/admin.service';
+import { UiSelectComponent, UiSelectOption } from '../../../components/ui-select/ui-select.component';
 
 @Component({
   selector: 'app-edit-student-modal',
   standalone: true,
-  imports: [CommonModule, FormsModule],
+  imports: [CommonModule, FormsModule, UiSelectComponent],
   template: `
     <div class="modal-backdrop" *ngIf="open && student" (click)="closed.emit()">
       <div class="modal-box" (click)="$event.stopPropagation()">
@@ -21,10 +22,14 @@ import { AdminService, GroupRow, StudentRow } from '../../../services/admin.serv
         <div class="field"><label>Email</label><input type="email" [(ngModel)]="email" /></div>
         <div class="field">
           <label>Group Assignment</label>
-          <select [(ngModel)]="groupId">
-            <option value="">None (Individual Student)</option>
-            <option *ngFor="let g of groups" [value]="g.group_id">{{ g.name }}</option>
-          </select>
+          <app-ui-select
+            [(ngModel)]="groupId"
+            [options]="groups"
+            optionValueKey="group_id"
+            optionLabelKey="name"
+            [prefixOptions]="groupPrefixOptions"
+            placeholder="None (Individual Student)"
+          ></app-ui-select>
         </div>
 
         <label class="check-row"><input type="checkbox" [(ngModel)]="resetAttempts" /><span>Reset attempts &amp; clear termination</span></label>
@@ -62,6 +67,7 @@ export class EditStudentModalComponent implements OnChanges {
   @Output() saved = new EventEmitter<void>();
 
   private adminService = inject(AdminService);
+  readonly groupPrefixOptions: UiSelectOption[] = [{ value: '', label: 'None (Individual Student)' }];
 
   name = '';
   email = '';

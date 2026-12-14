@@ -2,11 +2,12 @@ import { Component, EventEmitter, OnInit, Output, inject } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { AdminService } from '../../../services/admin.service';
+import { UiSelectComponent, UiSelectOption } from '../../../components/ui-select/ui-select.component';
 
 @Component({
   selector: 'app-admin-bulk-import',
   standalone: true,
-  imports: [CommonModule, FormsModule],
+  imports: [CommonModule, FormsModule, UiSelectComponent],
   template: `
     <div class="import-grid">
       <div class="panel">
@@ -49,11 +50,16 @@ import { AdminService } from '../../../services/admin.service';
           Columns: <code>question, category, difficulty, class_name, keywords</code>. Duplicate questions across the organization are skipped automatically.
         </p>
         <div class="field-row">
-          <label for="bulk-q-group">Target Scope:</label>
-          <select id="bulk-q-group" [(ngModel)]="selectedQuestionGroupId">
-            <option value="">Org-Wide (All Students)</option>
-            <option *ngFor="let g of groups" [value]="g.group_id">Group: {{ g.name }}</option>
-          </select>
+          <label>Target Scope:</label>
+          <app-ui-select
+            [(ngModel)]="selectedQuestionGroupId"
+            [options]="groups"
+            optionValueKey="group_id"
+            optionLabelKey="name"
+            optionPrefix="Group: "
+            [prefixOptions]="scopePrefixOptions"
+            placeholder="Org-Wide (All Students)"
+          ></app-ui-select>
         </div>
         <input type="file" accept=".csv,.xlsx" (change)="onQuestionFile($event)" />
         <button type="button" class="btn-primary" (click)="uploadQuestions()" [disabled]="!questionFile || importingQuestions">
@@ -112,6 +118,7 @@ export class AdminBulkImportComponent implements OnInit {
   private adminService = inject(AdminService);
 
   groups: { group_id: string; name: string }[] = [];
+  readonly scopePrefixOptions: UiSelectOption[] = [{ value: '', label: 'Org-Wide (All Students)' }];
   selectedQuestionGroupId = '';
   studentFile: File | null = null;
   questionFile: File | null = null;

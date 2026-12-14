@@ -208,11 +208,14 @@
                   </svg>
                   <span>{{ (req.replies?.length || 0) > 0 ? 'Reply Again' : 'Reply' }}</span>
                 </button>
-                <select [ngModel]="req.status" (ngModelChange)="updateDemoStatus(req, $event)" class="status-select" aria-label="Update demo status">
-                  <option value="pending">New Request</option>
-                  <option value="contacted">Accepted</option>
-                  <option value="rejected">Rejected</option>
-                </select>
+                <app-ui-select
+                  class="status-select"
+                  [compact]="true"
+                  [options]="demoStatusOptions"
+                  [ngModel]="req.status"
+                  (ngModelChange)="updateDemoStatus(req, $event)"
+                  ariaLabel="Update demo status"
+                ></app-ui-select>
               </div>
             </div>
             <p class="desc">{{ req.description }}</p>
@@ -358,10 +361,7 @@
         </div>
         <div class="field">
           <label>Single Session Per User</label>
-          <select [(ngModel)]="platformSettings.single_session_per_user">
-            <option [ngValue]="false">Off - Allow multiple tabs / devices</option>
-            <option [ngValue]="true">On - Force 1 active login per user</option>
-          </select>
+          <app-ui-select [(ngModel)]="platformSettings.single_session_per_user" [options]="singleSessionOptions"></app-ui-select>
         </div>
         <div class="field">
           <label>SMTP Host</label>
@@ -501,17 +501,11 @@
         </div>
         <div class="field">
           <label>Speech-to-Text Provider</label>
-          <select [(ngModel)]="platformSettings.stt_provider">
-            <option value="deepgram">Deepgram</option>
-            <option value="whisper">Whisper</option>
-          </select>
+          <app-ui-select [(ngModel)]="platformSettings.stt_provider" [options]="sttProviderOptions"></app-ui-select>
         </div>
         <div class="field">
           <label>Deepgram Model</label>
-          <select [(ngModel)]="platformSettings.deepgram_model">
-            <option value="nova-3">nova-3</option>
-            <option value="nova-2">nova-2</option>
-          </select>
+          <app-ui-select [(ngModel)]="platformSettings.deepgram_model" [options]="deepgramModelOptions"></app-ui-select>
         </div>
 
         <!-- Row 3: OpenRouter -->
@@ -841,16 +835,11 @@
         </div>
         <div class="field">
           <label>Bot Provider</label>
-          <select [(ngModel)]="platformSettings.bot_provider">
-            <option value="self_hosted">Self-Hosted Bot</option>
-          </select>
+          <app-ui-select [(ngModel)]="platformSettings.bot_provider" [options]="botProviderOptions"></app-ui-select>
         </div>
         <div class="field">
           <label>Bot Browser Mode</label>
-          <select [(ngModel)]="platformSettings.bot_headless">
-            <option [ngValue]="true">Headless - Run in background (Recommended)</option>
-            <option [ngValue]="false">Visible - Show browser window</option>
-          </select>
+          <app-ui-select [(ngModel)]="platformSettings.bot_headless" [options]="botBrowserModeOptions"></app-ui-select>
         </div>
         <div class="field">
           <label>Max Concurrent Bots</label>
@@ -870,10 +859,7 @@
         </div>
         <div class="field">
           <label>Zoom Bot Join Mode</label>
-          <select [(ngModel)]="platformSettings.zoom_bot_join_as_host">
-            <option [ngValue]="false">Guest - Join via guest link (Default)</option>
-            <option [ngValue]="true">Host - Join as meeting host</option>
-          </select>
+          <app-ui-select [(ngModel)]="platformSettings.zoom_bot_join_as_host" [options]="zoomBotJoinModeOptions"></app-ui-select>
         </div>
       </div>
 
@@ -1025,12 +1011,7 @@
           </div>
           <div class="field">
             <label>Type</label>
-            <select [(ngModel)]="orgType">
-              <option value="company">Company</option>
-              <option value="college">College</option>
-              <option value="institute">Institute</option>
-              <option value="other">Other</option>
-            </select>
+            <app-ui-select [(ngModel)]="orgType" [options]="orgTypeOptions"></app-ui-select>
           </div>
           <div class="field">
             <label>Max Concurrent Bots</label>
@@ -1136,12 +1117,7 @@
           </div>
           <div class="field">
             <label>Type</label>
-            <select [(ngModel)]="editOrgType">
-              <option value="company">Company</option>
-              <option value="college">College</option>
-              <option value="institute">Institute</option>
-              <option value="other">Other</option>
-            </select>
+            <app-ui-select [(ngModel)]="editOrgType" [options]="orgTypeOptions"></app-ui-select>
           </div>
           <div class="field">
             <label>Max Concurrent Bots</label>
@@ -1149,10 +1125,7 @@
           </div>
           <div class="field">
             <label>Organization Status</label>
-            <select [(ngModel)]="editIsActive">
-              <option [ngValue]="true">Active (Enabled)</option>
-              <option [ngValue]="false">Inactive (All Logins &amp; Interviews Stopped)</option>
-            </select>
+            <app-ui-select [(ngModel)]="editIsActive" [options]="orgActiveOptions"></app-ui-select>
           </div>
           <div class="field">
             <label>Admin Username</label>

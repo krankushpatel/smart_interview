@@ -6,41 +6,57 @@ import { AuthService } from '../../../services/auth.service';
 import { ConfirmDeleteModalComponent } from './confirm-delete-modal.component';
 import { QuestionModalComponent } from './question-modal.component';
 import { ResetFilterButtonComponent } from './reset-filter-button.component';
+import { UiSelectComponent, UiSelectOption } from '../../../components/ui-select/ui-select.component';
 import { environment } from '../../../../environments/environment';
 
 @Component({
   selector: 'app-admin-questions',
   standalone: true,
-  imports: [CommonModule, FormsModule, ConfirmDeleteModalComponent, QuestionModalComponent, ResetFilterButtonComponent],
+  imports: [CommonModule, FormsModule, ConfirmDeleteModalComponent, QuestionModalComponent, ResetFilterButtonComponent, UiSelectComponent],
   template: `
     <div class="panel filter-panel">
       <div class="panel-top">
         <input
           type="text"
-          class="filter-select search-box"
+          class="search-box"
           [(ngModel)]="searchText"
           (ngModelChange)="onFilterChange()"
           placeholder="Search questions or keywords..."
         />
-        <select class="filter-select" *ngIf="!lockedGroupId" [(ngModel)]="filterGroup" (ngModelChange)="onFilterChange()">
-          <option value="">All Groups &amp; Org-Wide</option>
-          <option value="__org__">Org-Wide Only</option>
-          <option *ngFor="let g of groups" [value]="g.group_id">{{ g.name }}</option>
-        </select>
-        <select class="filter-select" [(ngModel)]="filterClass" (ngModelChange)="onFilterChange()">
-          <option value="">All Classes / Subjects</option>
-          <option *ngFor="let cl of classes" [value]="cl">{{ cl }}</option>
-        </select>
-        <select class="filter-select" [(ngModel)]="filterCategory" (ngModelChange)="onFilterChange()">
-          <option value="">All Categories</option>
-          <option *ngFor="let c of categories" [value]="c">{{ c }}</option>
-        </select>
-        <select class="filter-select" [(ngModel)]="filterDifficulty" (ngModelChange)="onFilterChange()">
-          <option value="">All Difficulties</option>
-          <option value="Easy">Easy</option>
-          <option value="Medium">Medium</option>
-          <option value="Hard">Hard</option>
-        </select>
+        <app-ui-select
+          class="filter-select"
+          *ngIf="!lockedGroupId"
+          [(ngModel)]="filterGroup"
+          (ngModelChange)="onFilterChange()"
+          [options]="groups"
+          optionValueKey="group_id"
+          optionLabelKey="name"
+          [prefixOptions]="groupPrefixOptions"
+          placeholder="All Groups & Org-Wide"
+        ></app-ui-select>
+        <app-ui-select
+          class="filter-select"
+          [(ngModel)]="filterClass"
+          (ngModelChange)="onFilterChange()"
+          [options]="classes"
+          [prefixOptions]="classPrefixOptions"
+          placeholder="All Classes / Subjects"
+        ></app-ui-select>
+        <app-ui-select
+          class="filter-select"
+          [(ngModel)]="filterCategory"
+          (ngModelChange)="onFilterChange()"
+          [options]="categories"
+          [prefixOptions]="categoryPrefixOptions"
+          placeholder="All Categories"
+        ></app-ui-select>
+        <app-ui-select
+          class="filter-select"
+          [(ngModel)]="filterDifficulty"
+          (ngModelChange)="onFilterChange()"
+          [options]="difficultyOptions"
+          placeholder="All Difficulties"
+        ></app-ui-select>
         <app-reset-filter-button *ngIf="hasActiveFilters" (resetClicked)="resetFilters()"></app-reset-filter-button>
         <button type="button" class="btn-primary" (click)="openAdd()">+ Add Question</button>
       </div>
@@ -88,11 +104,14 @@ import { environment } from '../../../../environments/environment';
           <div class="page-controls">
             <label class="page-size-wrap">
               <span>Per page:</span>
-              <select class="page-size-select" [ngModel]="pageSize" (ngModelChange)="onPageSizeChange($event)">
-                <option [ngValue]="50">50</option>
-                <option [ngValue]="100">100</option>
-                <option [ngValue]="200">200</option>
-              </select>
+              <app-ui-select
+                class="page-size-select"
+                [compact]="true"
+                [options]="pageSizeOptions"
+                [ngModel]="pageSize"
+                (ngModelChange)="onPageSizeChange($event)"
+                ariaLabel="Questions per page"
+              ></app-ui-select>
             </label>
             <div class="page-btns" *ngIf="totalPages > 1">
               <button type="button" class="btn-sm" [disabled]="safePage <= 1" (click)="goToPage(safePage - 1)">Prev</button>
@@ -177,8 +196,8 @@ import { environment } from '../../../../environments/environment';
     :host { display: flex; flex-direction: column; gap: 14px; }
     .panel { background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: 14px; padding: 18px 20px; }
     .panel-top { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
-    .filter-select { flex: 1; min-width: 150px; padding: 9px 10px; border-radius: 8px; border: 1px solid var(--border-color); background: var(--bg-primary); color: var(--text-primary); }
-    .search-box { flex: 1.4; min-width: 200px; }
+    .filter-select { flex: 1; min-width: 150px; }
+    .search-box { flex: 1.4; min-width: 200px; padding: 9px 10px; border-radius: 10px; border: 1px solid var(--border-color); background: var(--bg-primary); color: var(--text-primary); }
     .scope-bar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border-color); font-size: 0.85rem; color: var(--text-secondary); }
     .scope-check { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; font-weight: 600; input { width: auto; } }
     .tags-bar { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 12px; }
@@ -194,7 +213,7 @@ import { environment } from '../../../../environments/environment';
     .pagination-bar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 12px; padding-bottom: 10px; border-bottom: 1px solid var(--border-color); font-size: 0.85rem; color: var(--text-secondary); flex-shrink: 0; &.bottom { margin-bottom: 0; margin-top: 12px; padding-bottom: 0; padding-top: 10px; border-bottom: none; border-top: 1px solid var(--border-color); } }
     .page-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
     .page-size-wrap { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; }
-    .page-size-select { padding: 5px 8px; border-radius: 7px; border: 1px solid var(--border-color); background: var(--bg-primary); color: var(--text-primary); font-weight: 600; }
+    .page-size-select { width: 76px; }
     .page-btns { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; }
     .page-ellipsis { padding: 0 4px; color: var(--text-muted); }
     .empty-state { padding: 26px; text-align: center; color: var(--text-muted); border: 1px dashed var(--border-color); border-radius: 10px; }
@@ -218,6 +237,19 @@ export class AdminQuestionsComponent implements OnInit {
   apiUrl = environment.apiUrl;
 
   groups: GroupRow[] = [];
+  readonly groupPrefixOptions: UiSelectOption[] = [
+    { value: '', label: 'All Groups & Org-Wide' },
+    { value: '__org__', label: 'Org-Wide Only' },
+  ];
+  readonly classPrefixOptions: UiSelectOption[] = [{ value: '', label: 'All Classes / Subjects' }];
+  readonly categoryPrefixOptions: UiSelectOption[] = [{ value: '', label: 'All Categories' }];
+  readonly difficultyOptions: UiSelectOption[] = [
+    { value: '', label: 'All Difficulties' },
+    { value: 'Easy', label: 'Easy' },
+    { value: 'Medium', label: 'Medium' },
+    { value: 'Hard', label: 'Hard' },
+  ];
+  readonly pageSizeOptions: number[] = [50, 100, 200];
   searchText = '';
   includeOrgWideInGroup = false;
   filterGroup = '';

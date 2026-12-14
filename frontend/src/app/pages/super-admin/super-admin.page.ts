@@ -7,6 +7,7 @@ import { environment } from '../../../environments/environment';
 import { AuthService } from '../../services/auth.service';
 import { BrandService } from '../../services/brand.service';
 import { RefreshService } from '../../services/refresh.service';
+import { UiSelectComponent, UiSelectOption } from '../../components/ui-select/ui-select.component';
 
 interface DemoReplyRow {
   subject: string;
@@ -52,7 +53,7 @@ interface BotSummary {
 @Component({
   selector: 'app-super-admin',
   standalone: true,
-  imports: [CommonModule, FormsModule],
+  imports: [CommonModule, FormsModule, UiSelectComponent],
   templateUrl: './super-admin.page.html',
   styleUrls: ['./super-admin.page.scss'],
 })
@@ -62,6 +63,40 @@ export class SuperAdminPage implements OnInit, OnDestroy {
   private refreshService = inject(RefreshService);
   private http = inject(HttpClient);
   private refreshSub?: Subscription;
+
+  readonly demoStatusOptions: UiSelectOption[] = [
+    { value: 'pending', label: 'New Request' },
+    { value: 'contacted', label: 'Accepted' },
+    { value: 'rejected', label: 'Rejected' },
+  ];
+  readonly singleSessionOptions: UiSelectOption[] = [
+    { value: false, label: 'Off - Allow multiple tabs / devices' },
+    { value: true, label: 'On - Force 1 active login per user' },
+  ];
+  readonly sttProviderOptions: UiSelectOption[] = [
+    { value: 'deepgram', label: 'Deepgram' },
+    { value: 'whisper', label: 'Whisper' },
+  ];
+  readonly deepgramModelOptions: string[] = ['nova-3', 'nova-2'];
+  readonly botProviderOptions: UiSelectOption[] = [{ value: 'self_hosted', label: 'Self-Hosted Bot' }];
+  readonly botBrowserModeOptions: UiSelectOption[] = [
+    { value: true, label: 'Headless - Run in background (Recommended)' },
+    { value: false, label: 'Visible - Show browser window' },
+  ];
+  readonly zoomBotJoinModeOptions: UiSelectOption[] = [
+    { value: false, label: 'Guest - Join via guest link (Default)' },
+    { value: true, label: 'Host - Join as meeting host' },
+  ];
+  readonly orgTypeOptions: UiSelectOption[] = [
+    { value: 'company', label: 'Company' },
+    { value: 'college', label: 'College' },
+    { value: 'institute', label: 'Institute' },
+    { value: 'other', label: 'Other' },
+  ];
+  readonly orgActiveOptions: UiSelectOption[] = [
+    { value: true, label: 'Active (Enabled)' },
+    { value: false, label: 'Inactive (All Logins & Interviews Stopped)' },
+  ];
 
   activeTab: 'overview' | 'company' | 'settings' = 'overview';
   sidebarOpen = false;

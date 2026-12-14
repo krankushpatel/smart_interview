@@ -3,13 +3,14 @@ import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { AdminService } from '../../../services/admin.service';
 import { ConfirmDeleteModalComponent } from './confirm-delete-modal.component';
+import { UiSelectComponent } from '../../../components/ui-select/ui-select.component';
 
 type ConfMode = 'web_portal' | 'zoom' | 'google_meet' | 'teams';
 
 @Component({
   selector: 'app-schedule-modal',
   standalone: true,
-  imports: [CommonModule, FormsModule, ConfirmDeleteModalComponent],
+  imports: [CommonModule, FormsModule, ConfirmDeleteModalComponent, UiSelectComponent],
   template: `
     <div class="modal-backdrop" *ngIf="open" (click)="closed.emit()">
       <div class="modal-box" (click)="$event.stopPropagation()">
@@ -26,18 +27,11 @@ type ConfMode = 'web_portal' | 'zoom' | 'google_meet' | 'teams';
           <div class="dt-row">
             <input type="date" [(ngModel)]="startDate" [min]="hasExisting ? (originalStartDate || todayDate) : todayDate" (change)="onStartDateChange()" />
             <div class="time-combo">
-              <select class="seg-select" [(ngModel)]="startHour" aria-label="Start Hour">
-                <option *ngFor="let h of hours" [value]="h">{{ h }}</option>
-              </select>
+              <app-ui-select class="seg-select" [compact]="true" [borderless]="true" [options]="hours" [(ngModel)]="startHour" ariaLabel="Start Hour"></app-ui-select>
               <span class="colon">:</span>
-              <select class="seg-select" [(ngModel)]="startMinute" aria-label="Start Minute">
-                <option *ngFor="let m of minutes" [value]="m">{{ m }}</option>
-              </select>
+              <app-ui-select class="seg-select" [compact]="true" [borderless]="true" [options]="minutes" [(ngModel)]="startMinute" ariaLabel="Start Minute"></app-ui-select>
             </div>
-            <select class="ampm-select" [(ngModel)]="startPeriod" aria-label="Start AM/PM">
-              <option value="AM">AM</option>
-              <option value="PM">PM</option>
-            </select>
+            <app-ui-select class="ampm-select" [compact]="true" [options]="periods" [(ngModel)]="startPeriod" ariaLabel="Start AM/PM"></app-ui-select>
           </div>
         </div>
 
@@ -46,18 +40,11 @@ type ConfMode = 'web_portal' | 'zoom' | 'google_meet' | 'teams';
           <div class="dt-row">
             <input type="date" [(ngModel)]="endDate" [min]="startDate || todayDate" />
             <div class="time-combo">
-              <select class="seg-select" [(ngModel)]="endHour" aria-label="End Hour">
-                <option *ngFor="let h of hours" [value]="h">{{ h }}</option>
-              </select>
+              <app-ui-select class="seg-select" [compact]="true" [borderless]="true" [options]="hours" [(ngModel)]="endHour" ariaLabel="End Hour"></app-ui-select>
               <span class="colon">:</span>
-              <select class="seg-select" [(ngModel)]="endMinute" aria-label="End Minute">
-                <option *ngFor="let m of minutes" [value]="m">{{ m }}</option>
-              </select>
+              <app-ui-select class="seg-select" [compact]="true" [borderless]="true" [options]="minutes" [(ngModel)]="endMinute" ariaLabel="End Minute"></app-ui-select>
             </div>
-            <select class="ampm-select" [(ngModel)]="endPeriod" aria-label="End AM/PM">
-              <option value="AM">AM</option>
-              <option value="PM">PM</option>
-            </select>
+            <app-ui-select class="ampm-select" [compact]="true" [options]="periods" [(ngModel)]="endPeriod" ariaLabel="End AM/PM"></app-ui-select>
           </div>
         </div>
 
@@ -140,10 +127,9 @@ type ConfMode = 'web_portal' | 'zoom' | 'google_meet' | 'teams';
     .dt-row { display: grid; grid-template-columns: 1.7fr 1.15fr 0.75fr; gap: 8px; align-items: center; }
     .time-combo { display: flex; align-items: center; justify-content: center; border: 1px solid var(--border-color); border-radius: 8px; background: var(--bg-primary); padding: 0 4px; height: 39px; box-sizing: border-box; }
     .time-combo:focus-within { border-color: var(--accent); }
-    .seg-select { appearance: none; -webkit-appearance: none; -moz-appearance: none; border: none !important; background: transparent !important; padding: 6px 4px !important; font-weight: 600; font-variant-numeric: tabular-nums; cursor: pointer; text-align: center; text-align-last: center; outline: none; color: var(--text-primary); }
-    .seg-select option { background: var(--bg-secondary); color: var(--text-primary); }
+    .seg-select { flex: 1; min-width: 0; }
     .colon { font-weight: 700; color: var(--text-secondary); user-select: none; padding: 0 1px; }
-    .ampm-select { font-weight: 600; cursor: pointer; height: 39px; }
+    .ampm-select { min-width: 66px; }
     .mode-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
     .mode-btn { padding: 8px 6px; border: 1px solid var(--border-color); border-radius: 8px; background: var(--bg-primary); color: var(--text-secondary); font-weight: 600; font-size: 0.8rem; cursor: pointer; text-align: center; &.active { background: var(--accent); color: #fff; border-color: var(--accent); } }
     .lbl-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px; }
@@ -175,6 +161,7 @@ export class ScheduleModalComponent implements OnChanges {
 
   hours = Array.from({ length: 12 }, (_, i) => String(i + 1).padStart(2, '0'));
   minutes = Array.from({ length: 60 }, (_, i) => String(i).padStart(2, '0'));
+  readonly periods = ['AM', 'PM'];
 
   todayDate = '';
   startDate = '';

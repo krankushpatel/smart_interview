@@ -3,25 +3,32 @@ import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { VideoModalComponent } from './video-modal.component';
 import { ResetFilterButtonComponent } from './reset-filter-button.component';
+import { UiSelectComponent, UiSelectOption } from '../../../components/ui-select/ui-select.component';
 import { AuthService } from '../../../services/auth.service';
 import { environment } from '../../../../environments/environment';
 
 @Component({
   selector: 'app-admin-submissions',
   standalone: true,
-  imports: [CommonModule, FormsModule, VideoModalComponent, ResetFilterButtonComponent],
+  imports: [CommonModule, FormsModule, VideoModalComponent, ResetFilterButtonComponent, UiSelectComponent],
   template: `
     <div class="panel">
       <div class="panel-top">
         <input class="search-input" type="text" [(ngModel)]="search" placeholder="Search by student, question, or answer..." />
-        <select class="filter-select" [(ngModel)]="filterStudent">
-          <option value="">All Students</option>
-          <option *ngFor="let st of uniqueStudents" [value]="st">{{ st }}</option>
-        </select>
-        <select class="filter-select" [(ngModel)]="filterCategory">
-          <option value="">All Categories</option>
-          <option *ngFor="let cat of uniqueCategories" [value]="cat">{{ cat }}</option>
-        </select>
+        <app-ui-select
+          class="filter-select"
+          [(ngModel)]="filterStudent"
+          [options]="uniqueStudents"
+          [prefixOptions]="studentPrefixOptions"
+          placeholder="All Students"
+        ></app-ui-select>
+        <app-ui-select
+          class="filter-select"
+          [(ngModel)]="filterCategory"
+          [options]="uniqueCategories"
+          [prefixOptions]="categoryPrefixOptions"
+          placeholder="All Categories"
+        ></app-ui-select>
         <app-reset-filter-button *ngIf="hasActiveFilters" (resetClicked)="resetFilters()"></app-reset-filter-button>
       </div>
 
@@ -75,8 +82,8 @@ import { environment } from '../../../../environments/environment';
   styles: [`
     .panel { background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: 14px; padding: 18px 20px; }
     .panel-top { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 14px; }
-    .search-input { flex: 1.5; min-width: 200px; padding: 9px 12px; border-radius: 8px; border: 1px solid var(--border-color); background: var(--bg-primary); color: var(--text-primary); }
-    .filter-select { flex: 1; min-width: 150px; padding: 9px 10px; border-radius: 8px; border: 1px solid var(--border-color); background: var(--bg-primary); color: var(--text-primary); }
+    .search-input { flex: 1.5; min-width: 200px; padding: 9px 12px; border-radius: 10px; border: 1px solid var(--border-color); background: var(--bg-primary); color: var(--text-primary); }
+    .filter-select { flex: 1; min-width: 150px; }
     .list-grid { display: grid; gap: 10px; }
     .item-card { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 14px; border-radius: 10px; background: var(--bg-primary); border: 1px solid var(--border-color); flex-wrap: wrap; cursor: pointer; &:hover { border-color: var(--accent); } }
     .item-main { flex: 1; min-width: 220px; }
@@ -100,6 +107,8 @@ export class AdminSubmissionsComponent {
   search = '';
   filterStudent = '';
   filterCategory = '';
+  readonly studentPrefixOptions: UiSelectOption[] = [{ value: '', label: 'All Students' }];
+  readonly categoryPrefixOptions: UiSelectOption[] = [{ value: '', label: 'All Categories' }];
   selected: any = null;
   videoUrl = '';
 

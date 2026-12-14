@@ -2,11 +2,12 @@ import { Component, EventEmitter, Input, Output, inject } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { AdminService } from '../../../services/admin.service';
+import { UiSelectComponent, UiSelectOption } from '../../../components/ui-select/ui-select.component';
 
 @Component({
   selector: 'app-admin-settings',
   standalone: true,
-  imports: [CommonModule, FormsModule],
+  imports: [CommonModule, FormsModule, UiSelectComponent],
   template: `
     <div class="settings-stack">
       <!-- Card 1: Live Video & Interview Conferencing -->
@@ -25,12 +26,7 @@ import { AdminService } from '../../../services/admin.service';
 
         <div class="field" style="max-width: 340px; margin-bottom: 16px;">
           <label>Default Interview Mode</label>
-          <select [(ngModel)]="settings.conferencing_provider">
-            <option value="web_portal">Web Portal (Browser Exam)</option>
-            <option value="zoom">Zoom Video Meeting</option>
-            <option value="google_meet">Google Meet</option>
-            <option value="teams">Microsoft Teams</option>
-          </select>
+          <app-ui-select [(ngModel)]="settings.conferencing_provider" [options]="providerOptions"></app-ui-select>
         </div>
 
         <div class="three-col-grid">
@@ -79,10 +75,7 @@ import { AdminService } from '../../../services/admin.service';
           </div>
           <div class="field">
             <label>Input Method (Keyboard Typing)</label>
-            <select [(ngModel)]="settings.allow_typing">
-              <option [ngValue]="true">Allow Keyboard Typing + Voice Mic</option>
-              <option [ngValue]="false">Voice Mic Only (Read-Only Textbox)</option>
-            </select>
+            <app-ui-select [(ngModel)]="settings.allow_typing" [options]="typingOptions"></app-ui-select>
           </div>
         </div>
       </div>
@@ -211,6 +204,16 @@ export class AdminSettingsComponent {
   @Output() changed = new EventEmitter<void>();
 
   private adminService = inject(AdminService);
+  readonly providerOptions: UiSelectOption[] = [
+    { value: 'web_portal', label: 'Web Portal (Browser Exam)' },
+    { value: 'zoom', label: 'Zoom Video Meeting' },
+    { value: 'google_meet', label: 'Google Meet' },
+    { value: 'teams', label: 'Microsoft Teams' },
+  ];
+  readonly typingOptions: UiSelectOption[] = [
+    { value: true, label: 'Allow Keyboard Typing + Voice Mic' },
+    { value: false, label: 'Voice Mic Only (Read-Only Textbox)' },
+  ];
   saving = false;
   msg = '';
   err = '';
