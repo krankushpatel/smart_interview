@@ -273,22 +273,61 @@ async def list_demo_requests():
     return {"success": True, "requests": rows}
 
 
+class BulkDeleteDemoRequestsPayload(BaseModel):
+    request_ids: List[str] = Field(..., min_length=1, max_length=200)
+
+
 @router.patch("/demo-requests/{request_id}")
 async def update_demo_request_status(request_id: str, body: UpdateDemoStatusRequest):
-    """Update status of a demo request."""
+    """Update status of a pending demo request (one-way once finalized)."""
     db = get_db()
     try:
         oid = ObjectId(request_id)
     except Exception:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid request ID")
 
-    res = db.demo_requests.update_one(
+    doc = db.demo_requests.find_one({"_id": oid})
+    if not doc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Demo request not found")
+
+    existing_status = _normalize_demo_status(doc.get("status") or "pending")
+    if existing_status != "pending" and body.status != existing_status:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Demo request status is already finalized and cannot be changed.",
+        )
+
+    db.demo_requests.update_one(
         {"_id": oid},
         {"$set": {"status": body.status, "updated_at": datetime.now(timezone.utc)}},
     )
-    if res.matched_count == 0:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Demo request not found")
     return {"success": True, "status": body.status}
+
+
+@router.post("/demo-requests/bulk-delete")
+async def bulk_delete_rejected_demo_requests(body: BulkDeleteDemoRequestsPayload):
+    """Delete selected demo requests (strictly restricted to rejected requests)."""
+    db = get_db()
+    oids: List[ObjectId] = []
+    for raw_id in body.request_ids:
+        try:
+            oids.append(ObjectId(str(raw_id).strip()))
+        except Exception:
+            continue
+    if not oids:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No valid request IDs provided.")
+
+    deleted_count = 0
+    for oid in oids:
+        doc = db.demo_requests.find_one({"_id": oid})
+        if not doc:
+            continue
+        if _normalize_demo_status(doc.get("status") or "pending") != "rejected":
+            continue
+        res = db.demo_requests.delete_one({"_id": oid})
+        if getattr(res, "deleted_count", getattr(res, "matched_count", 0)) > 0:
+            deleted_count += 1
+    return {"success": True, "deleted_count": deleted_count}
 
 
 @router.post("/demo-requests/{request_id}/reply")
@@ -366,7 +405,7 @@ async def reply_to_demo_request(
     existing_status = _normalize_demo_status(doc.get("status") or "pending")
     next_status = (
         "contacted"
-        if (body.mark_contacted and existing_status in ("pending", "rejected", "archived"))
+        if (body.mark_contacted and existing_status == "pending")
         else existing_status
     )
     replies_list: List[Dict[str, Any]] = list(doc.get("replies") or [])

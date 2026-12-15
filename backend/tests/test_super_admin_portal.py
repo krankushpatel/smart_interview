@@ -267,10 +267,21 @@ class TestSuperAdminPortal(unittest.TestCase):
             self.assertEqual(fb_data["total_allotted_bots"], 8)
 
     def test_demo_request_rejected_and_email_reply_history(self) -> None:
-        oid = ObjectId()
+        oid_rejected = ObjectId()
+        oid_accept = ObjectId()
         self.db.demo_requests.insert_one(
             {
-                "_id": oid,
+                "_id": oid_rejected,
+                "name": "Rejected Lead",
+                "email": "rej@acme.com",
+                "description": "Test rejection lock.",
+                "status": "pending",
+                "created_at": datetime.now(timezone.utc),
+            }
+        )
+        self.db.demo_requests.insert_one(
+            {
+                "_id": oid_accept,
                 "name": "Ravi Kumar",
                 "email": "ravi@acme.com",
                 "description": "Need 50 interviews per month.",
@@ -288,13 +299,17 @@ class TestSuperAdminPortal(unittest.TestCase):
             tok = self._login("superadmin", "superpass123").json()["access_token"]
             hdr = {"Authorization": f"Bearer {tok}", "user-agent": "test-agent"}
 
-            rej = self.client.patch(f"/api/super-admin/demo-requests/{oid}", json={"status": "rejected"}, headers=hdr)
+            rej = self.client.patch(f"/api/super-admin/demo-requests/{oid_rejected}", json={"status": "rejected"}, headers=hdr)
             self.assertEqual(rej.status_code, 200)
             self.assertEqual(rej.json()["status"], "rejected")
 
+            # Once finalized as rejected, changing status again is blocked (409)
+            rej_lock = self.client.patch(f"/api/super-admin/demo-requests/{oid_rejected}", json={"status": "contacted"}, headers=hdr)
+            self.assertEqual(rej_lock.status_code, 409)
+
             with patch.object(super_admin_routes, "is_smtp_configured", return_value=False):
                 no_smtp = self.client.post(
-                    f"/api/super-admin/demo-requests/{oid}/reply",
+                    f"/api/super-admin/demo-requests/{oid_accept}/reply",
                     json={"subject": "Account Ready", "message": "Hello sir, created.", "mark_contacted": True},
                     headers=hdr,
                 )
@@ -306,7 +321,7 @@ class TestSuperAdminPortal(unittest.TestCase):
                 patch.object(super_admin_routes, "send_email_async", send_mock),
             ):
                 rep1 = self.client.post(
-                    f"/api/super-admin/demo-requests/{oid}/reply",
+                    f"/api/super-admin/demo-requests/{oid_accept}/reply",
                     json={
                         "subject": "Your Login Credentials",
                         "message": "Hello sir, this is your email ID created.",
@@ -318,14 +333,12 @@ class TestSuperAdminPortal(unittest.TestCase):
                 self.assertEqual(rep1.json()["status"], "contacted")
                 self.assertEqual(len(rep1.json()["replies"]), 1)
 
-                conv_patch = self.client.patch(f"/api/super-admin/demo-requests/{oid}", json={"status": "converted"}, headers=hdr)
-                self.assertEqual(conv_patch.status_code, 200)
-                self.assertEqual(conv_patch.json()["status"], "contacted")
-                arch_patch = self.client.patch(f"/api/super-admin/demo-requests/{oid}", json={"status": "archived"}, headers=hdr)
-                self.assertEqual(arch_patch.status_code, 200)
-                self.assertEqual(arch_patch.json()["status"], "archived")
+                # Once Accepted, status cannot be changed again via PATCH
+                acc_lock = self.client.patch(f"/api/super-admin/demo-requests/{oid_accept}", json={"status": "rejected"}, headers=hdr)
+                self.assertEqual(acc_lock.status_code, 409)
+
                 rep2 = self.client.post(
-                    f"/api/super-admin/demo-requests/{oid}/reply",
+                    f"/api/super-admin/demo-requests/{oid_accept}/reply",
                     json={"subject": "Follow-up", "message": "Sharing onboarding steps.", "mark_contacted": True},
                     headers=hdr,
                 )
@@ -334,7 +347,19 @@ class TestSuperAdminPortal(unittest.TestCase):
                 self.assertEqual(len(rep2.json()["replies"]), 2)
 
             self.assertEqual(send_mock.await_count, 2)
+
+            # Bulk delete removes only rejected requests and preserves accepted ones
+            del_res = self.client.post(
+                "/api/super-admin/demo-requests/bulk-delete",
+                json={"request_ids": [str(oid_rejected), str(oid_accept)]},
+                headers=hdr,
+            )
+            self.assertEqual(del_res.status_code, 200)
+            self.assertEqual(del_res.json()["deleted_count"], 1)
+
             listed = self.client.get("/api/super-admin/demo-requests", headers=hdr).json()["requests"]
+            self.assertEqual(len(listed), 1)
+            self.assertEqual(listed[0]["id"], str(oid_accept))
             self.assertEqual(len(listed[0]["replies"]), 2)
 
     def test_edit_tenant_and_inactive_organization_blocks_all_functionality(self) -> None:
@@ -716,7 +741,7 @@ class TestSuperAdminPortal(unittest.TestCase):
         self.db.tenant_settings.insert_one(
             {"tenant_id": "acme", "pass_score_threshold": 50, "excellent_score_threshold": 80}
         )
-        for idx in range(1, 6):
+        for idx in range(1, 7):
             self.db.users.insert_one({"tenant_id": "acme", "username": f"s{idx}", "role": "student"})
 
         # s1: Excellent (85 >= 80)
@@ -731,23 +756,407 @@ class TestSuperAdminPortal(unittest.TestCase):
         self.db.exam_sessions.insert_one({"tenant_id": "acme", "username": "s3", "session_id": "s3_1", "status": "completed", "started_at": "2026-12-06T10:00:00Z"})
         self.db.evaluations.insert_one({"tenant_id": "acme", "username": "s3", "session_id": "s3_1", "status": "done", "final_result": {"adjusted_score": 40, "decision": "Rejected", "grade": "Fair"}})
 
-        # s4: Terminated session takes latest status even if earlier session passed; s5 abandoned only -> excluded
+        # s4: Attempt 1 passed (90); s5 non-refunded abandoned with 0 answers -> Needs Improvement (0%); s6 refunded -> excluded
         self.db.exam_sessions.insert_one({"tenant_id": "acme", "username": "s4", "session_id": "s4_1", "status": "completed", "started_at": "2026-12-05T10:00:00Z"})
         self.db.evaluations.insert_one({"tenant_id": "acme", "username": "s4", "session_id": "s4_1", "status": "done", "final_result": {"adjusted_score": 90, "decision": "Selected"}})
-        self.db.exam_sessions.insert_one({"tenant_id": "acme", "username": "s4", "session_id": "s4_2", "status": "terminated", "started_at": "2026-12-06T10:00:00Z"})
         self.db.exam_sessions.insert_one({"tenant_id": "acme", "username": "s5", "session_id": "s5_1", "status": "abandoned", "started_at": "2026-12-06T10:00:00Z"})
+        self.db.exam_sessions.insert_one({"tenant_id": "acme", "username": "s6", "session_id": "s6_1", "status": "abandoned", "attempt_refunded": True, "started_at": "2026-12-06T10:00:00Z"})
 
         with patch.object(admin_routes, "get_db", return_value=self.db):
+            res_att1_only = admin_routes.dashboard_stats({"tenant_id": "acme", "role": "admin"})
+
+        gb1 = res_att1_only["grade_breakdown"]
+        self.assertEqual(gb1["excellent"], 2)
+        self.assertEqual(gb1["pass"], 1)
+        self.assertEqual(gb1["needs_review"], 2)
+        self.assertEqual(gb1["flagged_terminated"], 0)
+        self.assertEqual(gb1["total_graded"], 5)
+        self.assertEqual(gb1["maxAttempt"], 1)
+        self.assertEqual(gb1["avgScore"], 56.0)
+        self.assertEqual(gb1["pass_threshold"], 50)
+        self.assertEqual(gb1["excellent_threshold"], 80)
+
+        # Once s4 takes Attempt 2 (terminated), maxAttempt becomes 2; "latest" shows only Attempt 2 (s4) while Attempt 1 still shows all 5
+        self.db.exam_sessions.insert_one({"tenant_id": "acme", "username": "s4", "session_id": "s4_2", "status": "terminated", "started_at": "2026-12-06T10:00:00Z"})
+        with patch.object(admin_routes, "get_db", return_value=self.db):
             res = admin_routes.dashboard_stats({"tenant_id": "acme", "role": "admin"})
+            res_att1 = admin_routes.dashboard_stats({"tenant_id": "acme", "role": "admin"}, attempt="1")
 
         gb = res["grade_breakdown"]
-        self.assertEqual(gb["excellent"], 1)
-        self.assertEqual(gb["pass"], 1)
-        self.assertEqual(gb["needs_review"], 1)
+        self.assertEqual(gb["excellent"], 0)
+        self.assertEqual(gb["pass"], 0)
+        self.assertEqual(gb["needs_review"], 0)
         self.assertEqual(gb["flagged_terminated"], 1)
-        self.assertEqual(gb["total_graded"], 4)
-        self.assertEqual(gb["pass_threshold"], 50)
-        self.assertEqual(gb["excellent_threshold"], 80)
+        self.assertEqual(gb["total_graded"], 1)
+        self.assertEqual(gb["gradedCandidates"], 1)
+        self.assertEqual(gb["maxAttempt"], 2)
+        self.assertEqual(gb["avgScore"], 0)
+        self.assertEqual(res["average_score"], 0)
+        self.assertEqual(res_att1["grade_breakdown"]["total_graded"], 5)
+        self.assertEqual(res_att1["grade_breakdown"]["avgScore"], 56.0)
+
+    def test_admin_dashboard_attempt_filter_and_reset_sequential_attempts(self) -> None:
+        from fastapi import HTTPException
+        from app.admin import routes as admin_routes
+
+        self.db.tenants.insert_one({"tenant_id": "acme", "org_name": "Acme", "is_active": True})
+        self.db.tenant_settings.insert_one(
+            {"tenant_id": "acme", "pass_score_threshold": 55, "excellent_score_threshold": 70}
+        )
+        self.db.users.insert_one(
+            {
+                "tenant_id": "acme",
+                "username": "stu1",
+                "name": "Student One",
+                "role": "student",
+                "attempts_taken": 0,
+                "max_attempts": 3,
+                "is_terminated": False,
+                "face_registered": True,
+            }
+        )
+        self.db.users.insert_one(
+            {
+                "tenant_id": "acme",
+                "username": "stu2",
+                "name": "Student Two",
+                "role": "student",
+                "attempts_taken": 1,
+                "max_attempts": 3,
+                "is_terminated": False,
+                "face_registered": True,
+            }
+        )
+
+        # stu1 Attempt 1 is terminated; admin resets stu1; stu1 retakes Attempt 2 and scores 82
+        with (
+            patch("app.services.exam_session_service.resolve_effective_student_settings", return_value={"max_attempts": 3}),
+            patch("app.services.exam_session_service.resolve_student_timetable", return_value={"can_take_exam": True, "schedule": {}}),
+        ):
+            a1 = exam_session_service.start_exam_session(self.db, "acme", "stu1", total_questions=3)
+            self.assertEqual(a1["attempt_number"], 1)
+            exam_session_service.end_exam_session(
+                self.db, "acme", "stu1", a1["session_id"], completed=False, termination_reason="Proctor violation"
+            )
+            with patch.object(admin_routes, "get_db", return_value=self.db):
+                admin_routes.reset_student_attempts("stu1", {"tenant_id": "acme", "role": "admin"})
+            a2 = exam_session_service.start_exam_session(self.db, "acme", "stu1", total_questions=3)
+            self.assertEqual(a2["attempt_number"], 2)
+            exam_session_service.end_exam_session(self.db, "acme", "stu1", a2["session_id"], completed=True)
+
+        self.db.evaluations.insert_one(
+            {
+                "tenant_id": "acme",
+                "username": "stu1",
+                "session_id": a2["session_id"],
+                "status": "done",
+                "final_result": {"adjusted_score": 82, "decision": "Selected"},
+            }
+        )
+        # stu2 only has Attempt 1 (Pass: 60)
+        self.db.exam_sessions.insert_one(
+            {
+                "tenant_id": "acme",
+                "username": "stu2",
+                "session_id": "s2_att1",
+                "attempt_number": 1,
+                "status": "completed",
+                "started_at": "2026-12-06T10:00:00Z",
+            }
+        )
+        self.db.evaluations.insert_one(
+            {
+                "tenant_id": "acme",
+                "username": "stu2",
+                "session_id": "s2_att1",
+                "status": "done",
+                "final_result": {"adjusted_score": 60, "decision": "Selected"},
+            }
+        )
+
+        with patch.object(admin_routes, "get_db", return_value=self.db):
+            latest_res = admin_routes.dashboard_stats(attempt="latest", admin={"tenant_id": "acme", "role": "admin"})
+            att1_res = admin_routes.dashboard_stats(attempt="1", admin={"tenant_id": "acme", "role": "admin"})
+            att2_res = admin_routes.dashboard_stats(attempt="2", admin={"tenant_id": "acme", "role": "admin"})
+            with self.assertRaises(HTTPException):
+                admin_routes.dashboard_stats(attempt="0", admin={"tenant_id": "acme", "role": "admin"})
+
+        # Latest (highest cohort attempt = 2): only stu1 has reached Attempt 2 (82 -> excellent)
+        lgb = latest_res["grade_breakdown"]
+        self.assertEqual(lgb["maxAttempt"], 2)
+        self.assertEqual(lgb["gradedCandidates"], 1)
+        self.assertEqual(lgb["buckets"], {"excellent": 1, "pass": 0, "needs_review": 0, "flagged_terminated": 0})
+        self.assertEqual(lgb["avgScore"], 82.0)
+
+        # Attempt 1: stu1 (terminated -> excluded from avg), stu2 (60 -> pass), avg = 60.0
+        a1gb = att1_res["grade_breakdown"]
+        self.assertEqual(a1gb["maxAttempt"], 2)
+        self.assertEqual(a1gb["gradedCandidates"], 2)
+        self.assertEqual(a1gb["buckets"], {"excellent": 0, "pass": 1, "needs_review": 0, "flagged_terminated": 1})
+        self.assertEqual(a1gb["avgScore"], 60.0)
+
+        # Attempt 2: only stu1 (82 -> excellent)
+        a2gb = att2_res["grade_breakdown"]
+        self.assertEqual(a2gb["gradedCandidates"], 1)
+        self.assertEqual(a2gb["buckets"], {"excellent": 1, "pass": 0, "needs_review": 0, "flagged_terminated": 0})
+        self.assertEqual(a2gb["avgScore"], 82.0)
+
+        # Once stu2 also finishes Attempt 2 (score 66), Latest (Attempt 2) shows both candidates
+        self.db.exam_sessions.insert_one(
+            {
+                "tenant_id": "acme",
+                "username": "stu2",
+                "session_id": "s2_att2",
+                "attempt_number": 2,
+                "status": "completed",
+                "started_at": "2026-12-06T12:00:00Z",
+            }
+        )
+        self.db.evaluations.insert_one(
+            {
+                "tenant_id": "acme",
+                "username": "stu2",
+                "session_id": "s2_att2",
+                "status": "done",
+                "final_result": {"adjusted_score": 66, "decision": "Selected"},
+            }
+        )
+        with patch.object(admin_routes, "get_db", return_value=self.db):
+            both_latest = admin_routes.dashboard_stats(attempt="latest", admin={"tenant_id": "acme", "role": "admin"})
+        blgb = both_latest["grade_breakdown"]
+        self.assertEqual(blgb["gradedCandidates"], 2)
+        self.assertEqual(blgb["buckets"], {"excellent": 1, "pass": 1, "needs_review": 0, "flagged_terminated": 0})
+        self.assertEqual(blgb["avgScore"], 74.0)
+        self.assertEqual([c["name"] for c in blgb["bucket_candidates"]["excellent"]], ["Student One"])
+        self.assertEqual([c["name"] for c in blgb["bucket_candidates"]["pass"]], ["Student Two"])
+        self.assertEqual(blgb["bucket_candidates"]["excellent"][0]["score"], 82.0)
+        self.assertEqual(blgb["bucket_candidates"]["pass"][0]["attempt_number"], 2)
+
+        # All-terminated slice (Attempt 3, also now Latest) returns avgScore = 0
+        self.db.exam_sessions.insert_one(
+            {
+                "tenant_id": "acme",
+                "username": "stu2",
+                "session_id": "s2_att3",
+                "attempt_number": 3,
+                "status": "terminated",
+                "started_at": "2026-12-07T10:00:00Z",
+            }
+        )
+        with patch.object(admin_routes, "get_db", return_value=self.db):
+            att3_res = admin_routes.dashboard_stats(attempt="3", admin={"tenant_id": "acme", "role": "admin"})
+            latest3_res = admin_routes.dashboard_stats(attempt="latest", admin={"tenant_id": "acme", "role": "admin"})
+        a3gb = att3_res["grade_breakdown"]
+        self.assertEqual(a3gb["buckets"], {"excellent": 0, "pass": 0, "needs_review": 0, "flagged_terminated": 1})
+        self.assertEqual(a3gb["gradedCandidates"], 1)
+        self.assertEqual(a3gb["avgScore"], 0)
+        self.assertFalse(a3gb["has_graded_scores"])
+        self.assertEqual(latest3_res["grade_breakdown"]["buckets"], a3gb["buckets"])
+        self.assertEqual(latest3_res["grade_breakdown"]["maxAttempt"], 3)
+
+    def test_admin_list_submissions_groups_by_attempt_and_orders_questions(self) -> None:
+        from app.admin import routes as admin_routes
+
+        self.db.users.insert_one({"tenant_id": "acme", "username": "doraemon", "name": "Doraemon", "role": "student"})
+        self.db.exam_sessions.insert_one(
+            {
+                "tenant_id": "acme",
+                "username": "doraemon",
+                "session_id": "s_d1",
+                "attempt_number": 1,
+                "status": "completed",
+                "score": 78,
+                "started_at": "2026-12-05T10:00:00Z",
+                "ended_at": "2026-12-05T10:15:00Z",
+            }
+        )
+        # 3 questions answered in Attempt 1
+        self.db.submissions.insert_one(
+            {
+                "tenant_id": "acme",
+                "username": "doraemon",
+                "student_name": "Doraemon",
+                "session_id": "s_d1",
+                "attempt_number": 1,
+                "question_id": 2,
+                "question_order": 2,
+                "question_text": "Q2 text",
+                "question_category": "Python",
+                "answer": "Ans 2",
+                "submitted_at": "2026-12-05T10:10:00Z",
+            }
+        )
+        self.db.submissions.insert_one(
+            {
+                "tenant_id": "acme",
+                "username": "doraemon",
+                "student_name": "Doraemon",
+                "session_id": "s_d1",
+                "attempt_number": 1,
+                "question_id": 1,
+                "question_order": 1,
+                "question_text": "Q1 text",
+                "question_category": "SQL",
+                "answer": "Ans 1",
+                "submitted_at": "2026-12-05T10:05:00Z",
+            }
+        )
+        self.db.submissions.insert_one(
+            {
+                "tenant_id": "acme",
+                "username": "doraemon",
+                "student_name": "Doraemon",
+                "session_id": "s_d1",
+                "attempt_number": 1,
+                "question_id": 3,
+                "question_order": 3,
+                "question_text": "Q3 text",
+                "question_category": "Python",
+                "answer": "Ans 3",
+                "submitted_at": "2026-12-05T10:14:00Z",
+            }
+        )
+
+        with patch.object(admin_routes, "get_db", return_value=self.db):
+            res1 = admin_routes.list_submissions({"tenant_id": "acme", "role": "admin"})
+            stats1 = admin_routes.dashboard_stats({"tenant_id": "acme", "role": "admin"})
+
+        # Only 1 attempt -> only 1 entry in All Submissions & total_submissions = 1
+        self.assertEqual(len(res1["submissions"]), 1)
+        self.assertEqual(stats1["total_submissions"], 1)
+        att1 = res1["submissions"][0]
+        self.assertEqual(att1["student_name"], "Doraemon")
+        self.assertEqual(att1["attempt_number"], 1)
+        self.assertEqual(att1["score"], 78)
+        self.assertEqual([q["question_text"] for q in att1["questions"]], ["Q1 text", "Q2 text", "Q3 text"])
+        self.assertEqual(att1["categories"], ["SQL", "Python"])
+
+        # Add Attempt 2 (terminated) even with legacy duplicate attempt_number=1 -> sequential Attempt 2 with is_terminated=True
+        self.db.exam_sessions.insert_one(
+            {
+                "tenant_id": "acme",
+                "username": "doraemon",
+                "session_id": "s_d2",
+                "attempt_number": 1,
+                "status": "terminated",
+                "termination_reason": "Multiple faces detected",
+                "score": 88,
+                "started_at": "2026-12-06T10:00:00Z",
+                "ended_at": "2026-12-06T10:12:00Z",
+            }
+        )
+        self.db.submissions.insert_one(
+            {
+                "tenant_id": "acme",
+                "username": "doraemon",
+                "student_name": "Doraemon",
+                "session_id": "s_d2",
+                "attempt_number": 1,
+                "question_id": 4,
+                "question_order": 1,
+                "question_text": "Q4 text",
+                "question_category": "DSA",
+                "answer": "Ans 4",
+                "submitted_at": "2026-12-06T10:11:00Z",
+            }
+        )
+        with patch.object(admin_routes, "get_db", return_value=self.db):
+            res2 = admin_routes.list_submissions({"tenant_id": "acme", "role": "admin"})
+
+        self.assertEqual(len(res2["submissions"]), 2)
+        self.assertEqual([r["attempt_number"] for r in res2["submissions"]], [2, 1])
+        self.assertTrue(res2["submissions"][0]["is_terminated"])
+        self.assertFalse(res2["submissions"][1]["is_terminated"])
+
+        # Attempt 3: terminated with 0 answered questions -> still shown in All Submissions & Overview
+        self.db.exam_sessions.insert_one(
+            {
+                "tenant_id": "acme",
+                "username": "doraemon",
+                "session_id": "s_d3",
+                "attempt_number": 3,
+                "status": "terminated",
+                "termination_reason": "No face detected",
+                "started_at": "2026-12-07T10:00:00Z",
+                "ended_at": "2026-12-07T10:01:00Z",
+            }
+        )
+        # Attempt 4: superseded/abandoned after answering 2 of 4 questions (80, 60 -> 35.0% Needs Improvement)
+        self.db.exam_sessions.insert_one(
+            {
+                "tenant_id": "acme",
+                "username": "doraemon",
+                "session_id": "s_d4",
+                "attempt_number": 4,
+                "status": "abandoned",
+                "total_questions": 4,
+                "termination_reason": "Superseded by new session",
+                "started_at": "2026-12-08T10:00:00Z",
+                "ended_at": "2026-12-08T10:08:00Z",
+            }
+        )
+        self.db.submissions.insert_one(
+            {
+                "tenant_id": "acme",
+                "username": "doraemon",
+                "student_name": "Doraemon",
+                "session_id": "s_d4",
+                "attempt_number": 4,
+                "question_id": 10,
+                "question_order": 1,
+                "question_text": "Q10 text",
+                "question_category": "Python",
+                "answer": "Ans 10",
+                "score": 80,
+                "submitted_at": "2026-12-08T10:04:00Z",
+            }
+        )
+        self.db.submissions.insert_one(
+            {
+                "tenant_id": "acme",
+                "username": "doraemon",
+                "student_name": "Doraemon",
+                "session_id": "s_d4",
+                "attempt_number": 4,
+                "question_id": 11,
+                "question_order": 2,
+                "question_text": "Q11 text",
+                "question_category": "Python",
+                "answer": "Ans 11",
+                "score": 60,
+                "submitted_at": "2026-12-08T10:07:00Z",
+            }
+        )
+        # Refunded startup failure must remain excluded
+        self.db.exam_sessions.insert_one(
+            {
+                "tenant_id": "acme",
+                "username": "doraemon",
+                "session_id": "s_d_ref",
+                "attempt_number": 5,
+                "status": "abandoned",
+                "attempt_refunded": True,
+                "started_at": "2026-12-09T10:00:00Z",
+                "ended_at": "2026-12-09T10:00:20Z",
+            }
+        )
+
+        with patch.object(admin_routes, "get_db", return_value=self.db):
+            res3 = admin_routes.list_submissions({"tenant_id": "acme", "role": "admin"})
+            stats3 = admin_routes.dashboard_stats({"tenant_id": "acme", "role": "admin"}, attempt="3")
+            stats4 = admin_routes.dashboard_stats({"tenant_id": "acme", "role": "admin"}, attempt="4")
+
+        self.assertEqual(len(res3["submissions"]), 4)
+        self.assertEqual([r["attempt_number"] for r in res3["submissions"]], [4, 3, 2, 1])
+        self.assertEqual(res3["submissions"][0]["score"], 35.0)
+        self.assertEqual(res3["submissions"][0]["status"], "abandoned")
+        self.assertEqual(res3["submissions"][1]["question_count"], 0)
+        self.assertEqual(res3["submissions"][1]["score"], 0.0)
+        self.assertTrue(res3["submissions"][1]["is_terminated"])
+        self.assertEqual(stats3["grade_breakdown"]["buckets"]["flagged_terminated"], 1)
+        self.assertEqual(stats4["grade_breakdown"]["buckets"]["needs_review"], 1)
+        self.assertEqual(stats4["grade_breakdown"]["avgScore"], 35.0)
+        self.assertEqual(stats4["grade_breakdown"]["maxAttempt"], 4)
 
     def test_tenant_admin_head_photo_upload_replace_delete_and_admin_me(self) -> None:
         import tempfile

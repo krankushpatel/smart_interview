@@ -1,5 +1,7 @@
-import { Component, EventEmitter, Input, Output } from '@angular/core';
+import { Component, EventEmitter, HostListener, Input, OnChanges, Output, SimpleChanges } from '@angular/core';
 import { CommonModule } from '@angular/common';
+import { FormsModule } from '@angular/forms';
+import { UiSelectComponent, UiSelectOption } from '../../../components/ui-select/ui-select.component';
 
 interface KpiCardItem {
   key: 'total_students' | 'total_questions' | 'total_submissions' | 'active_exams' | 'total_groups';
@@ -8,8 +10,18 @@ interface KpiCardItem {
   icon: 'students' | 'questions' | 'submissions' | 'live' | 'groups';
 }
 
+export interface BucketCandidateItem {
+  username: string;
+  name: string;
+  attempt_number: number;
+  score: number | null;
+  status: string;
+  session_id?: string;
+}
+
 interface GradeBarItem {
   key: 'excellent' | 'pass' | 'failed' | 'flagged';
+  backendKey: 'excellent' | 'pass' | 'needs_review' | 'flagged_terminated';
   label: string;
   range: string;
   count: number;
@@ -17,12 +29,13 @@ interface GradeBarItem {
   heightPct: number;
   barColor: string;
   barGradient: string;
+  candidates: BucketCandidateItem[];
 }
 
 @Component({
   selector: 'app-admin-overview',
   standalone: true,
-  imports: [CommonModule],
+  imports: [CommonModule, FormsModule, UiSelectComponent],
   template: `
     <div class="stats-grid">
       <button
@@ -84,9 +97,14 @@ interface GradeBarItem {
         <div class="breakdown-head">
           <span class="breakdown-title">Evaluation Grades Breakdown</span>
           <div class="breakdown-meta">
-            <span class="avg-score-pill">
-              Avg Score: <strong>{{ averageScoreDisplay }}%</strong>
-            </span>
+            <app-ui-select
+              class="attempt-select"
+              [compact]="true"
+              [options]="attemptOptions"
+              [ngModel]="selectedAttempt"
+              (ngModelChange)="onAttemptSelected($event)"
+              ariaLabel="Filter evaluation breakdown by attempt"
+            ></app-ui-select>
             <span class="graded-legend">
               <span class="legend-dot"></span>
               Graded Candidates <strong>({{ totalOutcomes }})</strong>
@@ -95,10 +113,14 @@ interface GradeBarItem {
         </div>
 
         <div class="empty-chart-note" *ngIf="totalOutcomes === 0">
-          No graded exams yet - results will appear once candidates complete an exam.
+          {{
+            selectedAttempt === 'latest'
+              ? 'No graded exams yet - results will appear once candidates complete an exam.'
+              : 'No graded or terminated exams recorded for Attempt ' + selectedAttempt + '.'
+          }}
         </div>
 
-        <div class="bar-chart-shell">
+        <div class="bar-chart-shell" [class.is-loading]="attemptLoading">
           <div class="y-axis" aria-hidden="true">
             <span *ngFor="let tick of yTicks">{{ tick }}</span>
           </div>
@@ -112,10 +134,19 @@ interface GradeBarItem {
               <button
                 type="button"
                 class="bar-col"
-                *ngFor="let bar of bars"
-                (click)="navigate.emit('submissions')"
-                [title]="bar.label + ' (' + bar.range + '): ' + bar.count + ' (' + bar.percent + '%) - View submissions'"
-                [attr.aria-label]="bar.label + ': ' + bar.count + ' candidates (' + bar.percent + '%). Click to view submissions.'"
+                *ngFor="let bar of bars; trackBy: trackByBarKey"
+                [class.is-empty]="bar.count === 0"
+                (click)="onBarClick(bar)"
+                [title]="
+                  bar.count > 0
+                    ? bar.label + ' (' + bar.range + '): ' + bar.count + ' (' + bar.percent + '%) - Click to view students'
+                    : bar.label + ' (' + bar.range + '): 0 candidates'
+                "
+                [attr.aria-label]="
+                  bar.count > 0
+                    ? bar.label + ': ' + bar.count + ' candidates (' + bar.percent + '%). Click to view student names.'
+                    : bar.label + ': 0 candidates.'
+                "
               >
                 <div class="bar-track">
                   <div class="bar-value-row" [style.bottom]="bar.count > 0 ? bar.heightPct + '%' : '5px'">
@@ -136,14 +167,75 @@ interface GradeBarItem {
           </div>
 
           <div class="x-axis">
-            <div class="x-label-col" *ngFor="let bar of bars">
+            <button
+              type="button"
+              class="x-label-col"
+              *ngFor="let bar of bars; trackBy: trackByBarKey"
+              [class.is-clickable]="bar.count > 0"
+              (click)="onBarClick(bar)"
+            >
               <span class="x-title">
                 <span class="x-dot" [style.background]="bar.barColor"></span>
                 <span>{{ bar.label }}</span>
               </span>
               <span class="x-range">{{ bar.range }}</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Category Students Popup -->
+    <div class="bucket-modal-backdrop" *ngIf="activeBucketModal as modal" (click)="closeBucketModal()">
+      <div class="bucket-modal-box" (click)="$event.stopPropagation()" role="dialog" aria-modal="true">
+        <div class="bucket-modal-head">
+          <div class="bucket-modal-title-wrap">
+            <span class="bucket-modal-dot" [style.background]="modal.barColor"></span>
+            <div>
+              <h3>{{ modal.label }}</h3>
+              <span class="bucket-modal-sub">
+                {{ modal.range }} &middot; {{ attemptSubtitle }} &middot; {{ modal.count }} student{{ modal.count === 1 ? '' : 's' }}
+              </span>
             </div>
           </div>
+          <button type="button" class="bucket-close-btn" (click)="closeBucketModal()" aria-label="Close popup">&times;</button>
+        </div>
+
+        <div class="bucket-student-list" *ngIf="modal.candidates.length > 0; else missingCandidatesTpl">
+          <div class="bucket-student-row" *ngFor="let stu of modal.candidates; let idx = index">
+            <div class="stu-left">
+              <span class="stu-index">{{ idx + 1 }}.</span>
+              <div class="stu-identity">
+                <div class="stu-name-row">
+                  <strong>{{ stu.name || stu.username }}</strong>
+                  <span
+                    class="stu-score-badge"
+                    [class.is-flagged]="modal.backendKey === 'flagged_terminated' || stu.status === 'terminated'"
+                    [class.is-excellent]="modal.backendKey === 'excellent'"
+                    [class.is-pass]="modal.backendKey === 'pass'"
+                    [class.is-warn]="modal.backendKey === 'needs_review'"
+                  >
+                    {{
+                      modal.backendKey === 'flagged_terminated' || stu.status === 'terminated'
+                        ? 'Terminated'
+                        : (stu.score !== null && stu.score !== undefined ? (stu.score + '%') : 'Pending')
+                    }}
+                  </span>
+                </div>
+                <small>&#64;{{ stu.username }} &middot; Attempt {{ stu.attempt_number }}</small>
+              </div>
+            </div>
+            <button type="button" class="btn-stu-view" (click)="openStudentSubmission(stu)">View</button>
+          </div>
+        </div>
+        <ng-template #missingCandidatesTpl>
+          <div class="bucket-empty-hint">
+            Student details are not available in this stats payload yet. Please restart the backend server and refresh the page.
+          </div>
+        </ng-template>
+
+        <div class="bucket-modal-actions">
+          <button type="button" class="btn-modal-primary" (click)="closeBucketModal()">Close</button>
         </div>
       </div>
     </div>
@@ -352,21 +444,9 @@ interface GradeBarItem {
       gap: 10px;
     }
 
-    .avg-score-pill {
-      display: inline-flex;
-      align-items: center;
-      gap: 5px;
-      padding: 3px 10px;
-      border-radius: 999px;
-      background: var(--accent-soft);
-      border: 1px solid rgba(59, 130, 246, 0.25);
-      color: var(--accent-text);
-      font-size: 0.78rem;
-      font-weight: 600;
-
-      strong {
-        color: var(--text-primary);
-      }
+    .attempt-select {
+      width: auto;
+      min-width: 146px;
     }
 
     .graded-legend {
@@ -405,6 +485,12 @@ interface GradeBarItem {
       grid-template-rows: minmax(140px, 1fr) auto;
       column-gap: 12px;
       padding-top: 26px;
+      transition: opacity 0.15s ease;
+
+      &.is-loading {
+        opacity: 0.6;
+        pointer-events: none;
+      }
     }
 
     .y-axis {
@@ -495,9 +581,13 @@ interface GradeBarItem {
       transition: transform 0.18s ease, background-color 0.18s ease;
     }
 
-    .bar-col:hover .bar-track {
+    .bar-col:not(.is-empty):hover .bar-track {
       transform: translateY(-2px);
       background: rgba(148, 163, 184, 0.07);
+    }
+
+    .bar-col.is-empty {
+      cursor: default;
     }
 
     .bar-value-row {
@@ -565,6 +655,19 @@ interface GradeBarItem {
       text-align: center;
       gap: 2px;
       min-width: 0;
+      border: none;
+      background: transparent;
+      padding: 0;
+      font: inherit;
+      cursor: default;
+
+      &.is-clickable {
+        cursor: pointer;
+
+        &:hover .x-title {
+          color: var(--accent-text);
+        }
+      }
     }
 
     .x-title {
@@ -602,12 +705,261 @@ interface GradeBarItem {
         font-size: 0.68rem;
       }
     }
+
+    .bucket-modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(2, 6, 23, 0.72);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      z-index: 260;
+    }
+
+    .bucket-modal-box {
+      width: 100%;
+      max-width: 480px;
+      max-height: 82vh;
+      display: flex;
+      flex-direction: column;
+      background: var(--bg-secondary);
+      border: 1px solid var(--border-color);
+      border-radius: 14px;
+      padding: 20px 22px;
+      box-shadow: 0 20px 44px rgba(2, 6, 23, 0.45);
+    }
+
+    .bucket-modal-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 14px;
+      flex-shrink: 0;
+    }
+
+    .bucket-modal-title-wrap {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+
+      h3 {
+        margin: 0 0 2px;
+        font-size: 1.04rem;
+        color: var(--text-primary);
+      }
+    }
+
+    .bucket-modal-dot {
+      width: 11px;
+      height: 11px;
+      border-radius: 50%;
+      flex-shrink: 0;
+    }
+
+    .bucket-modal-sub {
+      display: block;
+      font-size: 0.79rem;
+      font-weight: 600;
+      color: var(--text-secondary);
+    }
+
+    .bucket-close-btn {
+      width: 30px;
+      height: 30px;
+      border-radius: 8px;
+      border: 1px solid var(--border-color);
+      background: var(--bg-primary);
+      color: var(--text-secondary);
+      font-size: 1.15rem;
+      line-height: 1;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      flex-shrink: 0;
+
+      &:hover {
+        color: var(--text-primary);
+        border-color: var(--focus-border, rgba(59, 130, 246, 0.72));
+      }
+    }
+
+    .bucket-student-list {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding-right: 2px;
+    }
+
+    .bucket-empty-hint {
+      padding: 14px;
+      border-radius: 10px;
+      background: var(--bg-primary);
+      border: 1px dashed var(--border-color);
+      color: var(--text-secondary);
+      font-size: 0.85rem;
+      line-height: 1.45;
+      text-align: center;
+    }
+
+    .bucket-student-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: var(--bg-primary);
+      border: 1px solid var(--border-color);
+    }
+
+    .stu-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+      flex: 1;
+    }
+
+    .stu-index {
+      font-size: 0.8rem;
+      font-weight: 700;
+      color: var(--text-muted);
+      min-width: 20px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .stu-identity {
+      min-width: 0;
+      flex: 1;
+
+      strong {
+        display: block;
+        font-size: 0.9rem;
+        color: var(--text-primary);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      small {
+        display: block;
+        font-size: 0.76rem;
+        color: var(--text-muted);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        margin-top: 2px;
+      }
+    }
+
+    .stu-name-row {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .stu-score-badge {
+      flex-shrink: 0;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 0.73rem;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      background: var(--bg-secondary);
+      border: 1px solid var(--border-color);
+      color: var(--text-secondary);
+
+      &.is-excellent {
+        background: rgba(16, 185, 129, 0.14);
+        border-color: rgba(16, 185, 129, 0.35);
+        color: #10b981;
+      }
+
+      &.is-pass {
+        background: var(--accent-soft);
+        border-color: rgba(59, 130, 246, 0.35);
+        color: var(--accent-text);
+      }
+
+      &.is-warn {
+        background: rgba(245, 158, 11, 0.14);
+        border-color: rgba(245, 158, 11, 0.35);
+        color: #f59e0b;
+      }
+
+      &.is-flagged {
+        background: rgba(239, 68, 68, 0.14);
+        border-color: rgba(239, 68, 68, 0.35);
+        color: var(--danger);
+      }
+    }
+
+    .btn-stu-view {
+      flex-shrink: 0;
+      padding: 6px 13px;
+      border-radius: 7px;
+      border: 1px solid var(--border-color);
+      background: var(--bg-secondary);
+      color: var(--text-primary);
+      font-size: 0.82rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: border-color 0.15s ease, color 0.15s ease, background-color 0.15s ease;
+
+      &:hover {
+        border-color: var(--accent);
+        color: var(--accent-text);
+        background: var(--accent-soft);
+      }
+    }
+
+    .bucket-modal-actions {
+      display: flex;
+      justify-content: flex-end;
+      gap: 10px;
+      margin-top: 16px;
+      flex-shrink: 0;
+    }
+
+    .btn-modal-primary {
+      padding: 8px 16px;
+      border: none;
+      border-radius: 8px;
+      background: var(--accent);
+      color: #ffffff;
+      font-weight: 600;
+      font-size: 0.85rem;
+      cursor: pointer;
+
+      &:hover {
+        background: var(--accent-hover);
+      }
+    }
   `],
 })
-export class AdminOverviewComponent {
+export class AdminOverviewComponent implements OnChanges {
   @Input() stats: any = {};
   @Input() examSettings: any = {};
+  @Input() selectedAttempt: string | number = 'latest';
+  @Input() attemptLoading = false;
   @Output() navigate = new EventEmitter<string>();
+  @Output() attemptChange = new EventEmitter<string | number>();
+  @Output() viewStudentSubmission = new EventEmitter<BucketCandidateItem>();
+
+  attemptOptions: UiSelectOption[] = [{ value: 'latest', label: 'Latest Attempt' }];
+  bars: GradeBarItem[] = [];
+  yTicks: number[] = [4, 3, 2, 1, 0];
+  private lastBuiltMaxAttempt = -1;
+  activeBucketModal: GradeBarItem | null = null;
 
   readonly kpiCards: readonly KpiCardItem[] = [
     { key: 'total_students', label: 'Total Students', target: 'students', icon: 'students' },
@@ -617,9 +969,80 @@ export class AdminOverviewComponent {
     { key: 'total_groups', label: 'Total Groups', target: 'students:groups', icon: 'groups' },
   ];
 
-  get averageScoreDisplay(): number {
-    const raw = Number(this.stats?.average_score ?? 0);
-    return Number.isFinite(raw) ? Math.round(raw * 10) / 10 : 0;
+  constructor() {
+    this.rebuildChartData();
+  }
+
+  ngOnChanges(changes: SimpleChanges): void {
+    if (changes['stats'] || changes['examSettings']) {
+      this.rebuildAttemptOptions();
+      this.rebuildChartData();
+      if (this.activeBucketModal) {
+        const refreshed = this.bars.find((b) => b.key === this.activeBucketModal?.key);
+        this.activeBucketModal = refreshed && refreshed.count > 0 ? refreshed : null;
+      }
+    }
+    if (changes['selectedAttempt'] && !changes['selectedAttempt'].firstChange) {
+      this.activeBucketModal = null;
+    }
+  }
+
+  trackByBarKey(_: number, bar: GradeBarItem): string {
+    return bar.key;
+  }
+
+  get attemptSubtitle(): string {
+    if (this.selectedAttempt === 'latest') {
+      return this.maxAttempt > 0 ? `Latest (Attempt ${this.maxAttempt})` : 'Latest Attempt';
+    }
+    return `Attempt ${this.selectedAttempt}`;
+  }
+
+  onBarClick(bar: GradeBarItem): void {
+    if (bar.count <= 0) return;
+    this.activeBucketModal = bar;
+  }
+
+  closeBucketModal(): void {
+    this.activeBucketModal = null;
+  }
+
+  openStudentSubmission(stu: BucketCandidateItem): void {
+    this.activeBucketModal = null;
+    this.viewStudentSubmission.emit(stu);
+  }
+
+  @HostListener('document:keydown.escape')
+  onEscapeKey(): void {
+    if (this.activeBucketModal) {
+      this.closeBucketModal();
+    }
+  }
+
+  get maxAttempt(): number {
+    const b = this.breakdown;
+    const raw = Number(b.max_attempt ?? b.maxAttempt ?? this.stats?.max_attempt ?? 0);
+    if (Number.isFinite(raw) && raw >= 1) {
+      return Math.floor(raw);
+    }
+    return this.totalOutcomes > 0 ? 1 : 0;
+  }
+
+  private rebuildAttemptOptions(): void {
+    const maxAtt = this.maxAttempt;
+    if (maxAtt === this.lastBuiltMaxAttempt) return;
+    this.lastBuiltMaxAttempt = maxAtt;
+    const opts: UiSelectOption[] = [{ value: 'latest', label: 'Latest Attempt' }];
+    for (let i = 1; i <= maxAtt; i++) {
+      opts.push({ value: i, label: `Attempt ${i}` });
+    }
+    this.attemptOptions = opts;
+  }
+
+  onAttemptSelected(value: string | number): void {
+    const next = value === 'latest' || value === '' || value === null || value === undefined ? 'latest' : Number(value);
+    if (next === this.selectedAttempt) return;
+    this.attemptChange.emit(next);
   }
 
   private get breakdown(): any {
@@ -671,58 +1094,67 @@ export class AdminOverviewComponent {
     return step * 4;
   }
 
-  get yTicks(): number[] {
+  private rebuildChartData(): void {
     const max = this.yMax;
-    return [max, Math.round(max * 0.75), Math.round(max * 0.5), Math.round(max * 0.25), 0];
-  }
+    this.yTicks = [max, Math.round(max * 0.75), Math.round(max * 0.5), Math.round(max * 0.25), 0];
 
-  get bars(): GradeBarItem[] {
     const b = this.breakdown;
     const total = this.totalOutcomes;
-    const maxScale = this.yMax;
+    const maxScale = max;
+    const candMap = b.bucket_candidates || b.bucketCandidates || {};
     const items: Array<{
       key: GradeBarItem['key'];
+      backendKey: GradeBarItem['backendKey'];
       label: string;
       range: string;
       count: number;
       barColor: string;
       barGradient: string;
+      candidates: BucketCandidateItem[];
     }> = [
       {
         key: 'excellent',
+        backendKey: 'excellent',
         label: 'Excellent',
         range: `${this.excellentThreshold}%+`,
         count: Number(b.excellent || 0),
         barColor: '#10b981',
         barGradient: 'linear-gradient(180deg, #34d399 0%, #10b981 100%)',
+        candidates: Array.isArray(candMap.excellent) ? candMap.excellent : [],
       },
       {
         key: 'pass',
+        backendKey: 'pass',
         label: 'Pass',
         range: `${this.passThreshold}%-${this.excellentThreshold - 1}%`,
         count: this.passCount,
         barColor: 'var(--accent)',
         barGradient: 'linear-gradient(180deg, var(--accent) 0%, var(--accent-hover) 100%)',
+        candidates: Array.isArray(candMap.pass) ? candMap.pass : [],
       },
       {
         key: 'failed',
+        backendKey: 'needs_review',
         label: 'Needs Improvement',
         range: `<${this.passThreshold}%`,
         count: Number(b.needs_review || 0),
         barColor: '#f59e0b',
         barGradient: 'linear-gradient(180deg, #fbbf24 0%, #f59e0b 100%)',
+        candidates: Array.isArray(candMap.needs_review) ? candMap.needs_review : [],
       },
       {
         key: 'flagged',
+        backendKey: 'flagged_terminated',
         label: 'Flagged / Terminated',
         range: 'Proctored / Admin',
         count: Number(b.flagged_terminated || 0),
         barColor: 'var(--danger)',
         barGradient: 'linear-gradient(180deg, #f87171 0%, var(--danger) 100%)',
+        candidates: Array.isArray(candMap.flagged_terminated) ? candMap.flagged_terminated : [],
       },
     ];
 
-    return items.map((item) => ({
+    this.bars = items.map((item) => ({
       ...item,
       percent: total > 0 ? Math.round((item.count / total) * 100) : 0,
       heightPct: item.count > 0 ? Math.min(100, Math.max(4, Math.round((item.count / maxScale) * 100))) : 0,

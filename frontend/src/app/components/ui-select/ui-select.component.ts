@@ -15,6 +15,7 @@ import { ControlValueAccessor, NG_VALUE_ACCESSOR } from '@angular/forms';
 export interface UiSelectOption {
   value: any;
   label: string;
+  dotColor?: string;
 }
 
 const ACTIVE_SELECTS = new Set<UiSelectComponent>();
@@ -49,7 +50,13 @@ const ACTIVE_SELECTS = new Set<UiSelectComponent>();
         (click)="toggle($event)"
         (keydown)="onTriggerKeydown($event)"
       >
-        <span class="ui-select-label">{{ selectedLabel }}</span>
+        <span
+          class="opt-dot"
+          *ngIf="selectedOption?.dotColor"
+          [style.background]="selectedOption!.dotColor"
+          aria-hidden="true"
+        ></span>
+        <span class="ui-select-label" [class.is-placeholder]="!selectedOption">{{ selectedLabel }}</span>
         <svg
           *ngIf="!borderless"
           class="ui-select-chevron"
@@ -80,7 +87,7 @@ const ACTIVE_SELECTS = new Set<UiSelectComponent>();
         (click)="$event.stopPropagation()"
       >
         <button
-          *ngFor="let opt of normalizedOptions; let idx = index"
+          *ngFor="let opt of normalizedOptions; let idx = index; trackBy: trackByOption"
           type="button"
           role="option"
           class="ui-select-opt"
@@ -89,6 +96,12 @@ const ACTIVE_SELECTS = new Set<UiSelectComponent>();
           [attr.aria-selected]="isSelected(opt)"
           (click)="selectOption(opt)"
         >
+          <span
+            class="opt-dot"
+            *ngIf="opt.dotColor"
+            [style.background]="opt.dotColor"
+            aria-hidden="true"
+          ></span>
           <span class="opt-text">{{ opt.label }}</span>
           <svg
             *ngIf="isSelected(opt)"
@@ -147,10 +160,11 @@ const ACTIVE_SELECTS = new Set<UiSelectComponent>();
     }
 
     .is-open .ui-select-trigger,
+    .ui-select-trigger:focus,
     .ui-select-trigger:focus-visible {
       outline: none;
-      border-color: var(--accent);
-      box-shadow: 0 0 0 2px var(--accent-soft);
+      border-color: var(--focus-border, rgba(59, 130, 246, 0.72));
+      box-shadow: none;
     }
 
     .is-disabled .ui-select-trigger {
@@ -182,6 +196,18 @@ const ACTIVE_SELECTS = new Set<UiSelectComponent>();
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
+
+      &.is-placeholder {
+        color: var(--text-muted);
+        font-weight: 500;
+      }
+    }
+
+    .opt-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      flex-shrink: 0;
     }
 
     .is-borderless .ui-select-label {
@@ -334,18 +360,35 @@ export class UiSelectComponent implements ControlValueAccessor, OnChanges, OnDes
         const val = item[this.optionValueKey];
         const rawLabel = item[this.optionLabelKey];
         const label = `${this.optionPrefix}${rawLabel ?? val ?? ''}`;
-        out.push({ value: val, label });
+        const dotColor = item.dotColor ? String(item.dotColor) : undefined;
+        out.push({ value: val, label, ...(dotColor ? { dotColor } : {}) });
       } else {
         out.push({ value: item, label: `${this.optionPrefix}${item}` });
       }
     }
-    this.normalizedOptions = out;
+    const same =
+      out.length === this.normalizedOptions.length &&
+      out.every(
+        (o, i) =>
+          o.value === this.normalizedOptions[i].value &&
+          o.label === this.normalizedOptions[i].label &&
+          o.dotColor === this.normalizedOptions[i].dotColor
+      );
+    if (!same) {
+      this.normalizedOptions = out;
+    }
+  }
+
+  trackByOption(idx: number, opt: UiSelectOption): string {
+    return `${idx}::${String(opt.value)}::${opt.label}`;
+  }
+
+  get selectedOption(): UiSelectOption | undefined {
+    return this.normalizedOptions.find((o) => this.isSelected(o));
   }
 
   get selectedLabel(): string {
-    const found = this.normalizedOptions.find((o) => this.isSelected(o));
-    if (found) return found.label;
-    return this.placeholder;
+    return this.selectedOption?.label ?? this.placeholder;
   }
 
   isSelected(opt: UiSelectOption): boolean {

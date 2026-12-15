@@ -526,24 +526,47 @@
           <h3>Book a Demo</h3>
           <p>Tell us about your hiring or assessment needs. We will contact you within 48 hours.</p>
         </div>
-        <button type="button" class="close-btn" (click)="closeDemoModal()" aria-label="Close">&times;</button>
+        <button type="button" class="close-btn" (click)="closeDemoModal()" [disabled]="demoSubmitting" aria-label="Close">&times;</button>
       </div>
 
       <div class="demo-form" *ngIf="!demoSuccess">
         <div class="field">
           <label for="demoName">Full Name</label>
-          <input id="demoName" type="text" [(ngModel)]="demoName" placeholder="e.g. Rahul Sharma" />
+          <input
+            id="demoName"
+            type="text"
+            [(ngModel)]="demoName"
+            [class.is-invalid]="isDemoNameTooShort"
+            placeholder="e.g. Rahul Sharma"
+          />
+          <div class="field-hint err" *ngIf="isDemoNameTooShort">Please enter at least 2 characters.</div>
         </div>
         <div class="field">
           <label for="demoEmail">Work Email</label>
-          <input id="demoEmail" type="email" [(ngModel)]="demoEmail" placeholder="e.g. rahul@company.com" />
+          <input
+            id="demoEmail"
+            type="email"
+            [(ngModel)]="demoEmail"
+            [class.is-invalid]="isDemoEmailInvalid"
+            placeholder="e.g. rahul@company.com"
+          />
+          <div class="field-hint err" *ngIf="isDemoEmailInvalid">Please enter a valid email address (e.g. rahul&#64;company.com).</div>
         </div>
         <div class="field">
           <label for="demoDesc">Description / Requirements</label>
-          <textarea id="demoDesc" rows="4" [(ngModel)]="demoDescription" placeholder="Tell us your expected monthly interviews, team size, or platform questions..."></textarea>
+          <textarea
+            id="demoDesc"
+            rows="4"
+            [(ngModel)]="demoDescription"
+            [class.is-invalid]="isDemoDescriptionTooShort"
+            placeholder="Tell us your expected monthly interviews, team size, or platform questions..."
+          ></textarea>
+          <div class="field-hint" [class.err]="isDemoDescriptionTooShort" *ngIf="demoDescriptionLength < 10">
+            At least 10 characters required ({{ demoDescriptionLength }}/10)
+          </div>
         </div>
         <div class="demo-error" *ngIf="demoError">{{ demoError }}</div>
-        <button type="button" class="btn-primary full-width" (click)="submitDemo()" [disabled]="demoSubmitting">
+        <button type="button" class="btn-primary full-width" (click)="submitDemo()" [disabled]="isDemoSubmitDisabled">
           {{ demoSubmitting ? 'Sending Request...' : 'Submit Demo Request' }}
         </button>
       </div>

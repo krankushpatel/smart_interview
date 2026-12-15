@@ -2,6 +2,7 @@
 import asyncio
 import csv
 import io
+import math
 import re
 from datetime import datetime, timezone
 from pathlib import Path
@@ -174,8 +175,46 @@ def admin_profile(admin: dict = Depends(require_admin)):
     return {"success": True, "admin": {**admin, "admin_photo_path": photo_path}}
 
 
-def _compute_grade_breakdown(db: Any, tid: str) -> Dict[str, Any]:
-    """Aggregate per-candidate latest graded or terminated outcome against org thresholds."""
+def _parse_attempt_filter(attempt: Any) -> Optional[int]:
+    """Parse 'latest' (None) or a positive integer attempt filter; handle FastAPI Query defaults cleanly."""
+    if attempt is None:
+        return None
+    if isinstance(attempt, bool):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="attempt must be 'latest' or a positive integer >= 1",
+        )
+    if isinstance(attempt, int):
+        if attempt < 1:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="attempt must be 'latest' or a positive integer >= 1",
+            )
+        return attempt
+    if not isinstance(attempt, str):
+        return None
+    raw = attempt.strip().lower()
+    if raw in ("", "latest"):
+        return None
+    try:
+        parsed = int(raw)
+    except ValueError:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="attempt must be 'latest' or a positive integer >= 1",
+        )
+    if parsed < 1:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="attempt must be 'latest' or a positive integer >= 1",
+        )
+    return parsed
+
+
+def _compute_grade_breakdown(db: Any, tid: str, attempt: Any = "latest") -> Dict[str, Any]:
+    """Aggregate strictly 1 canonical attempt per candidate (latest or attempt N) and compute avg score."""
+    target_attempt = _parse_attempt_filter(attempt)
+
     org_settings = get_org_exam_settings(db, tid)
     pass_th = int(org_settings.get("pass_score_threshold", 55))
     exc_th = max(pass_th + 1, int(org_settings.get("excellent_score_threshold", 70)))
@@ -187,42 +226,60 @@ def _compute_grade_breakdown(db: Any, tid: str) -> Dict[str, Any]:
         "flagged_terminated": 0,
     }
 
-    students = list(
-        db.users.find(
-            {"tenant_id": tid, "role": "student"},
-            {"_id": 0, "username": 1},
-        )
-    )
-    student_names = {str(s.get("username") or "").strip() for s in students if s.get("username")}
-    if not student_names:
+    def _empty_payload() -> Dict[str, Any]:
+        selected_label: Any = "latest" if target_attempt is None else target_attempt
+        empty_buckets: Dict[str, List[Dict[str, Any]]] = {k: [] for k in counts}
         return {
             **counts,
+            "buckets": dict(counts),
+            "bucket_candidates": empty_buckets,
+            "bucketCandidates": {k: [] for k in counts},
             "total_graded": 0,
+            "graded_candidates": 0,
+            "gradedCandidates": 0,
+            "avg_score": 0,
+            "avgScore": 0,
+            "has_graded_scores": False,
+            "attempt": selected_label,
+            "max_attempt": 0,
+            "maxAttempt": 0,
             "pass_threshold": pass_th,
             "excellent_threshold": exc_th,
         }
 
+    students = list(
+        db.users.find(
+            {"tenant_id": tid, "role": "student"},
+            {"_id": 0, "username": 1, "name": 1},
+        )
+    )
+    name_by_username: Dict[str, str] = {}
+    student_names = set()
+    for s in students:
+        uname = str(s.get("username") or "").strip()
+        if uname:
+            student_names.add(uname)
+            name_by_username[uname] = str(s.get("name") or uname).strip() or uname
+    if not student_names:
+        return _empty_payload()
+
     exam_sessions_coll = getattr(db, "exam_sessions", None)
     evals_coll = getattr(db, "evaluations", None)
+    subs_coll = getattr(db, "submissions", None)
 
-    latest_sess_by_user: Dict[str, Dict[str, Any]] = {}
-    if exam_sessions_coll is not None:
-        for s in exam_sessions_coll.find(
+    subs_by_key: Dict[tuple[str, str], List[Dict[str, Any]]] = {}
+    if subs_coll is not None:
+        for sub in subs_coll.find(
             {"tenant_id": tid},
-            {"_id": 0, "username": 1, "session_id": 1, "status": 1, "score": 1, "decision": 1, "started_at": 1, "ended_at": 1},
+            {"_id": 0, "username": 1, "session_id": 1, "score": 1},
         ):
-            uname = str(s.get("username") or "").strip()
-            st = str(s.get("status") or "").strip().lower()
-            if uname not in student_names or st not in ("completed", "terminated"):
-                continue
-            ts = str(s.get("ended_at") or s.get("started_at") or "")
-            prev = latest_sess_by_user.get(uname)
-            prev_ts = str((prev or {}).get("ended_at") or (prev or {}).get("started_at") or "")
-            if prev is None or ts >= prev_ts:
-                latest_sess_by_user[uname] = s
+            uname = str(sub.get("username") or "").strip()
+            sid = str(sub.get("session_id") or "").strip()
+            if uname in student_names and sid:
+                subs_by_key.setdefault((uname, sid), []).append(sub)
 
     eval_by_sid: Dict[str, Dict[str, Any]] = {}
-    latest_eval_by_user: Dict[str, Dict[str, Any]] = {}
+    evals_by_user: Dict[str, List[Dict[str, Any]]] = {}
     if evals_coll is not None:
         for ev in evals_coll.find(
             {"tenant_id": tid},
@@ -236,69 +293,459 @@ def _compute_grade_breakdown(db: Any, tid: str) -> Dict[str, Any]:
             sid = str(ev.get("session_id") or "").strip()
             if sid:
                 eval_by_sid[sid] = ev
-            ts = str(ev.get("evaluated_at") or ev.get("started_at") or "")
-            prev = latest_eval_by_user.get(uname)
-            prev_ts = str((prev or {}).get("evaluated_at") or (prev or {}).get("started_at") or "")
-            if prev is None or ts >= prev_ts:
-                latest_eval_by_user[uname] = ev
+            evals_by_user.setdefault(uname, []).append(ev)
+
+    sessions_by_user: Dict[str, List[Dict[str, Any]]] = {}
+    matched_sids_by_user: Dict[str, set] = {}
+    if exam_sessions_coll is not None:
+        for s in exam_sessions_coll.find(
+            {"tenant_id": tid},
+            {
+                "_id": 0,
+                "username": 1,
+                "session_id": 1,
+                "attempt_number": 1,
+                "status": 1,
+                "score": 1,
+                "decision": 1,
+                "total_questions": 1,
+                "attempt_refunded": 1,
+                "started_at": 1,
+                "ended_at": 1,
+            },
+        ):
+            uname = str(s.get("username") or "").strip()
+            st = str(s.get("status") or "").strip().lower()
+            if uname not in student_names or s.get("attempt_refunded") or st not in ("completed", "terminated", "abandoned", "ended"):
+                continue
+            sessions_by_user.setdefault(uname, []).append(s)
+            sid = str(s.get("session_id") or "").strip()
+            if sid:
+                matched_sids_by_user.setdefault(uname, set()).add(sid)
+
+    max_attempt = 0
+    cand_attempts_by_user: Dict[str, List[Dict[str, Any]]] = {}
 
     for uname in student_names:
-        sess = latest_sess_by_user.get(uname)
-        if sess and str(sess.get("status") or "").lower() == "terminated":
-            counts["flagged_terminated"] += 1
+        raw_items: List[Dict[str, Any]] = []
+        matched_sids = matched_sids_by_user.get(uname, set())
+
+        for sess in sessions_by_user.get(uname, []):
+            sid = str(sess.get("session_id") or "").strip()
+            ev = eval_by_sid.get(sid) if sid else None
+            raw_num = sess.get("attempt_number")
+            try:
+                parsed_num = int(raw_num) if raw_num is not None and int(raw_num) >= 1 else None
+            except (TypeError, ValueError):
+                parsed_num = None
+            start_ts = str(sess.get("started_at") or "")
+            end_ts = str(sess.get("ended_at") or (ev or {}).get("evaluated_at") or start_ts)
+            raw_items.append(
+                {
+                    "raw_num": parsed_num,
+                    "start_ts": start_ts,
+                    "end_ts": end_ts,
+                    "sid": sid,
+                    "sess": sess,
+                    "ev": ev,
+                }
+            )
+
+        for ev in evals_by_user.get(uname, []):
+            sid = str(ev.get("session_id") or "").strip()
+            if sid and sid in matched_sids:
+                continue
+            start_ts = str(ev.get("started_at") or ev.get("evaluated_at") or "")
+            end_ts = str(ev.get("evaluated_at") or start_ts)
+            raw_items.append(
+                {
+                    "raw_num": None,
+                    "start_ts": start_ts,
+                    "end_ts": end_ts,
+                    "sid": sid,
+                    "sess": None,
+                    "ev": ev,
+                }
+            )
+
+        if not raw_items:
             continue
 
-        sid = str((sess or {}).get("session_id") or "").strip()
-        ev = eval_by_sid.get(sid) if sid else None
-        if ev is None and sess is None:
-            ev = latest_eval_by_user.get(uname)
-        if sess is None and ev is None:
-            continue
+        explicit_nums = [it["raw_num"] for it in raw_items]
+        has_distinct_explicit = (
+            all(n is not None for n in explicit_nums)
+            and len(explicit_nums) == len(set(explicit_nums))
+        )
+        if has_distinct_explicit:
+            raw_items.sort(key=lambda it: (int(it["raw_num"]), it["end_ts"], it["sid"]))
+            for it in raw_items:
+                it["effective_attempt"] = int(it["raw_num"])
+        else:
+            raw_items.sort(key=lambda it: (it["start_ts"] or it["end_ts"], it["end_ts"], it["sid"]))
+            for idx, it in enumerate(raw_items, start=1):
+                it["effective_attempt"] = idx
 
+        cand_max = max(int(it["effective_attempt"]) for it in raw_items)
+        if cand_max > max_attempt:
+            max_attempt = cand_max
+        cand_attempts_by_user[uname] = raw_items
+
+    # "latest" means the highest cohort attempt (max_attempt), so candidates who haven't taken Attempt max_attempt yet are excluded until they take it.
+    effective_target = max_attempt if target_attempt is None else target_attempt
+    selected_records: List[tuple[str, int, Optional[Dict[str, Any]], Optional[Dict[str, Any]]]] = []
+    if effective_target >= 1:
+        for uname, raw_items in cand_attempts_by_user.items():
+            matched_for_n = [it for it in raw_items if it["effective_attempt"] == effective_target]
+            if matched_for_n:
+                chosen = matched_for_n[-1]
+                selected_records.append((uname, int(chosen["effective_attempt"]), chosen["sess"], chosen["ev"]))
+
+    bucket_candidates: Dict[str, List[Dict[str, Any]]] = {k: [] for k in counts}
+    slice_scores: List[float] = []
+    for uname, eff_att, sess, ev in selected_records:
+        sess_status = str((sess or {}).get("status") or "").strip().lower()
         fr = (ev or {}).get("final_result") or {}
         decision = str(fr.get("decision") or (sess or {}).get("decision") or "").strip()
         grade = str(fr.get("grade") or "").strip()
+        sid = str((sess or {}).get("session_id") or (ev or {}).get("session_id") or "").strip()
+
+        if sess_status == "terminated" or decision.lower() == "terminated":
+            counts["flagged_terminated"] += 1
+            bucket_candidates["flagged_terminated"].append(
+                {
+                    "username": uname,
+                    "name": name_by_username.get(uname, uname),
+                    "attempt_number": eff_att,
+                    "score": None,
+                    "status": "terminated",
+                    "session_id": sid,
+                }
+            )
+            continue
+
         raw_score = fr.get("adjusted_score")
         if raw_score is None and sess is not None:
             raw_score = sess.get("score")
 
-        if decision == "Needs Review" or grade in ("Pending", "Incomplete"):
-            counts["needs_review"] += 1
-            continue
+        sess_subs = subs_by_key.get((uname, sid), []) if sid else []
+        if raw_score is None and sess_subs:
+            sub_scores = [float(sub["score"]) for sub in sess_subs if isinstance(sub.get("score"), (int, float))]
+            if sub_scores:
+                try:
+                    declared_total = int((sess or {}).get("total_questions") or 0)
+                except (TypeError, ValueError):
+                    declared_total = 0
+                total_q = max(declared_total, len(sess_subs))
+                raw_score = round(sum(sub_scores) / total_q, 1) if total_q > 0 else None
+        elif raw_score is None and not sess_subs and ev is None:
+            # Completed/abandoned attempt with 0 answers submitted -> 0%
+            raw_score = 0.0
 
         try:
-            score_val = float(raw_score) if raw_score is not None else None
+            parsed_score = float(raw_score) if raw_score is not None else None
+            score_val = parsed_score if (parsed_score is not None and math.isfinite(parsed_score)) else None
         except (TypeError, ValueError):
             score_val = None
 
-        if score_val is not None:
+        bucket_key = "needs_review"
+        if decision == "Needs Review" or grade in ("Pending", "Incomplete"):
+            bucket_key = "needs_review"
+            if score_val is not None and grade not in ("Pending", "Incomplete"):
+                slice_scores.append(score_val)
+        elif score_val is not None:
+            slice_scores.append(score_val)
             if score_val >= exc_th:
-                counts["excellent"] += 1
+                bucket_key = "excellent"
             elif score_val >= pass_th:
-                counts["pass"] += 1
+                bucket_key = "pass"
             else:
-                counts["needs_review"] += 1
+                bucket_key = "needs_review"
         elif decision == "Selected":
-            counts["pass"] += 1
+            bucket_key = "pass"
         else:
-            counts["needs_review"] += 1
+            bucket_key = "needs_review"
+
+        counts[bucket_key] += 1
+        bucket_candidates[bucket_key].append(
+            {
+                "username": uname,
+                "name": name_by_username.get(uname, uname),
+                "attempt_number": eff_att,
+                "score": round(score_val, 1) if (score_val is not None and grade not in ("Pending", "Incomplete")) else None,
+                "status": "completed",
+                "session_id": sid,
+            }
+        )
+
+    for bkey, items in bucket_candidates.items():
+        items.sort(
+            key=lambda c: (
+                -(float(c["score"]) if c.get("score") is not None else -1.0),
+                str(c.get("name") or "").lower(),
+                str(c.get("username") or "").lower(),
+            )
+        )
 
     total_graded = sum(counts.values())
+    avg_score = round(sum(slice_scores) / len(slice_scores), 1) if slice_scores else 0
+    selected_label: Any = "latest" if target_attempt is None else target_attempt
     return {
         **counts,
+        "buckets": dict(counts),
+        "bucket_candidates": bucket_candidates,
+        "bucketCandidates": bucket_candidates,
         "total_graded": total_graded,
+        "graded_candidates": total_graded,
+        "gradedCandidates": total_graded,
+        "avg_score": avg_score,
+        "avgScore": avg_score,
+        "has_graded_scores": len(slice_scores) > 0,
+        "attempt": selected_label,
+        "max_attempt": max_attempt,
+        "maxAttempt": max_attempt,
         "pass_threshold": pass_th,
         "excellent_threshold": exc_th,
     }
 
 
+def _group_submissions_by_attempt(db: Any, tid: str) -> List[Dict[str, Any]]:
+    """Group per-question submission docs into 1 record per (username, session_id) exam attempt."""
+    subs_coll = getattr(db, "submissions", None)
+    raw_subs = list(subs_coll.find({"tenant_id": tid}, {"_id": 0})) if subs_coll is not None else []
+
+    users_by_uname: Dict[str, str] = {}
+    users_coll = getattr(db, "users", None)
+    if users_coll is not None:
+        for u in users_coll.find({"tenant_id": tid, "role": "student"}, {"_id": 0, "username": 1, "name": 1}):
+            uname = str(u.get("username") or "").strip()
+            if uname:
+                users_by_uname[uname] = str(u.get("name") or uname).strip() or uname
+
+    sessions_by_key: Dict[tuple[str, str], Dict[str, Any]] = {}
+    all_sessions_by_user: Dict[str, List[Dict[str, Any]]] = {}
+    sessions_coll = getattr(db, "exam_sessions", None)
+    if sessions_coll is not None:
+        for sess in sessions_coll.find(
+            {"tenant_id": tid},
+            {
+                "_id": 0,
+                "username": 1,
+                "session_id": 1,
+                "attempt_number": 1,
+                "status": 1,
+                "score": 1,
+                "decision": 1,
+                "total_questions": 1,
+                "attempt_refunded": 1,
+                "started_at": 1,
+                "ended_at": 1,
+                "video_file": 1,
+                "termination_reason": 1,
+            },
+        ):
+            uname = str(sess.get("username") or "").strip()
+            sid = str(sess.get("session_id") or "").strip()
+            if uname and sid:
+                sessions_by_key[(uname, sid)] = sess
+                all_sessions_by_user.setdefault(uname, []).append(sess)
+
+    evals_by_key: Dict[tuple[str, str], Dict[str, Any]] = {}
+    evals_coll = getattr(db, "evaluations", None)
+    if evals_coll is not None:
+        for ev in evals_coll.find(
+            {"tenant_id": tid},
+            {"_id": 0, "username": 1, "session_id": 1, "status": 1, "done": 1, "final_result": 1, "questions": 1, "evaluated_at": 1, "started_at": 1},
+        ):
+            uname = str(ev.get("username") or "").strip()
+            sid = str(ev.get("session_id") or "").strip()
+            if uname and sid and (str(ev.get("status") or "").lower() == "done" or ev.get("done")):
+                evals_by_key[(uname, sid)] = ev
+
+    grouped_raw: Dict[tuple[str, str], List[Dict[str, Any]]] = {}
+    for sub in raw_subs:
+        uname = str(sub.get("username") or "").strip()
+        sid = str(sub.get("session_id") or "default").strip() or "default"
+        grouped_raw.setdefault((uname, sid), []).append(sub)
+
+    # Also include completed, terminated, and non-refunded abandoned/ended attempts even when 0 questions were answered
+    for key, sess in sessions_by_key.items():
+        if key in grouped_raw or sess.get("attempt_refunded"):
+            continue
+        st = str(sess.get("status") or "").strip().lower()
+        if st in ("completed", "terminated", "abandoned", "ended"):
+            ev = evals_by_key.get(key) or {}
+            ev_qs = ev.get("questions")
+            grouped_raw[key] = list(ev_qs) if isinstance(ev_qs, list) else []
+
+    for key, ev in evals_by_key.items():
+        if key not in grouped_raw:
+            ev_qs = ev.get("questions")
+            grouped_raw[key] = list(ev_qs) if isinstance(ev_qs, list) else []
+
+    if not grouped_raw:
+        return []
+
+    # Resolve canonical sequential attempt_number per student across their sessions
+    resolved_attempt_num: Dict[tuple[str, str], int] = {}
+    by_user_keys: Dict[str, List[tuple[str, str]]] = {}
+    for key in grouped_raw.keys():
+        by_user_keys.setdefault(key[0], []).append(key)
+
+    for uname, keys in by_user_keys.items():
+        # Include any non-abandoned sessions in chronological map so attempt numbers stay aligned with Profile/Overview
+        chron_entries: List[Dict[str, Any]] = []
+        seen_sids = set()
+        for sess in all_sessions_by_user.get(uname, []):
+            st = str(sess.get("status") or "").strip().lower()
+            sid = str(sess.get("session_id") or "").strip()
+            if not sid or sess.get("attempt_refunded") or (st == "started" and (uname, sid) not in grouped_raw):
+                continue
+            seen_sids.add(sid)
+            raw_num = sess.get("attempt_number")
+            try:
+                parsed_num = int(raw_num) if raw_num is not None and int(raw_num) >= 1 else None
+            except (TypeError, ValueError):
+                parsed_num = None
+            chron_entries.append(
+                {
+                    "key": (uname, sid),
+                    "raw_num": parsed_num,
+                    "start_ts": str(sess.get("started_at") or sess.get("ended_at") or ""),
+                }
+            )
+        for key in keys:
+            if key[1] in seen_sids:
+                continue
+            subs = grouped_raw[key]
+            earliest_sub = min(str(s.get("submitted_at") or "") for s in subs)
+            raw_num = subs[0].get("attempt_number")
+            try:
+                parsed_num = int(raw_num) if raw_num is not None and int(raw_num) >= 1 else None
+            except (TypeError, ValueError):
+                parsed_num = None
+            chron_entries.append(
+                {
+                    "key": key,
+                    "raw_num": parsed_num,
+                    "start_ts": earliest_sub,
+                }
+            )
+
+        explicit_nums = [e["raw_num"] for e in chron_entries]
+        if all(n is not None for n in explicit_nums) and len(explicit_nums) == len(set(explicit_nums)):
+            for e in chron_entries:
+                resolved_attempt_num[e["key"]] = int(e["raw_num"])
+        else:
+            chron_entries.sort(key=lambda e: (e["start_ts"], e["key"][1]))
+            for idx, e in enumerate(chron_entries, start=1):
+                resolved_attempt_num[e["key"]] = idx
+
+    out: List[Dict[str, Any]] = []
+    for key, subs in grouped_raw.items():
+        uname, sid = key
+        sess = sessions_by_key.get(key) or {}
+        ev = evals_by_key.get(key) or {}
+        fr = ev.get("final_result") or {}
+
+        def _q_sort_key(item: Dict[str, Any]) -> tuple[int, str, int]:
+            qo = item.get("question_order")
+            try:
+                order_val = int(qo) if qo is not None and int(qo) > 0 else 10**9
+            except (TypeError, ValueError):
+                order_val = 10**9
+            try:
+                qid_val = int(item.get("question_id") or 0)
+            except (TypeError, ValueError):
+                qid_val = 0
+            return (order_val, str(item.get("submitted_at") or ""), qid_val)
+
+        ordered_qs = sorted(subs, key=_q_sort_key)
+        categories: List[str] = []
+        seen_cats = set()
+        first_video = str(sess.get("video_file") or "").strip()
+        has_video = bool(first_video)
+        latest_ts = str(sess.get("ended_at") or ev.get("evaluated_at") or sess.get("started_at") or "")
+        q_scores: List[float] = []
+
+        for q in ordered_qs:
+            cat = str(q.get("question_category") or q.get("category") or "General").strip() or "General"
+            if cat not in seen_cats:
+                seen_cats.add(cat)
+                categories.append(cat)
+            vf = str(q.get("video_file") or "").strip()
+            if vf or q.get("has_video"):
+                has_video = True
+                if vf and not first_video:
+                    first_video = vf
+            ts = str(q.get("submitted_at") or "")
+            if ts > latest_ts:
+                latest_ts = ts
+            q_sc = q.get("score")
+            if isinstance(q_sc, (int, float)):
+                q_scores.append(float(q_sc))
+
+        overall_score = fr.get("adjusted_score")
+        if overall_score is None:
+            overall_score = sess.get("score")
+        if overall_score is None and q_scores:
+            try:
+                declared_total = int(sess.get("total_questions") or 0)
+            except (TypeError, ValueError):
+                declared_total = 0
+            total_q = max(declared_total, len(ordered_qs))
+            overall_score = round(sum(q_scores) / total_q, 1) if total_q > 0 else None
+        if overall_score is None and len(ordered_qs) == 0:
+            overall_score = 0.0
+
+        first_q = ordered_qs[0] if ordered_qs else {}
+        student_name = (
+            users_by_uname.get(uname)
+            or str(first_q.get("student_name") or "").strip()
+            or uname
+        )
+        decision = str(
+            fr.get("decision")
+            or sess.get("decision")
+            or first_q.get("decision")
+            or ""
+        ).strip()
+        sess_status = str(sess.get("status") or "").strip().lower() or "completed"
+        is_terminated = (sess_status == "terminated") or (decision.lower() == "terminated")
+
+        out.append(
+            {
+                "session_id": sid,
+                "username": uname,
+                "student_name": student_name,
+                "attempt_number": resolved_attempt_num.get(key, 1),
+                "submitted_at": latest_ts,
+                "score": overall_score,
+                "decision": decision,
+                "status": sess_status,
+                "is_terminated": is_terminated,
+                "termination_reason": str(sess.get("termination_reason") or "").strip(),
+                "categories": categories,
+                "question_category": categories[0] if categories else "",
+                "question_count": len(ordered_qs),
+                "has_video": has_video,
+                "video_file": first_video,
+                "questions": ordered_qs,
+            }
+        )
+
+    out.sort(key=lambda r: (str(r.get("submitted_at") or ""), int(r.get("attempt_number") or 0)), reverse=True)
+    return out
+
+
 @router.get("/dashboard-stats")
-def dashboard_stats(admin: dict = Depends(require_admin)):
+def dashboard_stats(
+    admin: dict = Depends(require_admin),
+    attempt: str = Query(default="latest"),
+):
     db = get_db()
     tid = admin["tenant_id"]
-    subs = list(db.submissions.find({"tenant_id": tid}, {"_id": 0, "score": 1}))
-    scores = [float(s["score"]) for s in subs if isinstance(s.get("score"), (int, float))]
-    avg_score = round(sum(scores) / len(scores), 2) if scores else 0
+    grouped_attempts = _group_submissions_by_attempt(db, tid)
+    breakdown = _compute_grade_breakdown(db, tid, attempt=attempt)
     return {
         "success": True,
         "tenant_id": tid,
@@ -307,10 +754,13 @@ def dashboard_stats(admin: dict = Depends(require_admin)):
         "total_questions": db.questions.count_documents({"tenant_id": tid}),
         "total_categories": db.categories.count_documents({"tenant_id": tid}),
         "total_classes": db.classes.count_documents({"tenant_id": tid}),
-        "total_submissions": len(subs),
+        "total_submissions": len(grouped_attempts),
         "active_exams": db.live_exams.count_documents({"tenant_id": tid, "is_live": True}),
-        "average_score": avg_score,
-        "grade_breakdown": _compute_grade_breakdown(db, tid),
+        "average_score": breakdown["avg_score"],
+        "avg_score": breakdown["avg_score"],
+        "max_attempt": breakdown["max_attempt"],
+        "attempt": breakdown["attempt"],
+        "grade_breakdown": breakdown,
     }
 
 
@@ -873,8 +1323,8 @@ def reset_tenant_exam_settings(admin: dict = Depends(require_admin)):
 @router.get("/submissions")
 def list_submissions(admin: dict = Depends(require_admin)):
     db = get_db()
-    rows = list(db.submissions.find({"tenant_id": admin["tenant_id"]}, {"_id": 0}).sort("submitted_at", -1))
-    return {"success": True, "submissions": rows}
+    grouped = _group_submissions_by_attempt(db, admin["tenant_id"])
+    return {"success": True, "submissions": grouped}
 
 
 @router.get("/live-exams")

@@ -2,6 +2,7 @@ import { Component, EventEmitter, Input, OnChanges, Output, SimpleChanges } from
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { DifficultyCounts, QuestionAvailability } from '../../../services/admin.service';
+import { UiNumberInputComponent } from '../../../components/ui-number-input/ui-number-input.component';
 
 export function getQuestionDistributionError(
   totalQuestions: number,
@@ -39,7 +40,7 @@ export function getQuestionDistributionError(
 @Component({
   selector: 'app-question-level-config',
   standalone: true,
-  imports: [CommonModule, FormsModule],
+  imports: [CommonModule, FormsModule, UiNumberInputComponent],
   template: `
     <div class="level-wrap">
       <!-- Compact Toggle Bar (default collapsed to keep modal UI clean) -->
@@ -101,13 +102,14 @@ export function getQuestionDistributionError(
         <div class="total-row" *ngIf="showTotalInput">
           <div class="field-mini">
             <label>Total Questions in Exam</label>
-            <input
-              type="number"
-              min="1"
-              max="100"
+            <app-ui-number-input
+              [compact]="true"
+              surface="secondary"
+              [min]="1"
+              [max]="100"
               [ngModel]="totalQuestions"
               (ngModelChange)="onTotalInput($event)"
-            />
+            ></app-ui-number-input>
             <small class="db-hint" *ngIf="availability">
               Available in DB (all levels): <strong>{{ availability.total }}</strong>
             </small>
@@ -117,13 +119,14 @@ export function getQuestionDistributionError(
         <div class="level-grid">
           <div class="level-box" [class.invalid]="availability && difficultyCounts.Easy > availability.easy">
             <label>L1 &middot; Easy</label>
-            <input
-              type="number"
-              min="0"
-              max="100"
+            <app-ui-number-input
+              [compact]="true"
+              [bold]="true"
+              [min]="0"
+              [max]="100"
               [ngModel]="difficultyCounts.Easy"
               (ngModelChange)="onCountInput('Easy', $event)"
-            />
+            ></app-ui-number-input>
             <small class="db-hint" [class.over]="availability && difficultyCounts.Easy > availability.easy">
               Available in DB: <strong>{{ availability ? availability.easy : '-' }}</strong>
             </small>
@@ -131,13 +134,14 @@ export function getQuestionDistributionError(
 
           <div class="level-box" [class.invalid]="availability && difficultyCounts.Medium > availability.medium">
             <label>L2 &middot; Medium</label>
-            <input
-              type="number"
-              min="0"
-              max="100"
+            <app-ui-number-input
+              [compact]="true"
+              [bold]="true"
+              [min]="0"
+              [max]="100"
               [ngModel]="difficultyCounts.Medium"
               (ngModelChange)="onCountInput('Medium', $event)"
-            />
+            ></app-ui-number-input>
             <small class="db-hint" [class.over]="availability && difficultyCounts.Medium > availability.medium">
               Available in DB: <strong>{{ availability ? availability.medium : '-' }}</strong>
             </small>
@@ -145,13 +149,14 @@ export function getQuestionDistributionError(
 
           <div class="level-box" [class.invalid]="availability && difficultyCounts.Hard > availability.hard">
             <label>L3 &middot; Hard</label>
-            <input
-              type="number"
-              min="0"
-              max="100"
+            <app-ui-number-input
+              [compact]="true"
+              [bold]="true"
+              [min]="0"
+              [max]="100"
               [ngModel]="difficultyCounts.Hard"
               (ngModelChange)="onCountInput('Hard', $event)"
-            />
+            ></app-ui-number-input>
             <small class="db-hint" [class.over]="availability && difficultyCounts.Hard > availability.hard">
               Available in DB: <strong>{{ availability ? availability.hard : '-' }}</strong>
             </small>

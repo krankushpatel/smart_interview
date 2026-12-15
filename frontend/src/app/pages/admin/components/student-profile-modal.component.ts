@@ -1,5 +1,6 @@
 import { Component, EventEmitter, HostListener, Input, OnChanges, Output, SimpleChanges, inject } from '@angular/core';
 import { CommonModule } from '@angular/common';
+import { FormsModule } from '@angular/forms';
 import { AdminService, CategoryOption, DifficultyCounts, QuestionAvailability, StudentProfileResponse, StudentRow } from '../../../services/admin.service';
 import { AuthService } from '../../../services/auth.service';
 import { PdfGeneratorService } from '../../../services/pdf-generator.service';
@@ -8,16 +9,19 @@ import { ConfirmDeleteModalComponent } from './confirm-delete-modal.component';
 import { CategoryPickerComponent } from './category-picker.component';
 import { QuestionLevelConfigComponent, getQuestionDistributionError } from './question-level-config.component';
 import { AttemptPreviewModalComponent } from './attempt-preview-modal.component';
+import { UiNumberInputComponent } from '../../../components/ui-number-input/ui-number-input.component';
 
 @Component({
   selector: 'app-student-profile-modal',
   standalone: true,
   imports: [
     CommonModule,
+    FormsModule,
     ConfirmDeleteModalComponent,
     CategoryPickerComponent,
     QuestionLevelConfigComponent,
     AttemptPreviewModalComponent,
+    UiNumberInputComponent,
   ],
   template: `
     <div class="modal-backdrop" *ngIf="open" (click)="closed.emit()">
@@ -71,37 +75,17 @@ import { AttemptPreviewModalComponent } from './attempt-preview-modal.component'
             <div class="ph-actions">
               <div class="attempt-control" [class.busy]="updatingAttempts">
                 <span class="ac-label">Max Attempts</span>
-                <div class="ac-box" [title]="'Allowed range: ' + minAllowedAttempts + ' to ' + maxAllowedAttempts">
-                  <span class="ac-value" [attr.aria-label]="'Max attempts: ' + currentMaxAttempts">
-                    {{ currentMaxAttempts }}
-                  </span>
-                  <div class="ac-arrows">
-                    <button
-                      type="button"
-                      class="ac-arrow up"
-                      [disabled]="updatingAttempts || currentMaxAttempts >= maxAllowedAttempts"
-                      (click)="stepAttempts(1)"
-                      [title]="currentMaxAttempts >= maxAllowedAttempts ? 'Maximum limit (20) reached' : 'Increase max attempts (+1)'"
-                      aria-label="Increase max attempts"
-                    >
-                      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <path d="m18 15-6-6-6 6" />
-                      </svg>
-                    </button>
-                    <button
-                      type="button"
-                      class="ac-arrow down"
-                      [disabled]="updatingAttempts || currentMaxAttempts <= minAllowedAttempts"
-                      (click)="stepAttempts(-1)"
-                      [title]="currentMaxAttempts <= minAllowedAttempts ? 'Cannot be lower than ' + minAllowedAttempts + (attemptsTaken > 0 ? ' (attempts taken)' : '') : 'Decrease max attempts (-1)'"
-                      aria-label="Decrease max attempts"
-                    >
-                      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <path d="m6 9 6 6 6-6" />
-                      </svg>
-                    </button>
-                  </div>
-                </div>
+                <app-ui-number-input
+                  [min]="minAllowedAttempts"
+                  [max]="maxAllowedAttempts"
+                  [step]="1"
+                  [bold]="true"
+                  [disabled]="updatingAttempts"
+                  ariaLabel="Max attempts"
+                  [title]="'Allowed range: ' + minAllowedAttempts + ' to ' + maxAllowedAttempts"
+                  [(ngModel)]="maxAttemptsDraft"
+                  (committed)="commitMaxAttempts($event)"
+                ></app-ui-number-input>
                 <span class="ac-hint">
                   {{ updatingAttempts ? 'Saving...' : 'Min ' + minAllowedAttempts + ' · Max ' + maxAllowedAttempts }}
                 </span>
@@ -276,14 +260,10 @@ import { AttemptPreviewModalComponent } from './attempt-preview-modal.component'
     .ph-info { flex: 1; min-width: 220px; h4 { margin: 0 0 3px; font-size: 1.15rem; } p { margin: 0 0 8px; font-size: 0.88rem; color: var(--text-secondary); } }
     .ph-tags { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
     .meta-date { font-size: 0.78rem; color: var(--text-muted); }
-    .ph-actions { display: flex; flex-direction: column; gap: 8px; align-items: stretch; min-width: 148px; }
-    .attempt-control { display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; border-radius: 10px; background: var(--bg-secondary); border: 1px solid var(--border-color); &.busy { opacity: 0.78; } }
+    .ph-actions { display: flex; flex-direction: column; gap: 10px; align-items: stretch; min-width: 156px; }
+    .attempt-control { display: flex; flex-direction: column; gap: 6px; &.busy { opacity: 0.78; } }
     .ac-label { font-size: 0.72rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-muted); }
-    .ac-box { display: flex; align-items: stretch; border: 1px solid var(--border-color); border-radius: 8px; overflow: hidden; background: var(--bg-primary); }
-    .ac-value { flex: 1; min-width: 54px; padding: 6px 10px; display: flex; align-items: center; justify-content: center; background: var(--bg-primary); color: var(--text-primary); font-size: 0.96rem; font-weight: 700; font-variant-numeric: tabular-nums; user-select: none; }
-    .ac-arrows { display: flex; flex-direction: column; border-left: 1px solid var(--border-color); width: 28px; flex-shrink: 0; }
-    .ac-arrow { flex: 1; display: flex; align-items: center; justify-content: center; padding: 0; border: none; background: transparent; color: var(--text-primary); cursor: pointer; line-height: 1; transition: background-color 0.14s, color 0.14s; &.up { border-bottom: 1px solid var(--border-color); } &:hover:not(:disabled) { background: var(--accent); color: #fff; } &:disabled { opacity: 0.35; cursor: not-allowed; } }
-    .ac-hint { font-size: 0.71rem; color: var(--text-muted); }
+    .ac-hint { font-size: 0.72rem; color: var(--text-muted); }
     .section-card { padding: 14px 16px; border-radius: 12px; background: var(--bg-primary); border: 1px solid var(--border-color); margin-bottom: 12px; h5 { margin: 0 0 10px; font-size: 0.95rem; } }
     .sec-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 10px; h5 { margin: 0; } }
     .chips { display: flex; flex-wrap: wrap; gap: 8px; }
@@ -311,6 +291,7 @@ export class StudentProfileModalComponent implements OnChanges {
 
   loading = false;
   updatingAttempts = false;
+  maxAttemptsDraft: number | null = 3;
   actionBusy: '' | 'termination' | 'face' = '';
   actionErr = '';
   savingCats = false;
@@ -385,6 +366,7 @@ export class StudentProfileModalComponent implements OnChanges {
     this.catSaveErr = '';
     try {
       this.data = await this.adminService.getStudentProfile(this.username);
+      this.maxAttemptsDraft = this.currentMaxAttempts;
       this.categoryOptions = this.data.category_options || (this.data.available_categories || []).map((c) => ({ name: c, class_names: ['General'] }));
       this.selectedCatsList = [...(this.data.profile.preferred_categories || [])];
       const eff = this.data.effective_settings;
@@ -480,13 +462,21 @@ export class StudentProfileModalComponent implements OnChanges {
     }
   }
 
-  stepAttempts(delta: 1 | -1): void {
-    if (!this.data || this.updatingAttempts) return;
-    const candidate =
-      delta > 0
-        ? Math.min(this.maxAllowedAttempts, Math.max(this.minAllowedAttempts, this.currentMaxAttempts + 1))
-        : Math.max(this.minAllowedAttempts, this.currentMaxAttempts - 1);
-    void this.applyMaxAttempts(candidate);
+  commitMaxAttempts(rawValue: number | null): void {
+    if (!this.data || this.updatingAttempts) {
+      this.maxAttemptsDraft = this.currentMaxAttempts;
+      return;
+    }
+    if (rawValue === null || !Number.isFinite(Number(rawValue))) {
+      this.maxAttemptsDraft = this.currentMaxAttempts;
+      return;
+    }
+    const rounded = Math.round(Number(rawValue));
+    const clamped = Math.min(this.maxAllowedAttempts, Math.max(this.minAllowedAttempts, rounded));
+    this.maxAttemptsDraft = clamped;
+    if (clamped !== this.currentMaxAttempts) {
+      void this.applyMaxAttempts(clamped);
+    }
   }
 
   private async applyMaxAttempts(nextMax: number): Promise<void> {
@@ -507,6 +497,7 @@ export class StudentProfileModalComponent implements OnChanges {
       this.patchProfileInPlace(res?.student, { max_attempts: nextMax });
       this.updated.emit();
     } catch (e: any) {
+      this.maxAttemptsDraft = this.currentMaxAttempts;
       this.actionErr = this.extractError(e, 'Could not update max attempts.');
     } finally {
       this.updatingAttempts = false;
@@ -553,6 +544,7 @@ export class StudentProfileModalComponent implements OnChanges {
         ...(updatedStudent || {}),
       },
     };
+    this.maxAttemptsDraft = this.currentMaxAttempts;
   }
 
   private extractError(e: any, fallback: string): string {

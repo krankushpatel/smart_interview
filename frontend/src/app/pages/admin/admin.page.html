@@ -111,12 +111,18 @@
       *ngIf="activeView === 'overview'"
       [stats]="stats"
       [examSettings]="examSettings"
+      [selectedAttempt]="selectedOverviewAttempt"
+      [attemptLoading]="overviewAttemptLoading"
+      (attemptChange)="onOverviewAttemptChange($event)"
+      (viewStudentSubmission)="onViewOverviewStudentSubmission($event)"
       (navigate)="setView($event)"
     ></app-admin-overview>
 
     <app-admin-submissions
       *ngIf="activeView === 'submissions'"
       [submissions]="submissions"
+      [examSettings]="examSettings"
+      [highlightTarget]="highlightedSubmission"
     ></app-admin-submissions>
 
     <app-admin-students

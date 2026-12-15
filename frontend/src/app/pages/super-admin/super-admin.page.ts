@@ -8,6 +8,7 @@ import { AuthService } from '../../services/auth.service';
 import { BrandService } from '../../services/brand.service';
 import { RefreshService } from '../../services/refresh.service';
 import { UiSelectComponent, UiSelectOption } from '../../components/ui-select/ui-select.component';
+import { UiNumberInputComponent } from '../../components/ui-number-input/ui-number-input.component';
 
 interface DemoReplyRow {
   subject: string;
@@ -53,7 +54,7 @@ interface BotSummary {
 @Component({
   selector: 'app-super-admin',
   standalone: true,
-  imports: [CommonModule, FormsModule, UiSelectComponent],
+  imports: [CommonModule, FormsModule, UiSelectComponent, UiNumberInputComponent],
   templateUrl: './super-admin.page.html',
   styleUrls: ['./super-admin.page.scss'],
 })
@@ -65,9 +66,8 @@ export class SuperAdminPage implements OnInit, OnDestroy {
   private refreshSub?: Subscription;
 
   readonly demoStatusOptions: UiSelectOption[] = [
-    { value: 'pending', label: 'New Request' },
-    { value: 'contacted', label: 'Accepted' },
-    { value: 'rejected', label: 'Rejected' },
+    { value: 'contacted', label: 'Accepted', dotColor: '#10b981' },
+    { value: 'rejected', label: 'Rejected', dotColor: '#ef4444' },
   ];
   readonly singleSessionOptions: UiSelectOption[] = [
     { value: false, label: 'Off - Allow multiple tabs / devices' },
@@ -165,6 +165,7 @@ export class SuperAdminPage implements OnInit, OnDestroy {
   showKeys: Record<string, boolean> = {};
   clearSecrets: Record<string, boolean> = {};
   secretsStatus: any = {};
+  secretsLoaded = false;
   savingSettings = false;
   zoomTesting = false;
   zoomTestResult: { success: boolean; message: string } | null = null;
@@ -207,7 +208,21 @@ export class SuperAdminPage implements OnInit, OnDestroy {
   replySending = false;
   replyErr = '';
   demoActionMsg = '';
+  demoActionIsError = false;
+  demoActionOnlyInNewRequest = false;
+  private demoActionTimer?: ReturnType<typeof setTimeout>;
   expandedReplies: Record<string, boolean> = {};
+
+  // Demo Status Confirmation & Rejected Bulk Delete
+  demoStatusDraft: Record<string, string> = {};
+  confirmDemoTarget: DemoRequestRow | null = null;
+  confirmDemoNextStatus = '';
+  confirmDemoBusy = false;
+  confirmDemoErr = '';
+  selectedRejectedDemoIds = new Set<string>();
+  showDeleteRejectedModal = false;
+  deletingRejectedDemos = false;
+  deleteRejectedErr = '';
 
   // Create Company / College modal form
   showCreateTenantModal = false;
@@ -321,6 +336,40 @@ export class SuperAdminPage implements OnInit, OnDestroy {
 
   ngOnDestroy(): void {
     this.refreshSub?.unsubscribe();
+    if (this.demoActionTimer) {
+      clearTimeout(this.demoActionTimer);
+    }
+  }
+
+  private clearDemoActionMsg(): void {
+    if (this.demoActionTimer) {
+      clearTimeout(this.demoActionTimer);
+      this.demoActionTimer = undefined;
+    }
+    this.demoActionMsg = '';
+    this.demoActionIsError = false;
+    this.demoActionOnlyInNewRequest = false;
+  }
+
+  private setDemoActionMsg(
+    msg: string,
+    opts: { onlyInNewRequest?: boolean; durationMs?: number; isError?: boolean } = {}
+  ): void {
+    if (this.demoActionTimer) {
+      clearTimeout(this.demoActionTimer);
+      this.demoActionTimer = undefined;
+    }
+    this.demoActionMsg = msg;
+    this.demoActionIsError = Boolean(opts.isError);
+    this.demoActionOnlyInNewRequest = Boolean(opts.onlyInNewRequest);
+    if (opts.durationMs && opts.durationMs > 0) {
+      this.demoActionTimer = setTimeout(() => {
+        this.demoActionMsg = '';
+        this.demoActionIsError = false;
+        this.demoActionOnlyInNewRequest = false;
+        this.demoActionTimer = undefined;
+      }, opts.durationMs);
+    }
   }
 
   async refreshAll(): Promise<void> {
@@ -339,6 +388,14 @@ export class SuperAdminPage implements OnInit, OnDestroy {
         ...r,
         status: this.normalizeDemoStatus(r.status),
       }));
+      const validRejectedIds = new Set(
+        this.demoRequests.filter((r) => this.isDemoRejected(r)).map((r) => r.id)
+      );
+      for (const id of Array.from(this.selectedRejectedDemoIds)) {
+        if (!validRejectedIds.has(id)) {
+          this.selectedRejectedDemoIds.delete(id);
+        }
+      }
       this.tenants = tenantsRes.tenants || [];
       this.publicConfig = cfgRes;
       this.activeUsersCount = statsRes?.active_users ?? 0;
@@ -361,6 +418,7 @@ export class SuperAdminPage implements OnInit, OnDestroy {
       }
       if (saSettingsRes?.secrets_status) {
         this.secretsStatus = saSettingsRes.secrets_status;
+        this.secretsLoaded = true;
       }
     } catch (err) {
       console.error('Failed to load super admin data', err);
@@ -370,17 +428,160 @@ export class SuperAdminPage implements OnInit, OnDestroy {
     }
   }
 
-  async updateDemoStatus(req: DemoRequestRow, status: string): Promise<void> {
+  isSecretMissing(
+    secretKey: 'gemini_api_key' | 'deepgram_api_key' | 'openrouter_api_key' | 'smtp_password'
+  ): boolean {
+    if (!this.secretsLoaded) return false;
+    const typed = String(this.platformSettings?.[secretKey] || '').trim();
+    if (typed) return false;
+    const serverHas = Boolean(this.secretsStatus?.[secretKey]);
+    const cleared = Boolean(this.clearSecrets?.[secretKey]);
+    return !(serverHas && !cleared);
+  }
+
+  isFieldMissing(key: 'smtp_user'): boolean {
+    if (!this.secretsLoaded) return false;
+    return !String(this.platformSettings?.[key] || '').trim();
+  }
+
+  get isMeetSessionMissing(): boolean {
+    if (!this.secretsLoaded) return false;
+    return !this.secretsStatus?.google_meet_bot_session_configured;
+  }
+
+  isDemoNewRequest(req: DemoRequestRow | null | undefined): boolean {
+    return this.normalizeDemoStatus(req?.status) === 'pending';
+  }
+
+  isDemoRejected(req: DemoRequestRow | null | undefined): boolean {
+    return this.normalizeDemoStatus(req?.status) === 'rejected';
+  }
+
+  demoDropdownValue(req: DemoRequestRow): string {
+    return this.demoStatusDraft[req.id] ?? '';
+  }
+
+  get visibleRejectedDemoRequests(): DemoRequestRow[] {
+    return this.filteredDemoRequests.filter((r) => this.isDemoRejected(r));
+  }
+
+  get allVisibleRejectedSelected(): boolean {
+    const rej = this.visibleRejectedDemoRequests;
+    return rej.length > 0 && rej.every((r) => this.selectedRejectedDemoIds.has(r.id));
+  }
+
+  get someVisibleRejectedSelected(): boolean {
+    const rej = this.visibleRejectedDemoRequests;
+    if (rej.length === 0) return false;
+    const count = rej.filter((r) => this.selectedRejectedDemoIds.has(r.id)).length;
+    return count > 0 && count < rej.length;
+  }
+
+  toggleRejectedDemoSelection(id: string): void {
+    if (this.selectedRejectedDemoIds.has(id)) {
+      this.selectedRejectedDemoIds.delete(id);
+    } else {
+      this.selectedRejectedDemoIds.add(id);
+    }
+  }
+
+  toggleSelectAllRejected(event: Event): void {
+    const checked = (event.target as HTMLInputElement).checked;
+    for (const r of this.visibleRejectedDemoRequests) {
+      if (checked) this.selectedRejectedDemoIds.add(r.id);
+      else this.selectedRejectedDemoIds.delete(r.id);
+    }
+  }
+
+  onDemoDropdownPicked(req: DemoRequestRow, nextStatus: string): void {
+    const normalizedNext = this.normalizeDemoStatus(nextStatus);
+    if (!this.isDemoNewRequest(req) || normalizedNext === 'pending') {
+      delete this.demoStatusDraft[req.id];
+      return;
+    }
+    this.demoStatusDraft[req.id] = normalizedNext;
+    this.confirmDemoTarget = req;
+    this.confirmDemoNextStatus = normalizedNext;
+    this.confirmDemoErr = '';
+  }
+
+  cancelDemoStatusChange(): void {
+    if (this.confirmDemoBusy) return;
+    if (this.confirmDemoTarget) {
+      delete this.demoStatusDraft[this.confirmDemoTarget.id];
+    }
+    this.confirmDemoTarget = null;
+    this.confirmDemoNextStatus = '';
+    this.confirmDemoErr = '';
+  }
+
+  async confirmDemoStatusChange(): Promise<void> {
+    if (!this.confirmDemoTarget || !this.confirmDemoNextStatus || this.confirmDemoBusy) return;
+    const target = this.confirmDemoTarget;
+    const nextStatus = this.confirmDemoNextStatus;
+    this.confirmDemoBusy = true;
+    this.confirmDemoErr = '';
+    this.clearDemoActionMsg();
     try {
       const res = await lastValueFrom(
         this.http.patch<{ success: boolean; status?: string }>(
-          `${environment.apiUrl}/api/super-admin/demo-requests/${req.id}`,
-          { status }
+          `${environment.apiUrl}/api/super-admin/demo-requests/${target.id}`,
+          { status: nextStatus }
         )
       );
-      req.status = this.normalizeDemoStatus(res?.status || status);
-    } catch (err) {
-      console.error('Failed to update demo status', err);
+      target.status = this.normalizeDemoStatus(res?.status || nextStatus);
+      delete this.demoStatusDraft[target.id];
+      this.confirmDemoTarget = null;
+      this.confirmDemoNextStatus = '';
+      this.setDemoActionMsg(
+        `Marked "${target.name}" as ${this.getDemoStatusLabel(target.status)}.`,
+        { onlyInNewRequest: true, durationMs: 2000, isError: target.status === 'rejected' }
+      );
+    } catch (err: any) {
+      this.confirmDemoErr = err?.error?.detail || 'Failed to update demo request status.';
+    } finally {
+      this.confirmDemoBusy = false;
+    }
+  }
+
+  askDeleteSelectedRejectedDemos(): void {
+    if (this.selectedRejectedDemoIds.size === 0) return;
+    this.deleteRejectedErr = '';
+    this.showDeleteRejectedModal = true;
+  }
+
+  cancelDeleteRejectedDemos(): void {
+    if (this.deletingRejectedDemos) return;
+    this.showDeleteRejectedModal = false;
+    this.deleteRejectedErr = '';
+  }
+
+  async confirmDeleteRejectedDemos(): Promise<void> {
+    const ids = Array.from(this.selectedRejectedDemoIds);
+    if (ids.length === 0 || this.deletingRejectedDemos) return;
+    this.deletingRejectedDemos = true;
+    this.deleteRejectedErr = '';
+    this.clearDemoActionMsg();
+    try {
+      const res = await lastValueFrom(
+        this.http.post<{ success: boolean; deleted_count: number }>(
+          `${environment.apiUrl}/api/super-admin/demo-requests/bulk-delete`,
+          { request_ids: ids }
+        )
+      );
+      const deletedSet = new Set(ids);
+      this.demoRequests = this.demoRequests.filter((r) => !(deletedSet.has(r.id) && this.isDemoRejected(r)));
+      this.selectedRejectedDemoIds.clear();
+      this.showDeleteRejectedModal = false;
+      const cnt = Number(res?.deleted_count ?? ids.length);
+      this.setDemoActionMsg(
+        `Deleted ${cnt} rejected demo request${cnt === 1 ? '' : 's'}.`,
+        { durationMs: 4000 }
+      );
+    } catch (err: any) {
+      this.deleteRejectedErr = err?.error?.detail || 'Failed to delete selected rejected demo requests.';
+    } finally {
+      this.deletingRejectedDemos = false;
     }
   }
 
@@ -389,7 +590,7 @@ export class SuperAdminPage implements OnInit, OnDestroy {
     const appTitle = (this.platformSettings.app_name || this.brand.appName || 'AI Interview Platform').trim();
     this.replySubject = `Re: Your Demo Request - ${appTitle}`;
     this.replyMessage = `Hello ${req.name},\n\n`;
-    this.replyMarkContacted = true;
+    this.replyMarkContacted = this.isDemoNewRequest(req);
     this.replyErr = '';
     this.showDemoReplyModal = true;
   }
@@ -408,7 +609,7 @@ export class SuperAdminPage implements OnInit, OnDestroy {
   async sendDemoReply(): Promise<void> {
     if (!this.replyTargetReq) return;
     this.replyErr = '';
-    this.demoActionMsg = '';
+    this.clearDemoActionMsg();
     const subject = this.replySubject.trim();
     const message = this.replyMessage.trim();
     if (subject.length < 2 || message.length < 2) {
@@ -437,7 +638,7 @@ export class SuperAdminPage implements OnInit, OnDestroy {
       this.expandedReplies[target.id] = true;
       this.showDemoReplyModal = false;
       this.replyTargetReq = null;
-      this.demoActionMsg = `Reply sent to ${target.email}.`;
+      this.setDemoActionMsg(`Reply sent to ${target.email}.`, { durationMs: 4000 });
     } catch (err: any) {
       this.replyErr = err?.error?.detail?.[0]?.msg || err?.error?.detail || 'Failed to send reply email.';
     } finally {
@@ -548,12 +749,85 @@ export class SuperAdminPage implements OnInit, OnDestroy {
     );
   }
 
+  private isValidEmailFormat(email: string): boolean {
+    const cleaned = String(email || '').trim();
+    return /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/.test(cleaned);
+  }
+
+  get isCreateTenantIdMissing(): boolean {
+    return this.tenantId.trim().length < 2;
+  }
+
+  get isCreateOrgNameMissing(): boolean {
+    return this.orgName.trim().length < 2;
+  }
+
+  get isCreateAdminUsernameMissing(): boolean {
+    return this.adminUsername.trim().length < 2;
+  }
+
+  get isCreateAdminNameMissing(): boolean {
+    return this.adminName.trim().length < 2;
+  }
+
+  get isCreateAdminEmailMissing(): boolean {
+    return !this.isValidEmailFormat(this.adminEmail);
+  }
+
+  get isCreateAdminEmailFormatInvalid(): boolean {
+    const trimmed = this.adminEmail.trim();
+    return trimmed.length > 0 && !this.isValidEmailFormat(trimmed);
+  }
+
+  get isCreateAdminPasswordMissing(): boolean {
+    return this.adminPassword.length < 6;
+  }
+
+  get isCreateBotsInvalid(): boolean {
+    const botsNum = Number(this.maxConcurrentBots);
+    return !Number.isFinite(botsNum) || botsNum < 1 || botsNum > 50;
+  }
+
+  get hasMissingCreateMandatoryFields(): boolean {
+    return (
+      this.isCreateTenantIdMissing ||
+      this.isCreateOrgNameMissing ||
+      this.isCreateAdminUsernameMissing ||
+      this.isCreateAdminNameMissing ||
+      this.isCreateAdminEmailMissing ||
+      this.isCreateAdminPasswordMissing ||
+      this.isCreateBotsInvalid
+    );
+  }
+
+  get createFormValidationMsg(): string {
+    const otherMissing =
+      this.isCreateTenantIdMissing ||
+      this.isCreateOrgNameMissing ||
+      this.isCreateAdminUsernameMissing ||
+      this.isCreateAdminNameMissing ||
+      this.adminEmail.trim().length === 0 ||
+      this.isCreateAdminPasswordMissing ||
+      this.isCreateBotsInvalid;
+    const badEmail = this.isCreateAdminEmailFormatInvalid;
+    if (otherMissing && badEmail) {
+      return 'Please fill in all mandatory fields marked with * (password minimum 6 characters) and enter a valid admin email address.';
+    }
+    if (badEmail) {
+      return 'Please enter a valid admin email address (e.g. hr@acme.com).';
+    }
+    if (otherMissing) {
+      return 'Please fill in all mandatory fields marked with * (password minimum 6 characters) before creating.';
+    }
+    return '';
+  }
+
   async createTenant(): Promise<void> {
     this.tenantActionMsg = '';
     this.tenantActionErr = '';
     this.createErr = '';
-    if (!this.tenantId.trim() || !this.orgName.trim() || !this.adminUsername.trim() || !this.adminEmail.trim() || this.adminPassword.length < 6) {
-      this.createErr = 'Fill all fields (password minimum 6 characters).';
+    if (this.hasMissingCreateMandatoryFields) {
+      this.createErr = this.createFormValidationMsg;
       return;
     }
 
@@ -630,24 +904,71 @@ export class SuperAdminPage implements OnInit, OnDestroy {
     this.editTenantErr = '';
   }
 
+  get isEditOrgNameMissing(): boolean {
+    return this.editOrgName.trim().length < 2;
+  }
+
+  get isEditAdminUsernameMissing(): boolean {
+    return this.editAdminUsername.trim().length < 2;
+  }
+
+  get isEditAdminNameMissing(): boolean {
+    return this.editAdminName.trim().length < 2;
+  }
+
+  get isEditAdminEmailMissing(): boolean {
+    return !this.isValidEmailFormat(this.editAdminEmail);
+  }
+
+  get isEditAdminEmailFormatInvalid(): boolean {
+    const trimmed = this.editAdminEmail.trim();
+    return trimmed.length > 0 && !this.isValidEmailFormat(trimmed);
+  }
+
+  get isEditBotsInvalid(): boolean {
+    const botsNum = Number(this.editMaxConcurrentBots);
+    return !Number.isFinite(botsNum) || botsNum < 1 || botsNum > 50;
+  }
+
+  get hasMissingEditMandatoryFields(): boolean {
+    return (
+      this.isEditOrgNameMissing ||
+      this.isEditAdminUsernameMissing ||
+      this.isEditAdminNameMissing ||
+      this.isEditAdminEmailMissing ||
+      this.isEditBotsInvalid
+    );
+  }
+
+  get editFormValidationMsg(): string {
+    const otherMissing =
+      this.isEditOrgNameMissing ||
+      this.isEditAdminUsernameMissing ||
+      this.isEditAdminNameMissing ||
+      this.editAdminEmail.trim().length === 0 ||
+      this.isEditBotsInvalid;
+    const badEmail = this.isEditAdminEmailFormatInvalid;
+    if (otherMissing && badEmail) {
+      return 'Please fill in all mandatory fields marked with * and enter a valid admin email address.';
+    }
+    if (badEmail) {
+      return 'Please enter a valid admin email address (e.g. hr@acme.com).';
+    }
+    if (otherMissing) {
+      return 'Please fill in all mandatory fields marked with * before saving.';
+    }
+    return '';
+  }
+
   async saveTenantEdits(): Promise<void> {
     this.editTenantErr = '';
     this.tenantActionMsg = '';
     this.tenantActionErr = '';
-    if (
-      this.editOrgName.trim().length < 2 ||
-      this.editAdminUsername.trim().length < 2 ||
-      this.editAdminName.trim().length < 2 ||
-      this.editAdminEmail.trim().length < 5
-    ) {
-      this.editTenantErr = 'Organization name, admin username, display name, and email are required.';
+    if (this.hasMissingEditMandatoryFields) {
+      this.editTenantErr = this.editFormValidationMsg;
       return;
     }
     const botsNum = Number(this.editMaxConcurrentBots);
-    if (!Number.isFinite(botsNum) || botsNum < 1 || botsNum > 50) {
-      this.editTenantErr = 'Max concurrent bots must be between 1 and 50.';
-      return;
-    }
     if (this.editAdminPassword && this.editAdminPassword.length < 6) {
       this.editTenantErr = 'New admin password must be at least 6 characters (or leave blank to keep current).';
       return;

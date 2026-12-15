@@ -68,15 +68,34 @@ def start_exam_session(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=f"All exam attempts used ({attempts_taken}/{max_attempts}).",
         )
-    new_attempt = int(claimed_user.get("attempts_taken", attempts_taken)) + 1
-    session_id = f"sess_{uuid.uuid4().hex[:12]}"
-
     # Close any prior unfinished portal/meeting sessions so late callbacks or tabs cannot clash
     db.exam_sessions.update_many(
         {"tenant_id": tenant_id, "username": username, "status": "started"},
         {"$set": {"status": "abandoned", "ended_at": now, "termination_reason": "Superseded by new session"}},
     )
     screen_manager.clear_user_frames(tenant_id, username)
+
+    # Keep attempt_number monotonically increasing even after admin resets attempts_taken to 0
+    # so historical Attempt 1, Attempt 2, ... records are never overwritten or duplicated.
+    max_prior_attempt = 0
+    for prev_sess in db.exam_sessions.find(
+        {"tenant_id": tenant_id, "username": username},
+        {"_id": 0, "attempt_number": 1, "status": 1, "attempt_refunded": 1},
+    ):
+        prev_status = str(prev_sess.get("status") or "").strip().lower()
+        if prev_status in ("completed", "terminated") or not prev_sess.get("attempt_refunded"):
+            try:
+                num = int(prev_sess.get("attempt_number") or 0)
+            except (TypeError, ValueError):
+                num = 0
+            if num > max_prior_attempt:
+                max_prior_attempt = num
+
+    new_attempt = max(
+        int(claimed_user.get("attempts_taken", attempts_taken)) + 1,
+        max_prior_attempt + 1,
+    )
+    session_id = f"sess_{uuid.uuid4().hex[:12]}"
 
     session_doc = {
         "tenant_id": tenant_id,

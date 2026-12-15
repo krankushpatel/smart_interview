@@ -59,6 +59,10 @@ export class AdminPage implements OnInit, OnDestroy {
   adminPhotoPath = '';
   adminPhotoBroken = false;
   stats: any = {};
+  selectedOverviewAttempt: string | number = 'latest';
+  overviewAttemptLoading = false;
+  highlightedSubmission: { username: string; attempt_number?: number; session_id?: string } | null = null;
+  private overviewReqSeq = 0;
   submissions: any[] = [];
   students: StudentRow[] = [];
   questions: QuestionRow[] = [];
@@ -80,7 +84,10 @@ export class AdminPage implements OnInit, OnDestroy {
     record_screen: false,
   };
 
-  setView(view: string): void {
+  setView(view: string, keepHighlight = false): void {
+    if (!keepHighlight) {
+      this.highlightedSubmission = null;
+    }
     if (view === 'students:groups') {
       this.activeView = 'students';
       this.studentsSubTab = 'groups';
@@ -97,6 +104,15 @@ export class AdminPage implements OnInit, OnDestroy {
     } else {
       this.stopLivePolling();
     }
+  }
+
+  onViewOverviewStudentSubmission(stu: { username: string; attempt_number?: number; session_id?: string }): void {
+    this.highlightedSubmission = {
+      username: stu.username,
+      attempt_number: stu.attempt_number,
+      session_id: stu.session_id,
+    };
+    this.setView('submissions', true);
   }
 
   getTitle(): string {
@@ -219,12 +235,31 @@ export class AdminPage implements OnInit, OnDestroy {
   private async refreshLiveOnly(): Promise<void> {
     try {
       const [stats, live] = await Promise.all([
-        this.adminService.getStats(),
+        this.adminService.getStats(this.selectedOverviewAttempt),
         this.adminService.getLiveExams(),
       ]);
       if (stats) this.stats = stats;
       this.liveExams = live?.exams || [];
     } catch {}
+  }
+
+  async onOverviewAttemptChange(attempt: string | number): Promise<void> {
+    const nextAttempt = attempt === null || attempt === undefined || attempt === '' ? 'latest' : attempt;
+    this.selectedOverviewAttempt = nextAttempt;
+    const seq = ++this.overviewReqSeq;
+    this.overviewAttemptLoading = true;
+    try {
+      const stats = await this.adminService.getStats(nextAttempt);
+      if (seq === this.overviewReqSeq && stats) {
+        this.stats = stats;
+      }
+    } catch (err) {
+      console.error('Failed to filter dashboard breakdown by attempt', err);
+    } finally {
+      if (seq === this.overviewReqSeq) {
+        this.overviewAttemptLoading = false;
+      }
+    }
   }
 
   get adminDisplayName(): string {
@@ -246,7 +281,7 @@ export class AdminPage implements OnInit, OnDestroy {
     try {
       const [meRes, stats, subs, stu, q, cat, cls, live, setRes] = await Promise.all([
         this.adminService.getProfile().catch(() => null),
-        this.adminService.getStats(),
+        this.adminService.getStats(this.selectedOverviewAttempt),
         this.adminService.getSubmissions(),
         this.adminService.getStudents(),
         this.adminService.getQuestions(),
@@ -264,7 +299,13 @@ export class AdminPage implements OnInit, OnDestroy {
         this.adminPhotoPath = nextPhoto;
         this.auth.setAdminPhotoPath(nextPhoto);
       }
-      this.stats = stats || {};
+      const maxAtt = Number(stats?.max_attempt ?? stats?.grade_breakdown?.max_attempt ?? 0);
+      if (typeof this.selectedOverviewAttempt === 'number' && this.selectedOverviewAttempt > maxAtt) {
+        this.selectedOverviewAttempt = 'latest';
+        this.stats = (await this.adminService.getStats('latest')) || stats || {};
+      } else {
+        this.stats = stats || {};
+      }
       this.submissions = subs.submissions || [];
       this.students = stu.students || [];
       this.questions = q.questions || [];

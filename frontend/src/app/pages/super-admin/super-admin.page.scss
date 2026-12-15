@@ -297,6 +297,171 @@
   margin-bottom: 4px;
 }
 
+.demo-bulk-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 14px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: var(--bg-primary);
+  border: 1px solid var(--border-color);
+}
+
+.demo-select-all {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.demo-bulk-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.bulk-sel-count {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.btn-del-rejected,
+.btn-danger-solid {
+  padding: 7px 14px;
+  border-radius: 8px;
+  border: 1px solid rgba(239, 68, 68, 0.45);
+  background: var(--danger);
+  color: #ffffff;
+  font-size: 0.84rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: opacity 0.15s ease;
+
+  &:hover:not(:disabled) {
+    opacity: 0.9;
+  }
+
+  &:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+}
+
+.demo-card-identity {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+
+  input[type='checkbox'] {
+    margin-top: 3px;
+  }
+}
+
+.demo-card.is-selected {
+  border-color: rgba(59, 130, 246, 0.5);
+}
+
+.confirm-body-text {
+  margin: 4px 0 16px;
+  font-size: 0.92rem;
+  line-height: 1.5;
+  color: var(--text-secondary);
+
+  strong {
+    color: var(--text-primary);
+  }
+}
+
+.sa-confirm-modal {
+  padding: 20px 22px;
+
+  .preview-head {
+    align-items: flex-start;
+    margin-bottom: 18px;
+
+    strong {
+      font-size: 1.08rem;
+    }
+  }
+}
+
+.confirm-dialog-body {
+  margin: 0 0 22px;
+}
+
+.confirm-primary-text {
+  margin: 0 0 6px;
+  font-size: 0.94rem;
+  line-height: 1.45;
+  color: var(--text-primary);
+
+  strong {
+    font-weight: 700;
+  }
+}
+
+.confirm-sub-text {
+  margin: 0;
+  font-size: 0.84rem;
+  line-height: 1.4;
+  color: var(--text-muted);
+}
+
+.confirm-modal-actions {
+  align-items: center;
+  gap: 14px;
+  margin-top: 0;
+}
+
+.btn-modal-cancel {
+  padding: 8px 10px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 0.9rem;
+  font-weight: 600;
+  cursor: pointer;
+
+  &:hover:not(:disabled) {
+    color: var(--text-primary);
+  }
+
+  &:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+}
+
+.btn-modal-confirm {
+  padding: 9px 20px;
+  border: none;
+  border-radius: 9px;
+  background: var(--accent);
+  color: #ffffff;
+  font-family: inherit;
+  font-size: 0.9rem;
+  font-weight: 600;
+  cursor: pointer;
+
+  &:hover:not(:disabled) {
+    background: var(--accent-hover);
+  }
+
+  &:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+}
+
 .cards-list {
   display: grid;
   gap: 14px;
@@ -716,6 +881,7 @@
 .btn-upload-photo {
   display: inline-flex;
   align-items: center;
+  gap: 6px;
   padding: 6px 12px;
   border-radius: 7px;
   background: var(--accent-soft);
@@ -865,7 +1031,53 @@
 }
 
 .sa-modal-wide {
-  max-width: 680px;
+  max-width: 740px;
+  max-height: 94vh;
+  padding: 16px 20px;
+
+  .preview-head {
+    margin-bottom: 10px;
+  }
+
+  .head-photo-row {
+    padding: 9px 12px;
+    gap: 12px;
+    margin-bottom: 12px;
+  }
+
+  .head-photo-preview {
+    width: 48px;
+    height: 48px;
+    font-size: 1.15rem;
+  }
+
+  .form-grid {
+    gap: 10px 14px;
+    margin-bottom: 12px;
+  }
+
+  .field > label {
+    font-size: 0.8rem;
+    margin-bottom: 3px;
+  }
+
+  .field input {
+    padding: 7px 10px;
+    font-size: 0.88rem;
+  }
+
+  .secret-input-wrap input {
+    padding-right: 40px;
+  }
+
+  .modal-actions {
+    margin-top: 4px;
+
+    .btn-refresh,
+    .btn-create {
+      padding: 9px 18px;
+    }
+  }
 }
 
 .modal-sub {
@@ -974,7 +1186,7 @@
   display: grid;
   grid-template-columns: 1.3fr 1fr 1fr;
   gap: 14px 16px;
-  align-items: end;
+  align-items: start;
   margin-bottom: 18px;
   @media (max-width: 900px) {
     grid-template-columns: 1fr;
@@ -1058,6 +1270,32 @@
     font-size: 0.96rem;
     color: var(--text-primary);
     word-break: break-word;
+  }
+}
+
+.req-star {
+  color: var(--danger);
+  font-weight: 700;
+  margin-left: 2px;
+}
+
+.field input.is-missing,
+.meet-pool-card.is-missing {
+  border-color: var(--danger) !important;
+}
+
+.field-req-msg {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 6px;
+  font-size: 0.78rem;
+  font-weight: 500;
+  color: var(--danger);
+  line-height: 1.3;
+
+  svg {
+    flex-shrink: 0;
   }
 }
 

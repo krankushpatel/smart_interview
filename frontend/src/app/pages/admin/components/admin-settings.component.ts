@@ -3,11 +3,12 @@ import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { AdminService } from '../../../services/admin.service';
 import { UiSelectComponent, UiSelectOption } from '../../../components/ui-select/ui-select.component';
+import { UiNumberInputComponent } from '../../../components/ui-number-input/ui-number-input.component';
 
 @Component({
   selector: 'app-admin-settings',
   standalone: true,
-  imports: [CommonModule, FormsModule, UiSelectComponent],
+  imports: [CommonModule, FormsModule, UiSelectComponent, UiNumberInputComponent],
   template: `
     <div class="settings-stack">
       <!-- Card 1: Live Video & Interview Conferencing -->
@@ -71,7 +72,7 @@ import { UiSelectComponent, UiSelectOption } from '../../../components/ui-select
         <div class="form-grid" style="margin-top: 14px;">
           <div class="field">
             <label>Custom Timer (seconds)</label>
-            <input type="number" min="30" max="3600" step="30" [(ngModel)]="settings.question_timer_sec" />
+            <app-ui-number-input [min]="30" [max]="3600" [step]="30" [(ngModel)]="settings.question_timer_sec"></app-ui-number-input>
           </div>
           <div class="field">
             <label>Input Method (Keyboard Typing)</label>
@@ -87,19 +88,19 @@ import { UiSelectComponent, UiSelectOption } from '../../../components/ui-select
         <div class="form-grid">
           <div class="field">
             <label>Default Max Attempts</label>
-            <input type="number" min="1" max="20" [(ngModel)]="settings.max_attempts_default" />
+            <app-ui-number-input [min]="1" [max]="20" [(ngModel)]="settings.max_attempts_default"></app-ui-number-input>
           </div>
           <div class="field">
             <label>Max Proctoring Warnings</label>
-            <input type="number" min="1" max="20" [(ngModel)]="settings.max_warnings" />
+            <app-ui-number-input [min]="1" [max]="20" [(ngModel)]="settings.max_warnings"></app-ui-number-input>
           </div>
           <div class="field">
             <label>Pass Score Threshold (%)</label>
-            <input type="number" min="1" max="100" [(ngModel)]="settings.pass_score_threshold" />
+            <app-ui-number-input [min]="1" [max]="100" [(ngModel)]="settings.pass_score_threshold"></app-ui-number-input>
           </div>
           <div class="field">
             <label>Excellent Score Threshold (%)</label>
-            <input type="number" min="1" max="100" [(ngModel)]="settings.excellent_score_threshold" />
+            <app-ui-number-input [min]="1" [max]="100" [(ngModel)]="settings.excellent_score_threshold"></app-ui-number-input>
           </div>
         </div>
       </div>

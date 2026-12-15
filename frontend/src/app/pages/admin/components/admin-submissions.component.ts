@@ -1,11 +1,28 @@
-import { Component, Input, inject } from '@angular/core';
+import { Component, ElementRef, HostListener, Input, OnChanges, SimpleChanges, inject } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { VideoModalComponent } from './video-modal.component';
 import { ResetFilterButtonComponent } from './reset-filter-button.component';
 import { UiSelectComponent, UiSelectOption } from '../../../components/ui-select/ui-select.component';
 import { AuthService } from '../../../services/auth.service';
-import { environment } from '../../../../environments/environment';
+
+export interface AttemptSubmissionItem {
+  session_id: string;
+  username: string;
+  student_name: string;
+  attempt_number: number;
+  submitted_at: string;
+  score: number | null;
+  decision?: string;
+  status?: string;
+  is_terminated?: boolean;
+  termination_reason?: string;
+  categories: string[];
+  question_count: number;
+  has_video: boolean;
+  video_file: string;
+  questions: any[];
+}
 
 @Component({
   selector: 'app-admin-submissions',
@@ -14,20 +31,20 @@ import { environment } from '../../../../environments/environment';
   template: `
     <div class="panel">
       <div class="panel-top">
-        <input class="search-input" type="text" [(ngModel)]="search" placeholder="Search by student, question, or answer..." />
+        <input class="search-input" type="text" [(ngModel)]="search" placeholder="Search by student, attempt, question, or answer..." />
         <app-ui-select
           class="filter-select"
           [(ngModel)]="filterStudent"
-          [options]="uniqueStudents"
+          [options]="studentOptions"
           [prefixOptions]="studentPrefixOptions"
           placeholder="All Students"
         ></app-ui-select>
         <app-ui-select
           class="filter-select"
-          [(ngModel)]="filterCategory"
-          [options]="uniqueCategories"
-          [prefixOptions]="categoryPrefixOptions"
-          placeholder="All Categories"
+          [(ngModel)]="filterAttempt"
+          [options]="attemptOptions"
+          [prefixOptions]="attemptPrefixOptions"
+          placeholder="All Attempts"
         ></app-ui-select>
         <app-reset-filter-button *ngIf="hasActiveFilters" (resetClicked)="resetFilters()"></app-reset-filter-button>
       </div>
@@ -44,34 +61,110 @@ import { environment } from '../../../../environments/environment';
       </div>
 
       <div class="list-grid" *ngIf="filtered.length > 0">
-        <div class="item-card" *ngFor="let s of filtered" (click)="selected = s">
+        <div
+          class="item-card"
+          *ngFor="let s of filtered; trackBy: trackByAttempt"
+          [class.is-highlighted]="isCardHighlighted(s)"
+          [attr.data-attempt-key]="getAttemptKey(s)"
+          (click)="onCardClick(s)"
+        >
           <div class="item-main">
             <div class="title-row">
               <strong>{{ s.student_name || s.username }}</strong>
-              <span class="badge">{{ s.question_category || s.category || 'General' }}</span>
-              <span class="badge" [class.vid]="s.has_video || s.video_file">{{ (s.has_video || s.video_file) ? '🎥 Video' : 'No video' }}</span>
+              <span class="badge attempt">Attempt {{ s.attempt_number }}</span>
+              <span class="badge terminated" *ngIf="isAttemptTerminated(s)">Terminated</span>
+              <span class="badge muted" *ngIf="!isAttemptTerminated(s) && s.status === 'abandoned'">Abandoned</span>
+              <span class="badge" *ngFor="let cat of s.categories.slice(0, 2)">{{ cat }}</span>
+              <span class="badge muted" *ngIf="s.categories.length > 2">+{{ s.categories.length - 2 }}</span>
+              <span class="badge" [class.vid]="s.has_video">{{ s.has_video ? '🎥 Video' : 'No video' }}</span>
             </div>
-            <span class="sub-line">{{ s.question_text || s.question }}</span>
-            <small class="meta">Score: <strong>{{ s.score ?? 'N/A' }}</strong> &middot; {{ s.submitted_at | date:'medium' }}</small>
+            <span class="sub-line">
+              {{ s.questions.length }} question{{ s.questions.length === 1 ? '' : 's' }} submitted
+              <ng-container *ngIf="s.questions[0]?.question_text || s.questions[0]?.question">
+                &middot; {{ s.questions[0].question_text || s.questions[0].question }}
+              </ng-container>
+            </span>
+            <small class="meta">Score: <strong>{{ formatScorePercent(s.score) }}</strong> &middot; {{ s.submitted_at | date:'medium' }}</small>
           </div>
-          <button type="button" class="btn-sm" (click)="$event.stopPropagation(); selected = s">View</button>
+          <button type="button" class="btn-sm" (click)="$event.stopPropagation(); onCardClick(s)">View</button>
         </div>
       </div>
     </div>
 
-    <div class="modal-backdrop" *ngIf="selected" (click)="selected = null">
-      <div class="modal-box" (click)="$event.stopPropagation()">
-        <h3>Submission Details</h3>
-        <p><strong>Student:</strong> {{ selected.student_name || selected.username }} (&#64;{{ selected.username }})</p>
-        <p><strong>Category:</strong> {{ selected.question_category || selected.category || 'General' }}</p>
-        <p><strong>Question:</strong> {{ selected.question_text || selected.question }}</p>
-        <p><strong>Answer:</strong> {{ selected.answer || '-' }}</p>
-        <p><strong>Score:</strong> {{ selected.score ?? 'N/A' }}</p>
-        <p *ngIf="selected.feedback"><strong>AI Feedback:</strong> {{ selected.feedback }}</p>
+    <div class="modal-backdrop" *ngIf="selected as att" (click)="selected = null">
+      <div class="modal-box" (click)="$event.stopPropagation()" role="dialog" aria-modal="true">
+        <div class="modal-head">
+          <div class="modal-title-row">
+            <h3>Submission Details</h3>
+            <span class="attempt-pill-top">Attempt {{ att.attempt_number }}</span>
+            <span class="terminated-pill-top" *ngIf="isAttemptTerminated(att)">Terminated</span>
+            <span class="badge muted" *ngIf="!isAttemptTerminated(att) && att.status === 'abandoned'">Abandoned</span>
+          </div>
+          <button type="button" class="close-x" (click)="selected = null" aria-label="Close">&times;</button>
+        </div>
+
+        <div class="attempt-meta-bar">
+          <div>
+            <strong>{{ att.student_name || att.username }}</strong>
+            <span class="meta-uname">(&#64;{{ att.username }})</span>
+          </div>
+          <div class="attempt-meta-pills">
+            <span class="meta-chip">{{ att.questions.length }} Question{{ att.questions.length === 1 ? '' : 's' }}</span>
+            <span class="meta-chip score" [ngClass]="getScoreGradeClass(att)">Score: {{ formatScorePercent(att.score) }}</span>
+            <button
+              type="button"
+              class="btn-sm primary"
+              *ngIf="att.video_file"
+              (click)="playVideo(att.video_file)"
+            >
+              ▶ Play Video
+            </button>
+          </div>
+        </div>
+
+        <div class="qa-list">
+          <div class="empty-state" *ngIf="att.questions.length === 0">
+            <p class="empty-msg">
+              {{
+                isAttemptTerminated(att)
+                  ? 'Attempt was terminated before any answers were submitted.'
+                  : att.status === 'abandoned'
+                    ? 'Attempt was abandoned or superseded before any answers were submitted.'
+                    : 'No question answers were submitted in this attempt.'
+              }}
+            </p>
+            <p class="empty-msg" *ngIf="att.termination_reason" style="margin-top: 6px;">
+              Reason: {{ att.termination_reason }}
+            </p>
+          </div>
+          <div class="qa-card" *ngFor="let q of att.questions; let idx = index">
+            <div class="qa-head">
+              <strong class="qa-q">Q{{ idx + 1 }}. {{ q.question_text || q.question || 'Question' }}</strong>
+              <div class="qa-badges">
+                <span class="badge">{{ q.question_category || q.category || 'General' }}</span>
+                <span class="badge muted" *ngIf="q.score !== undefined && q.score !== null">Score: {{ formatScorePercent(q.score) }}</span>
+                <button
+                  type="button"
+                  class="btn-xs primary"
+                  *ngIf="q.video_file && q.video_file !== att.video_file"
+                  (click)="playVideo(q.video_file)"
+                >
+                  ▶ Video
+                </button>
+              </div>
+            </div>
+            <div class="qa-answer">
+              <span class="qa-lbl">Answer:</span>
+              <p>{{ q.answer || '-' }}</p>
+            </div>
+            <div class="qa-feedback" *ngIf="q.feedback">
+              <span class="qa-lbl">AI Feedback:</span>
+              <p>{{ q.feedback }}</p>
+            </div>
+          </div>
+        </div>
+
         <div class="modal-actions">
-          <button type="button" class="btn-sm primary" *ngIf="selected.video_file" (click)="playVideo(selected.video_file)">
-            ▶ Play Video
-          </button>
           <button type="button" class="btn-primary" (click)="selected = null">Close</button>
         </div>
       </div>
@@ -85,65 +178,360 @@ import { environment } from '../../../../environments/environment';
     .search-input { flex: 1.5; min-width: 200px; padding: 9px 12px; border-radius: 10px; border: 1px solid var(--border-color); background: var(--bg-primary); color: var(--text-primary); }
     .filter-select { flex: 1; min-width: 150px; }
     .list-grid { display: grid; gap: 10px; }
-    .item-card { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 14px; border-radius: 10px; background: var(--bg-primary); border: 1px solid var(--border-color); flex-wrap: wrap; cursor: pointer; &:hover { border-color: var(--accent); } }
+    .item-card { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 14px; border-radius: 10px; background: var(--bg-primary); border: 1px solid var(--border-color); flex-wrap: wrap; cursor: pointer; transition: border-color 0.15s ease; &:hover, &.is-highlighted { border-color: var(--accent); } }
     .item-main { flex: 1; min-width: 220px; }
     .title-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 4px; }
-    .sub-line { display: block; font-size: 0.86rem; color: var(--text-secondary); margin-bottom: 4px; }
+    .sub-line { display: block; font-size: 0.86rem; color: var(--text-secondary); margin-bottom: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 720px; }
     .meta { color: var(--text-muted); }
-    .badge { font-size: 0.74rem; padding: 2px 8px; border-radius: 999px; background: var(--accent-soft); color: var(--accent-text); &.vid { background: rgba(16,185,129,0.14); color: #10b981; } }
+    .badge { font-size: 0.74rem; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: var(--accent-soft); color: var(--accent-text); &.attempt { background: rgba(59,130,246,0.18); border: 1px solid rgba(59,130,246,0.35); color: var(--accent-text); } &.terminated { background: rgba(239,68,68,0.14); border: 1px solid rgba(239,68,68,0.35); color: var(--danger); } &.muted { background: var(--bg-secondary); border: 1px solid var(--border-color); color: var(--text-secondary); } &.vid { background: rgba(16,185,129,0.14); color: #10b981; } }
     .btn-sm { padding: 6px 12px; border: 1px solid var(--border-color); border-radius: 7px; background: var(--bg-secondary); color: var(--text-primary); font-weight: 600; cursor: pointer; &.primary { background: var(--accent); color: #fff; border-color: var(--accent); } }
+    .btn-xs { padding: 3px 9px; border: 1px solid var(--border-color); border-radius: 6px; font-size: 0.74rem; font-weight: 600; cursor: pointer; &.primary { background: var(--accent); color: #fff; border-color: var(--accent); } }
     .btn-primary { padding: 9px 18px; border: none; border-radius: 8px; background: var(--accent); color: #fff; font-weight: 600; cursor: pointer; }
     .empty-state { padding: 26px; text-align: center; color: var(--text-muted); border: 1px dashed var(--border-color); border-radius: 10px; }
     .empty-msg { margin: 0; }
     .empty-reset-btn { margin-top: 12px; }
     .modal-backdrop { position: fixed; inset: 0; background: rgba(2,6,23,0.72); display: flex; align-items: center; justify-content: center; padding: 16px; z-index: 200; }
-    .modal-box { width: 100%; max-width: 540px; background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: 14px; padding: 22px; max-height: 90vh; overflow-y: auto; h3 { margin-top: 0; } p { line-height: 1.5; color: var(--text-secondary); } }
-    .modal-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 14px; }
+    .modal-box { width: 100%; max-width: 680px; background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: 14px; padding: 22px; max-height: 88vh; display: flex; flex-direction: column; }
+    .modal-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; flex-shrink: 0; }
+    .modal-title-row { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; h3 { margin: 0; font-size: 1.12rem; } }
+    .attempt-pill-top { display: inline-flex; align-items: center; padding: 4px 11px; border-radius: 999px; background: var(--accent-soft); border: 1px solid rgba(59,130,246,0.35); color: var(--accent-text); font-size: 0.8rem; font-weight: 700; }
+    .terminated-pill-top { display: inline-flex; align-items: center; padding: 4px 11px; border-radius: 999px; background: rgba(239,68,68,0.14); border: 1px solid rgba(239,68,68,0.38); color: var(--danger); font-size: 0.8rem; font-weight: 700; }
+    .close-x { width: 30px; height: 30px; border-radius: 8px; border: 1px solid var(--border-color); background: var(--bg-primary); color: var(--text-secondary); font-size: 1.15rem; line-height: 1; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; &:hover { color: var(--text-primary); } }
+    .attempt-meta-bar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; padding: 10px 12px; margin-bottom: 14px; border-radius: 10px; background: var(--bg-primary); border: 1px solid var(--border-color); flex-shrink: 0; }
+    .meta-uname { margin-left: 6px; font-size: 0.84rem; color: var(--text-muted); }
+    .attempt-meta-pills { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+    .meta-chip {
+      font-size: 0.78rem;
+      font-weight: 600;
+      padding: 3px 9px;
+      border-radius: 999px;
+      background: var(--bg-secondary);
+      border: 1px solid var(--border-color);
+      color: var(--text-secondary);
+      &.score.is-excellent { background: rgba(16, 185, 129, 0.14); border-color: rgba(16, 185, 129, 0.35); color: #10b981; }
+      &.score.is-pass { background: var(--accent-soft); border-color: rgba(59, 130, 246, 0.35); color: var(--accent-text); }
+      &.score.is-warn { background: rgba(245, 158, 11, 0.14); border-color: rgba(245, 158, 11, 0.35); color: #f59e0b; }
+      &.score.is-flagged { background: rgba(239, 68, 68, 0.14); border-color: rgba(239, 68, 68, 0.35); color: var(--danger); }
+    }
+    .qa-list { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; padding-right: 2px; }
+    .qa-card { padding: 12px 14px; border-radius: 10px; background: var(--bg-primary); border: 1px solid var(--border-color); }
+    .qa-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+    .qa-q { font-size: 0.92rem; color: var(--text-primary); line-height: 1.4; flex: 1; min-width: 200px; }
+    .qa-badges { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+    .qa-answer, .qa-feedback { margin-top: 6px; font-size: 0.87rem; line-height: 1.5; color: var(--text-secondary); p { margin: 2px 0 0; white-space: pre-wrap; word-break: break-word; color: var(--text-primary); } }
+    .qa-feedback p { color: var(--text-secondary); }
+    .qa-lbl { font-size: 0.78rem; font-weight: 700; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.03em; }
+    .modal-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 14px; flex-shrink: 0; }
   `],
 })
-export class AdminSubmissionsComponent {
+export class AdminSubmissionsComponent implements OnChanges {
   @Input() submissions: any[] = [];
+  @Input() examSettings: any = null;
+  @Input() highlightTarget: { username: string; attempt_number?: number; session_id?: string } | null = null;
   private auth = inject(AuthService);
+  private hostEl = inject(ElementRef<HTMLElement>);
   search = '';
   filterStudent = '';
-  filterCategory = '';
+  filterAttempt = '';
   readonly studentPrefixOptions: UiSelectOption[] = [{ value: '', label: 'All Students' }];
-  readonly categoryPrefixOptions: UiSelectOption[] = [{ value: '', label: 'All Categories' }];
-  selected: any = null;
+  readonly attemptPrefixOptions: UiSelectOption[] = [{ value: '', label: 'All Attempts' }];
+  studentOptions: UiSelectOption[] = [];
+  attemptOptions: UiSelectOption[] = [];
+  groupedAttempts: AttemptSubmissionItem[] = [];
+  highlightedAttemptKey = '';
+  selected: AttemptSubmissionItem | null = null;
   videoUrl = '';
 
+  ngOnChanges(changes: SimpleChanges): void {
+    if (changes['submissions']) {
+      this.groupedAttempts = this.normalizeSubmissions(this.submissions || []);
+      const stuMap = new Map<string, string>();
+      for (const s of this.groupedAttempts) {
+        if (!s.username || stuMap.has(s.username)) continue;
+        const name = String(s.student_name || '').trim();
+        const label = name && name.toLowerCase() !== s.username.toLowerCase()
+          ? `${name} (${s.username})`
+          : (name || s.username);
+        stuMap.set(s.username, label);
+      }
+      this.studentOptions = Array.from(stuMap.entries())
+        .map(([value, label]) => ({ value, label }))
+        .sort((a, b) => a.label.localeCompare(b.label));
+      this.attemptOptions = Array.from(
+        new Set(this.groupedAttempts.map((s) => Number(s.attempt_number)).filter((n) => Number.isFinite(n) && n >= 1))
+      )
+        .sort((a, b) => a - b)
+        .map((n) => ({ value: String(n), label: `Attempt ${n}` }));
+      if (this.selected) {
+        const key = `${this.selected.username}::${this.selected.session_id}`;
+        this.selected =
+          this.groupedAttempts.find((a) => `${a.username}::${a.session_id}` === key) || null;
+      }
+    }
+    if (changes['highlightTarget'] || changes['submissions']) {
+      this.applyHighlightTarget();
+    }
+  }
+
+  private applyHighlightTarget(): void {
+    const target = this.highlightTarget;
+    if (!target || !target.username) {
+      this.highlightedAttemptKey = '';
+      return;
+    }
+    const sid = String(target.session_id || '').trim();
+    const uname = String(target.username || '').trim();
+    const attNum = target.attempt_number !== undefined ? Number(target.attempt_number) : null;
+
+    const match =
+      (sid ? this.groupedAttempts.find((a) => a.session_id === sid && a.username === uname) : undefined) ||
+      (attNum ? this.groupedAttempts.find((a) => a.username === uname && a.attempt_number === attNum) : undefined) ||
+      this.groupedAttempts.find((a) => a.username === uname);
+
+    if (!match) {
+      this.highlightedAttemptKey = '';
+      return;
+    }
+
+    this.resetFilters();
+    const key = this.getAttemptKey(match);
+    this.highlightedAttemptKey = key;
+    setTimeout(() => {
+      const card = this.hostEl.nativeElement.querySelector(`[data-attempt-key="${CSS.escape(key)}"]`);
+      card?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 40);
+  }
+
+  getAttemptKey(item: AttemptSubmissionItem): string {
+    return `${item.username}::${item.session_id}::${item.attempt_number}`;
+  }
+
+  isCardHighlighted(item: AttemptSubmissionItem): boolean {
+    return Boolean(this.highlightedAttemptKey && this.getAttemptKey(item) === this.highlightedAttemptKey);
+  }
+
+  onCardClick(item: AttemptSubmissionItem): void {
+    this.highlightedAttemptKey = '';
+    this.selected = item;
+  }
+
+  private normalizeSubmissions(rows: any[]): AttemptSubmissionItem[] {
+    if (!Array.isArray(rows) || rows.length === 0) return [];
+
+    // Already grouped by backend (each row has questions array)
+    if (Array.isArray(rows[0]?.questions)) {
+      return rows.map((r) => ({
+        session_id: String(r.session_id || 'default'),
+        username: String(r.username || ''),
+        student_name: String(r.student_name || r.username || ''),
+        attempt_number: Math.max(1, Number(r.attempt_number || 1)),
+        submitted_at: String(r.submitted_at || ''),
+        score: r.score ?? null,
+        decision: r.decision,
+        status: r.status,
+        is_terminated: Boolean(r.is_terminated || String(r.status || '').toLowerCase() === 'terminated' || String(r.decision || '').toLowerCase() === 'terminated'),
+        termination_reason: r.termination_reason,
+        categories: Array.isArray(r.categories) && r.categories.length
+          ? r.categories
+          : r.question_category || r.category
+            ? [String(r.question_category || r.category)]
+            : [],
+        question_count: Number(r.question_count ?? r.questions.length),
+        has_video: Boolean(r.has_video || r.video_file),
+        video_file: String(r.video_file || ''),
+        questions: r.questions,
+      }));
+    }
+
+    // Fallback grouping for ungrouped per-question rows
+    const byKey = new Map<string, any[]>();
+    for (const s of rows) {
+      const uname = String(s?.username || '').trim();
+      const sid = String(s?.session_id || 'default').trim() || 'default';
+      const key = `${uname}::${sid}`;
+      if (!byKey.has(key)) byKey.set(key, []);
+      byKey.get(key)!.push(s);
+    }
+
+    // Resolve sequential attempt numbers per student
+    const keysByUser = new Map<string, string[]>();
+    for (const key of byKey.keys()) {
+      const uname = key.split('::')[0];
+      if (!keysByUser.has(uname)) keysByUser.set(uname, []);
+      keysByUser.get(uname)!.push(key);
+    }
+    const resolvedAttempt = new Map<string, number>();
+    for (const [, keys] of keysByUser.entries()) {
+      const ordered = [...keys].sort((ka, kb) => {
+        const minA = byKey.get(ka)!.reduce((acc, x) => {
+          const t = String(x.submitted_at || '');
+          return !acc || t < acc ? t : acc;
+        }, '');
+        const minB = byKey.get(kb)!.reduce((acc, x) => {
+          const t = String(x.submitted_at || '');
+          return !acc || t < acc ? t : acc;
+        }, '');
+        return minA.localeCompare(minB);
+      });
+      const explicitNums = ordered.map((k) => Number(byKey.get(k)![0]?.attempt_number || 0));
+      const validDistinct =
+        explicitNums.every((n) => Number.isFinite(n) && n >= 1) &&
+        new Set(explicitNums).size === explicitNums.length;
+      ordered.forEach((k, idx) => {
+        resolvedAttempt.set(k, validDistinct ? explicitNums[idx] : idx + 1);
+      });
+    }
+
+    const out: AttemptSubmissionItem[] = [];
+    for (const [key, list] of byKey.entries()) {
+      const orderedQs = [...list].sort((a, b) => {
+        const oa = Number(a?.question_order || 1e9);
+        const ob = Number(b?.question_order || 1e9);
+        if (oa !== ob) return oa - ob;
+        return String(a?.submitted_at || '').localeCompare(String(b?.submitted_at || ''));
+      });
+      const cats: string[] = [];
+      const seenCats = new Set<string>();
+      let videoFile = '';
+      let hasVideo = false;
+      let latestTs = '';
+      const qScores: number[] = [];
+      for (const q of orderedQs) {
+        const cat = String(q?.question_category || q?.category || 'General').trim() || 'General';
+        if (!seenCats.has(cat)) {
+          seenCats.add(cat);
+          cats.push(cat);
+        }
+        const vf = String(q?.video_file || '').trim();
+        if (vf || q?.has_video) {
+          hasVideo = true;
+          if (vf && !videoFile) videoFile = vf;
+        }
+        const ts = String(q?.submitted_at || '');
+        if (ts > latestTs) latestTs = ts;
+        if (typeof q?.score === 'number') qScores.push(q.score);
+      }
+      const first = orderedQs[0];
+      out.push({
+        session_id: String(first?.session_id || 'default'),
+        username: String(first?.username || ''),
+        student_name: String(first?.student_name || first?.username || ''),
+        attempt_number: resolvedAttempt.get(key) || 1,
+        submitted_at: latestTs,
+        score: qScores.length ? Math.round((qScores.reduce((a, b) => a + b, 0) / qScores.length) * 10) / 10 : null,
+        categories: cats,
+        question_count: orderedQs.length,
+        has_video: hasVideo,
+        video_file: videoFile,
+        questions: orderedQs,
+      });
+    }
+
+    return out.sort((a, b) => {
+      const cmp = String(b.submitted_at || '').localeCompare(String(a.submitted_at || ''));
+      return cmp !== 0 ? cmp : b.attempt_number - a.attempt_number;
+    });
+  }
+
+  trackByAttempt(_: number, item: AttemptSubmissionItem): string {
+    return `${item.username}::${item.session_id}::${item.attempt_number}`;
+  }
+
+  @HostListener('document:keydown.escape')
+  onEscapeKey(): void {
+    if (this.videoUrl) {
+      this.videoUrl = '';
+      return;
+    }
+    if (this.selected) {
+      this.selected = null;
+    }
+  }
+
   get hasActiveFilters(): boolean {
-    return Boolean(this.search.trim() || this.filterStudent || this.filterCategory);
+    return Boolean(this.search.trim() || this.filterStudent || this.filterAttempt);
   }
 
   resetFilters(): void {
     this.search = '';
     this.filterStudent = '';
-    this.filterCategory = '';
+    this.filterAttempt = '';
   }
 
-  get uniqueStudents(): string[] {
-    return Array.from(new Set(this.submissions.map((s) => s.username).filter(Boolean))).sort();
-  }
-
-  get uniqueCategories(): string[] {
-    return Array.from(new Set(this.submissions.map((s) => s.question_category || s.category || 'General'))).sort();
-  }
-
-  get filtered(): any[] {
+  get filtered(): AttemptSubmissionItem[] {
     const q = this.search.trim().toLowerCase();
-    return this.submissions.filter((s) => {
-      if (this.filterStudent && s.username !== this.filterStudent) return false;
-      const cat = s.question_category || s.category || 'General';
-      if (this.filterCategory && cat !== this.filterCategory) return false;
+    return this.groupedAttempts.filter((s) => {
+      if (this.filterStudent && s.username.toLowerCase() !== String(this.filterStudent).toLowerCase()) return false;
+      if (this.filterAttempt && String(s.attempt_number) !== String(this.filterAttempt)) return false;
       if (!q) return true;
-      return (
-        (s.username || '').toLowerCase().includes(q) ||
-        (s.student_name || '').toLowerCase().includes(q) ||
-        (s.question_text || s.question || '').toLowerCase().includes(q) ||
-        (s.answer || '').toLowerCase().includes(q)
+      if (
+        s.username.toLowerCase().includes(q) ||
+        s.student_name.toLowerCase().includes(q) ||
+        `attempt ${s.attempt_number}`.includes(q)
+      ) {
+        return true;
+      }
+      return s.questions.some(
+        (item) =>
+          String(item.question_text || item.question || '').toLowerCase().includes(q) ||
+          String(item.answer || '').toLowerCase().includes(q) ||
+          String(item.question_category || item.category || '').toLowerCase().includes(q)
       );
     });
+  }
+
+  isAttemptTerminated(att: AttemptSubmissionItem): boolean {
+    if (att.is_terminated) return true;
+    if (String(att.status || '').trim().toLowerCase() === 'terminated') return true;
+    if (String(att.decision || '').trim().toLowerCase() === 'terminated') return true;
+    return att.questions.some(
+      (q) =>
+        String(q?.status || '').trim().toLowerCase() === 'terminated' ||
+        String(q?.decision || '').trim().toLowerCase() === 'terminated'
+    );
+  }
+
+  get passThreshold(): number {
+    const val = Number(this.examSettings?.pass_score_threshold ?? 55);
+    return Number.isFinite(val) ? val : 55;
+  }
+
+  get excellentThreshold(): number {
+    const raw = Number(this.examSettings?.excellent_score_threshold ?? 70);
+    const val = Number.isFinite(raw) ? raw : 70;
+    return Math.max(this.passThreshold + 1, val);
+  }
+
+  getScoreGradeClass(att: AttemptSubmissionItem): string {
+    if (this.isAttemptTerminated(att)) {
+      return 'is-flagged';
+    }
+    if (att.score === null || att.score === undefined || (att.score as unknown) === '') {
+      return '';
+    }
+    const num = Number(att.score);
+    if (!Number.isFinite(num)) {
+      return '';
+    }
+    if (num >= this.excellentThreshold) {
+      return 'is-excellent';
+    }
+    if (num >= this.passThreshold) {
+      return 'is-pass';
+    }
+    return 'is-warn';
+  }
+
+  formatScorePercent(value: unknown): string {
+    if (value === null || value === undefined || value === '') {
+      return 'N/A';
+    }
+    const num = Number(value);
+    if (!Number.isFinite(num)) {
+      return 'N/A';
+    }
+    const rounded = Math.round(num * 10) / 10;
+    return `${rounded}%`;
   }
 
   playVideo(filePath: string): void {

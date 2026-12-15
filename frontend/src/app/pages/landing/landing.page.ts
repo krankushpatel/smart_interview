@@ -33,11 +33,50 @@ export class LandingPage {
   }
 
   closeDemoModal(): void {
+    if (this.demoSubmitting) return;
     this.showDemoModal = false;
   }
 
+  private isValidEmailFormat(email: string): boolean {
+    const cleaned = String(email || '').trim();
+    return /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/.test(cleaned);
+  }
+
+  get isDemoNameTooShort(): boolean {
+    const len = this.demoName.trim().length;
+    return len > 0 && len < 2;
+  }
+
+  get isDemoEmailInvalid(): boolean {
+    const trimmed = this.demoEmail.trim();
+    return trimmed.length > 0 && !this.isValidEmailFormat(trimmed);
+  }
+
+  get demoDescriptionLength(): number {
+    return this.demoDescription.trim().length;
+  }
+
+  get isDemoDescriptionTooShort(): boolean {
+    const len = this.demoDescriptionLength;
+    return len > 0 && len < 10;
+  }
+
+  get isDemoSubmitDisabled(): boolean {
+    return (
+      this.demoSubmitting ||
+      this.demoName.trim().length < 2 ||
+      !this.isValidEmailFormat(this.demoEmail) ||
+      this.demoDescriptionLength < 10
+    );
+  }
+
   async submitDemo(): Promise<void> {
-    if (!this.demoName.trim() || !this.demoEmail.trim() || this.demoDescription.trim().length < 10) {
+    if (this.demoSubmitting) return;
+    if (
+      this.demoName.trim().length < 2 ||
+      !this.isValidEmailFormat(this.demoEmail) ||
+      this.demoDescriptionLength < 10
+    ) {
       this.demoError = 'Please enter your name, a valid email, and a short description (at least 10 characters).';
       return;
     }

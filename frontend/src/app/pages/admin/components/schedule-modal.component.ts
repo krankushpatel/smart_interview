@@ -126,7 +126,7 @@ type ConfMode = 'web_portal' | 'zoom' | 'google_meet' | 'teams';
     .field { margin-bottom: 13px; label { display: block; font-size: 0.84rem; font-weight: 600; color: var(--text-secondary); margin-bottom: 6px; } input, select { padding: 9px 10px; border-radius: 8px; border: 1px solid var(--border-color); background: var(--bg-primary); color: var(--text-primary); box-sizing: border-box; } input[type="text"] { width: 100%; } }
     .dt-row { display: grid; grid-template-columns: 1.7fr 1.15fr 0.75fr; gap: 8px; align-items: center; }
     .time-combo { display: flex; align-items: center; justify-content: center; border: 1px solid var(--border-color); border-radius: 8px; background: var(--bg-primary); padding: 0 4px; height: 39px; box-sizing: border-box; }
-    .time-combo:focus-within { border-color: var(--accent); }
+    .time-combo:focus-within { border-color: var(--focus-border, rgba(59, 130, 246, 0.72)); }
     .seg-select { flex: 1; min-width: 0; }
     .colon { font-weight: 700; color: var(--text-secondary); user-select: none; padding: 0 1px; }
     .ampm-select { min-width: 66px; }

@@ -1,4 +1,4 @@
-import { Component, EventEmitter, Input, OnInit, Output, inject } from '@angular/core';
+import { Component, EventEmitter, Input, OnChanges, OnInit, Output, SimpleChanges, inject } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { AdminService, GroupRow, QuestionRow } from '../../../services/admin.service';
@@ -98,9 +98,20 @@ import { environment } from '../../../../environments/environment';
       </div>
       <ng-container *ngIf="filtered.length > 0">
         <div class="pagination-bar">
-          <span class="page-summary">
-            Showing <strong>{{ rangeStart }}-{{ rangeEnd }}</strong> of <strong>{{ filtered.length }}</strong> questions
-          </span>
+          <div class="page-left">
+            <label class="sel-all-check">
+              <input
+                type="checkbox"
+                [checked]="allPagedSelected"
+                [indeterminate]="somePagedSelected && !allPagedSelected"
+                (change)="toggleSelectAllOnPage()"
+              />
+              <span>Select All</span>
+            </label>
+            <span class="page-summary">
+              Showing <strong>{{ rangeStart }}-{{ rangeEnd }}</strong> of <strong>{{ filtered.length }}</strong> questions
+            </span>
+          </div>
           <div class="page-controls">
             <label class="page-size-wrap">
               <span>Per page:</span>
@@ -132,8 +143,30 @@ import { environment } from '../../../../environments/environment';
           </div>
         </div>
 
+        <div class="bulk-bar" *ngIf="selectedQuestionIds.size > 0">
+          <span>{{ selectedQuestionIds.size }} selected</span>
+          <button type="button" class="btn-sm danger-solid" (click)="askBulkDelete()">
+            Delete Selected
+          </button>
+          <button type="button" class="btn-sm" (click)="selectedQuestionIds.clear()">Clear</button>
+        </div>
+
+        <div class="msg-err" *ngIf="deleteErr">{{ deleteErr }}</div>
+
         <div class="list-grid">
-          <div class="item-card" *ngFor="let q of pagedQuestions; let i = index">
+          <div
+            class="item-card"
+            *ngFor="let q of pagedQuestions; let i = index"
+            [class.selected]="selectedQuestionIds.has(q.question_id)"
+          >
+            <label class="sel-check">
+              <input
+                type="checkbox"
+                [checked]="selectedQuestionIds.has(q.question_id)"
+                (change)="toggleSelect(q.question_id)"
+                [attr.aria-label]="'Select question ' + q.question_id"
+              />
+            </label>
             <div class="item-main">
               <div class="title-row">
                 <strong>{{ (safePage - 1) * pageSize + i + 1 }}. {{ q.question }}</strong>
@@ -148,7 +181,6 @@ import { environment } from '../../../../environments/environment';
             <div class="item-actions">
               <button type="button" class="btn-sm primary" *ngIf="q.image_url" (click)="openImagePreview(q.image_url!)">Image</button>
               <button type="button" class="btn-sm" (click)="openEdit(q)">Edit</button>
-              <button type="button" class="btn-sm danger" (click)="askDelete(q)">Delete</button>
             </div>
           </div>
         </div>
@@ -177,10 +209,11 @@ import { environment } from '../../../../environments/environment';
 
     <app-confirm-delete-modal
       [open]="confirmDeleteOpen"
-      title="Delete Question"
-      [message]="'Delete Question #' + (deletingQuestion?.question_id || '') + '? This action cannot be undone.'"
+      title="Delete Selected Questions"
+      [message]="deleteConfirmMessage"
+      confirmLabel="Delete Selected"
       [busy]="deletingBusy"
-      (cancelled)="confirmDeleteOpen = false"
+      (cancelled)="cancelDelete()"
       (confirmed)="confirmDelete()"
     ></app-confirm-delete-modal>
 
@@ -203,13 +236,18 @@ import { environment } from '../../../../environments/environment';
     .tags-bar { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 12px; }
     .inline-add { display: flex; gap: 8px; input { padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border-color); background: var(--bg-primary); color: var(--text-primary); } }
     .list-grid { display: grid; gap: 10px; }
-    .item-card { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; padding: 14px; border-radius: 10px; background: var(--bg-primary); border: 1px solid var(--border-color); }
+    .bulk-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 10px 14px; margin-bottom: 12px; border-radius: 10px; background: rgba(59,130,246,0.1); border: 1px solid rgba(59,130,246,0.3); font-size: 0.88rem; font-weight: 600; }
+    .msg-err { margin-bottom: 12px; padding: 10px 12px; border-radius: 8px; background: rgba(239,68,68,0.14); color: var(--danger); font-size: 0.86rem; }
+    .item-card { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; padding: 14px; border-radius: 10px; background: var(--bg-primary); border: 1px solid var(--border-color); transition: border-color 0.15s, background-color 0.15s; &.selected { border-color: var(--accent); background: rgba(59,130,246,0.06); } }
+    .sel-check, .sel-all-check { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+    .sel-all-check { font-weight: 600; color: var(--text-primary); }
+    .page-left { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 14px; }
     .item-main { flex: 1; min-width: 220px; strong { display: block; margin-bottom: 6px; } }
     .meta-pills { display: flex; flex-wrap: wrap; gap: 6px; }
     .pill { font-size: 0.74rem; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: var(--bg-secondary); border: 1px solid var(--border-color); color: var(--text-secondary); &.group { background: rgba(59,130,246,0.14); border-color: rgba(59,130,246,0.35); color: var(--accent); } }
     .item-actions { display: flex; gap: 8px; }
     .btn-primary { padding: 10px 18px; border: none; border-radius: 8px; background: var(--accent); color: #fff; font-weight: 600; cursor: pointer; }
-    .btn-sm { padding: 6px 12px; border: 1px solid var(--border-color); border-radius: 7px; background: var(--bg-secondary); color: var(--text-primary); font-weight: 600; cursor: pointer; &.primary { background: var(--accent); color: #fff; border-color: var(--accent); } &.danger { border-color: rgba(239,68,68,0.35); color: var(--danger); } &:disabled { opacity: 0.45; cursor: not-allowed; } }
+    .btn-sm { padding: 6px 12px; border: 1px solid var(--border-color); border-radius: 7px; background: var(--bg-secondary); color: var(--text-primary); font-weight: 600; cursor: pointer; &.primary { background: var(--accent); color: #fff; border-color: var(--accent); } &.danger { border-color: rgba(239,68,68,0.35); color: var(--danger); } &.danger-solid { background: var(--danger); border-color: var(--danger); color: #fff; } &:disabled { opacity: 0.45; cursor: not-allowed; } }
     .pagination-bar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 12px; padding-bottom: 10px; border-bottom: 1px solid var(--border-color); font-size: 0.85rem; color: var(--text-secondary); flex-shrink: 0; &.bottom { margin-bottom: 0; margin-top: 12px; padding-bottom: 0; padding-top: 10px; border-bottom: none; border-top: 1px solid var(--border-color); } }
     .page-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
     .page-size-wrap { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; }
@@ -224,7 +262,7 @@ import { environment } from '../../../../environments/environment';
     .img-modal-close { position: absolute; top: 10px; right: 10px; width: 30px; height: 30px; border: none; border-radius: 50%; background: rgba(2,6,23,0.75); color: #fff; font-weight: 700; cursor: pointer; }
   `],
 })
-export class AdminQuestionsComponent implements OnInit {
+export class AdminQuestionsComponent implements OnInit, OnChanges {
   @Input() questions: QuestionRow[] = [];
   @Input() categories: string[] = [];
   @Input() classes: string[] = [];
@@ -265,8 +303,20 @@ export class AdminQuestionsComponent implements OnInit {
   editingQuestion: QuestionRow | null = null;
   previewImageUrl: string | null = null;
   confirmDeleteOpen = false;
-  deletingQuestion: QuestionRow | null = null;
   deletingBusy = false;
+  deleteErr = '';
+  selectedQuestionIds = new Set<number>();
+
+  ngOnChanges(changes: SimpleChanges): void {
+    if (changes['questions'] && this.selectedQuestionIds.size > 0) {
+      const validIds = new Set(this.questions.map((q) => q.question_id));
+      for (const id of Array.from(this.selectedQuestionIds)) {
+        if (!validIds.has(id)) {
+          this.selectedQuestionIds.delete(id);
+        }
+      }
+    }
+  }
 
   async ngOnInit(): Promise<void> {
     try {
@@ -389,19 +439,81 @@ export class AdminQuestionsComponent implements OnInit {
     this.previewImageUrl = this.auth.mediaUrl(imagePath);
   }
 
-  askDelete(q: QuestionRow): void {
-    this.deletingQuestion = q;
+  get allPagedSelected(): boolean {
+    return this.pagedQuestions.length > 0 && this.pagedQuestions.every((q) => this.selectedQuestionIds.has(q.question_id));
+  }
+
+  get somePagedSelected(): boolean {
+    return this.pagedQuestions.some((q) => this.selectedQuestionIds.has(q.question_id));
+  }
+
+  get deleteConfirmMessage(): string {
+    const count = this.selectedQuestionIds.size;
+    return `Delete ${count} selected question${count === 1 ? '' : 's'}? This action cannot be undone.`;
+  }
+
+  toggleSelect(questionId: number): void {
+    this.deleteErr = '';
+    if (this.selectedQuestionIds.has(questionId)) {
+      this.selectedQuestionIds.delete(questionId);
+    } else {
+      this.selectedQuestionIds.add(questionId);
+    }
+  }
+
+  toggleSelectAllOnPage(): void {
+    this.deleteErr = '';
+    if (this.allPagedSelected) {
+      for (const q of this.pagedQuestions) {
+        this.selectedQuestionIds.delete(q.question_id);
+      }
+    } else {
+      for (const q of this.pagedQuestions) {
+        this.selectedQuestionIds.add(q.question_id);
+      }
+    }
+  }
+
+  askBulkDelete(): void {
+    if (this.selectedQuestionIds.size === 0) return;
+    this.deleteErr = '';
     this.confirmDeleteOpen = true;
   }
 
+  cancelDelete(): void {
+    this.confirmDeleteOpen = false;
+  }
+
   async confirmDelete(): Promise<void> {
-    if (!this.deletingQuestion) return;
+    const ids = Array.from(this.selectedQuestionIds);
+    if (ids.length === 0) return;
     this.deletingBusy = true;
+    this.deleteErr = '';
+    let failedCount = 0;
+    let deletedCount = 0;
     try {
-      await this.adminService.deleteQuestion(this.deletingQuestion.question_id);
+      const batchSize = 8;
+      for (let i = 0; i < ids.length; i += batchSize) {
+        const chunk = ids.slice(i, i + batchSize);
+        const results = await Promise.allSettled(
+          chunk.map((id) => this.adminService.deleteQuestion(id))
+        );
+        results.forEach((res, idx) => {
+          if (res.status === 'fulfilled') {
+            this.selectedQuestionIds.delete(chunk[idx]);
+            deletedCount++;
+          } else {
+            failedCount++;
+          }
+        });
+      }
       this.confirmDeleteOpen = false;
-      this.deletingQuestion = null;
-      this.changed.emit();
+      if (failedCount > 0) {
+        this.deleteErr = `Deleted ${deletedCount} question(s), but ${failedCount} could not be deleted.`;
+      }
+      if (deletedCount > 0) {
+        this.changed.emit();
+      }
     } finally {
       this.deletingBusy = false;
     }

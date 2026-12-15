@@ -124,8 +124,11 @@ export class AdminService {
     );
   }
 
-  getStats() {
-    return lastValueFrom(this.http.get<any>(`${this.base}/dashboard-stats`));
+  getStats(attempt: string | number = 'latest') {
+    const clean = String(attempt ?? 'latest').trim() || 'latest';
+    return lastValueFrom(
+      this.http.get<any>(`${this.base}/dashboard-stats?attempt=${encodeURIComponent(clean)}`)
+    );
   }
 
   getStudents() {

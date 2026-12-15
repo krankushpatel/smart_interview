@@ -73,8 +73,12 @@
   font-weight: 600;
   font-size: 0.95rem;
   display: inline-block;
-  transition: background-color 0.2s;
-  &:hover { background: var(--accent-hover); }
+  transition: background-color 0.2s, opacity 0.2s;
+  &:hover:not(:disabled) { background: var(--accent-hover); }
+  &:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
 }
 
 .btn-secondary {
@@ -1147,6 +1151,10 @@ button.btn-secondary {
 
 button.btn-primary {
   border: none;
+  &:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
 }
 
 button.btn-secondary {
@@ -1226,7 +1234,20 @@ button.btn-secondary {
     font-family: inherit;
     font-size: 0.94rem;
     outline: none;
-    &:focus { border-color: var(--accent); }
+    &:focus { border-color: var(--focus-border); }
+    &.is-invalid { border-color: var(--danger) !important; }
+  }
+}
+
+.field-hint {
+  margin-top: 5px;
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  line-height: 1.35;
+
+  &.err {
+    color: var(--danger);
+    font-weight: 500;
   }
 }
 

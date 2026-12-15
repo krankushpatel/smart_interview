@@ -4,11 +4,12 @@ import { FormsModule } from '@angular/forms';
 import { AdminService, CategoryOption, DifficultyCounts, GroupRow, GroupSettings, QuestionAvailability } from '../../../services/admin.service';
 import { CategoryPickerComponent } from './category-picker.component';
 import { QuestionLevelConfigComponent, getQuestionDistributionError } from './question-level-config.component';
+import { UiNumberInputComponent } from '../../../components/ui-number-input/ui-number-input.component';
 
 @Component({
   selector: 'app-group-settings-modal',
   standalone: true,
-  imports: [CommonModule, FormsModule, CategoryPickerComponent, QuestionLevelConfigComponent],
+  imports: [CommonModule, FormsModule, CategoryPickerComponent, QuestionLevelConfigComponent, UiNumberInputComponent],
   template: `
     <div class="modal-backdrop" *ngIf="open && group" (click)="closed.emit()">
       <div class="modal-box" (click)="$event.stopPropagation()">
@@ -23,15 +24,15 @@ import { QuestionLevelConfigComponent, getQuestionDistributionError } from './qu
         <div class="grid-2">
           <div class="field">
             <label>Total Questions</label>
-            <input type="number" min="1" max="100" [(ngModel)]="settings.total_questions" />
+            <app-ui-number-input [min]="1" [max]="100" [(ngModel)]="settings.total_questions"></app-ui-number-input>
           </div>
           <div class="field">
             <label>Question Timer (sec)</label>
-            <input type="number" min="30" max="3600" [(ngModel)]="settings.question_timer_sec" />
+            <app-ui-number-input [min]="30" [max]="3600" [(ngModel)]="settings.question_timer_sec"></app-ui-number-input>
           </div>
           <div class="field">
             <label>Max Attempts</label>
-            <input type="number" min="1" max="20" [(ngModel)]="settings.max_attempts" />
+            <app-ui-number-input [min]="1" [max]="20" [(ngModel)]="settings.max_attempts"></app-ui-number-input>
           </div>
         </div>
 

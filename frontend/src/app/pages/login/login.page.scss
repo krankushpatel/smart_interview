@@ -136,8 +136,8 @@
     transition: border-color 0.15s, box-shadow 0.15s;
 
     &:focus {
-      border-color: var(--accent);
-      box-shadow: 0 0 0 3px var(--accent-soft);
+      border-color: var(--focus-border);
+      box-shadow: none;
     }
   }
 
