@@ -351,9 +351,11 @@ def _clear_student_exam_records(db: Any, tenant_id: str, username: str) -> None:
             continue
         if hasattr(coll, "delete_many"):
             coll.delete_many({"tenant_id": tenant_id, "username": username})
-        else:
-            while coll.delete_one({"tenant_id": tenant_id, "username": username}).matched_count > 0:
-                pass
+        elif hasattr(coll, "delete_one"):
+            while True:
+                del_res = coll.delete_one({"tenant_id": tenant_id, "username": username})
+                if not (getattr(del_res, "deleted_count", 0) or getattr(del_res, "matched_count", 0)):
+                    break
 
 
 def delete_student_record(db: Any, tenant_id: str, username: str) -> None:
