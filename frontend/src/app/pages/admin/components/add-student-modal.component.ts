@@ -143,7 +143,7 @@ export class AddStudentModalComponent implements OnChanges {
   mode: 'individual' | 'bulk' = 'individual';
   name = '';
   email = '';
-  sendEmail = false;
+  sendEmail = true;
   saving = false;
   err = '';
   createdCreds: { username: string; password: string } | null = null;
@@ -159,7 +159,7 @@ export class AddStudentModalComponent implements OnChanges {
       this.mode = 'individual';
       this.name = '';
       this.email = '';
-      this.sendEmail = false;
+      this.sendEmail = true;
       this.err = '';
       this.createdCreds = null;
       this.emailSent = false;

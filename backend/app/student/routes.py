@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field
 from app.auth.dependencies import is_tenant_active, require_student
 from app.config import settings
 from app.db import get_db
-from app.services.email_service import send_report_email_async
+from app.services.email_service import send_booking_confirmation_email_async, send_report_email_async
 from app.services.evaluation_service import run_session_ai_evaluation_task
 from app.services.exam_session_service import (
     end_exam_session,
@@ -227,8 +227,12 @@ def student_slot_options(
 
 
 @router.post("/book-slot")
-def student_book_slot(body: StudentBookSlotPayload, student: dict = Depends(require_student)):
-    """Book a self-selected interview slot on the student portal."""
+def student_book_slot(
+    body: StudentBookSlotPayload,
+    background_tasks: BackgroundTasks,
+    student: dict = Depends(require_student),
+):
+    """Book a self-selected interview slot on the student portal and email confirmation."""
     db = get_db()
     tid = student["tenant_id"]
     uname = student["username"]
@@ -265,6 +269,7 @@ def student_book_slot(body: StudentBookSlotPayload, student: dict = Depends(requ
         start_time=body.start_time,
         end_time=body.end_time,
     )
+    background_tasks.add_task(send_booking_confirmation_email_async, db, tid, fresh, doc)
     return {"success": True, "schedule": doc}
 
 

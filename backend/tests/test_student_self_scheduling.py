@@ -337,9 +337,19 @@ class TestStudentSelfSchedulingAndEvaluations(unittest.TestCase):
                 )
             self.assertEqual(ctx.exception.status_code, 409)
 
-            # Chrome (Web Portal) & Teams allow unlimited overlapping bookings in the same window
+            # Chrome (Web Portal) & Teams generate 1-hour unlimited slots & block > 60 min windows
+            chrome_av = timetable_service.get_available_slots_for_date(
+                self.db, self.tid, "web_portal", work_day.isoformat()
+            )
+            self.assertTrue(chrome_av["unlimited"])
+            self.assertEqual(chrome_av["slot_minutes"], 60)
+            self.assertEqual(len(chrome_av["slots"]), 9)
+            self.assertEqual(chrome_av["slots"][0]["start_label"], "9:00 AM")
+            self.assertEqual(chrome_av["slots"][0]["end_label"], "10:00 AM")
+
             t_start = datetime(work_day.year, work_day.month, work_day.day, 10, 0, tzinfo=IST).isoformat()
-            t_end = datetime(work_day.year, work_day.month, work_day.day, 11, 30, tzinfo=IST).isoformat()
+            t_end = datetime(work_day.year, work_day.month, work_day.day, 11, 0, tzinfo=IST).isoformat()
+            t_long_end = datetime(work_day.year, work_day.month, work_day.day, 15, 0, tzinfo=IST).isoformat()
             charlie_doc = self.db.users.find_one({"tenant_id": self.tid, "username": "charlie"})
             timetable_service.book_student_timetable_slot(
                 self.db, self.tid, bob_doc, conferencing_provider="web_portal", start_time=t_start, end_time=t_end
@@ -347,12 +357,17 @@ class TestStudentSelfSchedulingAndEvaluations(unittest.TestCase):
             timetable_service.book_student_timetable_slot(
                 self.db, self.tid, charlie_doc, conferencing_provider="teams", start_time=t_start, end_time=t_end
             )
+            dave = {"username": "dave", "tenant_id": self.tid, "role": "student"}
+            with self.assertRaises(HTTPException) as long_ctx:
+                timetable_service.book_student_timetable_slot(
+                    self.db, self.tid, dave, conferencing_provider="web_portal", start_time=t_start, end_time=t_long_end
+                )
+            self.assertEqual(long_ctx.exception.status_code, 400)
 
             # Exceeding 15-day IRCTC advance booking window fails cleanly
             far_day = date.today() + timedelta(days=17)
             far_start = datetime(far_day.year, far_day.month, far_day.day, 10, 0, tzinfo=IST).isoformat()
             far_end = datetime(far_day.year, far_day.month, far_day.day, 11, 0, tzinfo=IST).isoformat()
-            dave = {"username": "dave", "tenant_id": self.tid, "role": "student"}
             with self.assertRaises(HTTPException) as far_ctx:
                 timetable_service.book_student_timetable_slot(
                     self.db, self.tid, dave, conferencing_provider="web_portal", start_time=far_start, end_time=far_end
@@ -670,6 +685,8 @@ class TestStudentSelfSchedulingAndEvaluations(unittest.TestCase):
             patch.object(timetable_service, "is_zoom_oauth_configured", return_value=False),
             patch.object(timetable_service, "is_google_meet_api_configured", return_value=False),
             patch.object(timetable_service, "is_teams_api_configured", return_value=False),
+            patch.object(meeting_routes, "send_booking_confirmation_email_async", new=AsyncMock(return_value=True)) as confirm_meet_mock,
+            patch.object(student_routes, "send_booking_confirmation_email_async", new=AsyncMock(return_value=True)) as confirm_stu_mock,
         ):
             client = TestClient(app)
             # 1. Student portal initially sees needs_slot_selection=True
@@ -680,7 +697,7 @@ class TestStudentSelfSchedulingAndEvaluations(unittest.TestCase):
             self.assertEqual(st_data["slot_state"], "no_timetable")
             self.assertIn("Chrome (Web Portal)", [m["label"] for m in st_data["configured_modes"]])
 
-            # 2. Onboarding Step 2 fetches available slots & books Zoom slot
+            # 2. Onboarding Step 2 fetches available slots & books Zoom slot (+ confirmation email triggered)
             opt_res = client.get(
                 f"/meetings/slot-options?tenant_id={self.tid}&username=newstu&token={tok}&provider=zoom&date={work_day.isoformat()}"
             )
@@ -699,6 +716,7 @@ class TestStudentSelfSchedulingAndEvaluations(unittest.TestCase):
                 },
             )
             self.assertEqual(book_res.status_code, 200)
+            self.assertEqual(confirm_meet_mock.call_count, 1)
 
             # 3. Admin students list & profile reflect Self-Booked slot + per-student timer override
             list_res = client.get("/api/admin/students")
@@ -711,11 +729,107 @@ class TestStudentSelfSchedulingAndEvaluations(unittest.TestCase):
             self.assertEqual(timer_res.status_code, 200)
             self.assertEqual(timer_res.json()["student"]["question_timer_sec"], 120)
 
-            # 4. Admin clears slot -> needs_slot_selection returns True again
+            # 4. Admin clears slot -> needs_slot_selection returns True -> student books 1h Chrome slot -> email sent
             del_res = client.delete("/api/admin/timetable/newstu")
             self.assertEqual(del_res.status_code, 200)
             st_after = client.get("/student/exam-status").json()
             self.assertTrue(st_after["needs_slot_selection"])
+
+            portal_opt = client.get(f"/student/slot-options?provider=web_portal&date={work_day.isoformat()}").json()
+            first_chrome = portal_opt["availability"]["slots"][0]
+            self.assertEqual(first_chrome["duration_minutes"], 60)
+            stu_book = client.post(
+                "/student/book-slot",
+                json={
+                    "conferencing_provider": "web_portal",
+                    "start_time": first_chrome["start_time"],
+                    "end_time": first_chrome["end_time"],
+                },
+            )
+            self.assertEqual(stu_book.status_code, 200)
+            self.assertEqual(confirm_stu_mock.call_count, 1)
+
+    def test_default_send_email_and_three_day_advance_reminder_dispatch(self) -> None:
+        import asyncio
+
+        # Verify CreateStudentRequest defaults send_email=True
+        req = admin_routes.CreateStudentRequest(name="Ravi Kumar", email="ravi@example.com")
+        self.assertTrue(req.send_email)
+
+        now_utc = datetime(2026, 12, 21, 3, 30, tzinfo=timezone.utc)  # Mon 09:00 IST
+        # Alice books 2 days ahead (within 3 days -> no reminder needed)
+        day_near = datetime(2026, 12, 23, 10, 0, tzinfo=IST)
+        # Bob books 5 days ahead (> 3 days -> reminder scheduled 3 days before exam)
+        day_far = datetime(2026, 12, 26, 10, 0, tzinfo=IST)
+
+        alice_doc = self.db.users.find_one({"tenant_id": self.tid, "username": "alice"})
+        bob_doc = self.db.users.find_one({"tenant_id": self.tid, "username": "bob"})
+
+        booked_near = timetable_service.book_student_timetable_slot(
+            self.db,
+            self.tid,
+            alice_doc,
+            conferencing_provider="web_portal",
+            start_time=day_near.isoformat(),
+            end_time=(day_near + timedelta(minutes=60)).isoformat(),
+            now_utc=now_utc,
+        )
+        booked_far = timetable_service.book_student_timetable_slot(
+            self.db,
+            self.tid,
+            bob_doc,
+            conferencing_provider="web_portal",
+            start_time=day_far.isoformat(),
+            end_time=(day_far + timedelta(minutes=60)).isoformat(),
+            now_utc=now_utc,
+        )
+        self.assertFalse(booked_near["reminder_required"])
+        self.assertTrue(booked_far["reminder_required"])
+
+        sent_mails: List[Dict[str, Any]] = []
+
+        async def _fake_send(to_email: str, subject: str, body: str, **kwargs):
+            sent_mails.append({"to": to_email, "subject": subject, "body": body, **kwargs})
+            return True
+
+        fake_cfg = {
+            "host": "smtp.example.com",
+            "port": 587,
+            "user": "noreply@example.com",
+            "password": "secret",
+            "from_addr": "noreply@example.com",
+            "app_name": "SmartInterview",
+            "configured": True,
+        }
+        with (
+            patch.object(email_service, "_get_smtp_config", return_value=fake_cfg),
+            patch.object(email_service, "send_email_async", side_effect=_fake_send),
+        ):
+            # 1 day later (still 4 days out): too early, 0 reminders sent
+            early_cnt = asyncio.run(
+                email_service.dispatch_due_interview_reminders(self.db, now_utc=now_utc + timedelta(days=1))
+            )
+            self.assertEqual(early_cnt, 0)
+
+            # At exactly T-3 days: Bob gets 1 reminder email
+            due_cnt = asyncio.run(
+                email_service.dispatch_due_interview_reminders(
+                    self.db, now_utc=day_far.astimezone(timezone.utc) - timedelta(days=3)
+                )
+            )
+            self.assertEqual(due_cnt, 1)
+            self.assertEqual(len(sent_mails), 1)
+            self.assertEqual(sent_mails[0]["to"], "bob@example.com")
+            self.assertIn("Reminder: Interview in 3 Days", sent_mails[0]["subject"])
+
+            # Re-running sweeper does not duplicate email
+            dup_cnt = asyncio.run(
+                email_service.dispatch_due_interview_reminders(
+                    self.db, now_utc=day_far.astimezone(timezone.utc) - timedelta(days=2)
+                )
+            )
+            self.assertEqual(dup_cnt, 0)
+            self.assertEqual(len(sent_mails), 1)
 
 
 if __name__ == "__main__":

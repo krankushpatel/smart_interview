@@ -266,7 +266,7 @@ export class AdminSettingsComponent {
       start_time: '09:00',
       end_time: '18:00',
       advance_booking_days: 15,
-      portal_max_duration_minutes: 180,
+      portal_max_duration_minutes: 60,
       slot_gap_minutes: 5,
     },
     question_timer_sec: 300,
@@ -319,7 +319,7 @@ export class AdminSettingsComponent {
         start_time: '09:00',
         end_time: '18:00',
         advance_booking_days: 15,
-        portal_max_duration_minutes: 180,
+        portal_max_duration_minutes: 60,
         slot_gap_minutes: 5,
       };
     }

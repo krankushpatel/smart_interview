@@ -14,7 +14,7 @@ DEFAULT_ORG_TIMETABLE: Dict[str, Any] = {
     "start_time": "09:00",
     "end_time": "18:00",
     "advance_booking_days": 15,
-    "portal_max_duration_minutes": 180,
+    "portal_max_duration_minutes": 60,
     "slot_gap_minutes": 5,
 }
 
@@ -68,7 +68,7 @@ def normalize_org_timetable(raw: Any) -> Dict[str, Any]:
         portal_max = int(src.get("portal_max_duration_minutes") or DEFAULT_ORG_TIMETABLE["portal_max_duration_minutes"])
     except (TypeError, ValueError):
         portal_max = DEFAULT_ORG_TIMETABLE["portal_max_duration_minutes"]
-    portal_max = max(30, min(360, portal_max))
+    portal_max = max(30, min(60, portal_max))
 
     try:
         gap_min = int(

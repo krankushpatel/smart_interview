@@ -75,7 +75,7 @@ class CreateStudentRequest(BaseModel):
     name: str = Field(..., min_length=2, max_length=100)
     email: str = Field(..., min_length=5, max_length=160)
     group_id: Optional[str] = Field(default=None, max_length=64)
-    send_email: bool = False
+    send_email: bool = True
 
     @field_validator("email")
     @classmethod
@@ -165,7 +165,7 @@ class OrgTimetablePayload(BaseModel):
     start_time: str = Field(default="09:00", min_length=5, max_length=5)
     end_time: str = Field(default="18:00", min_length=5, max_length=5)
     advance_booking_days: int = Field(default=15, ge=1, le=60)
-    portal_max_duration_minutes: int = Field(default=180, ge=30, le=360)
+    portal_max_duration_minutes: int = Field(default=60, ge=30, le=60)
     slot_gap_minutes: int = Field(default=5, ge=0, le=30)
 
 

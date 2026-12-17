@@ -232,13 +232,16 @@ def get_configured_student_modes(db: Any, tenant_id: str) -> List[Dict[str, Any]
     tt = normalize_org_timetable(org_settings.get("org_timetable"))
     gap = int(tt.get("slot_gap_minutes", 5))
 
+    portal_slot_min = min(60, int(tt.get("portal_max_duration_minutes", 60)))
     modes: List[Dict[str, Any]] = [
         {
             "id": "web_portal",
             "label": "Chrome (Web Portal)",
             "exclusive": False,
             "unlimited": True,
-            "max_duration_minutes": int(tt.get("portal_max_duration_minutes", 180)),
+            "slot_minutes": portal_slot_min,
+            "max_duration_minutes": portal_slot_min,
+            "gap_minutes": 0,
         }
     ]
     if (org_settings.get("zoom_meeting_link") or "").strip() or is_zoom_oauth_configured():
@@ -272,7 +275,9 @@ def get_configured_student_modes(db: Any, tenant_id: str) -> List[Dict[str, Any]
                 "label": "Microsoft Teams",
                 "exclusive": False,
                 "unlimited": True,
-                "max_duration_minutes": int(tt.get("portal_max_duration_minutes", 180)),
+                "slot_minutes": portal_slot_min,
+                "max_duration_minutes": portal_slot_min,
+                "gap_minutes": 0,
             }
         )
     return modes
@@ -403,18 +408,14 @@ def get_available_slots_for_date(
             "message": reason,
         }
 
-    if clean_provider in UNLIMITED_CONCURRENT_MODES:
-        return {
-            **base_meta,
-            "unlimited": True,
-            "max_duration_minutes": int(tt["portal_max_duration_minutes"]),
-            "slots": [],
-            "message": "Unlimited concurrent interviews allowed within company timetable hours.",
-        }
-
-    slot_minutes = EXCLUSIVE_SLOT_DURATION_MINUTES[clean_provider]
-    gap_minutes = int(tt["slot_gap_minutes"])
-    busy = _collect_exclusive_busy_intervals(db, tenant_id, clean_provider)
+    is_unlimited = clean_provider in UNLIMITED_CONCURRENT_MODES
+    slot_minutes = (
+        min(60, int(tt.get("portal_max_duration_minutes") or 60))
+        if is_unlimited
+        else EXCLUSIVE_SLOT_DURATION_MINUTES[clean_provider]
+    )
+    gap_minutes = 0 if is_unlimited else int(tt["slot_gap_minutes"])
+    busy = [] if is_unlimited else _collect_exclusive_busy_intervals(db, tenant_id, clean_provider)
 
     slots: List[Dict[str, Any]] = []
     cursor = open_local
@@ -423,7 +424,7 @@ def get_available_slots_for_date(
         slot_start_utc = cursor.astimezone(timezone.utc)
         slot_end_utc = slot_end_local.astimezone(timezone.utc)
         is_past = slot_start_utc < (now - timedelta(minutes=2))
-        is_full = _has_overlap(busy, slot_start_utc, slot_end_utc)
+        is_full = False if is_unlimited else _has_overlap(busy, slot_start_utc, slot_end_utc)
         slots.append(
             {
                 "slot_key": slot_start_utc.isoformat(),
@@ -442,11 +443,16 @@ def get_available_slots_for_date(
 
     return {
         **base_meta,
-        "unlimited": False,
+        "unlimited": is_unlimited,
         "slot_minutes": slot_minutes,
         "gap_minutes": gap_minutes,
+        "max_duration_minutes": slot_minutes,
         "slots": slots,
-        "message": "",
+        "message": (
+            "Unlimited concurrent interviews per 1-hour slot within company timetable hours."
+            if is_unlimited
+            else ""
+        ),
     }
 
 
@@ -577,13 +583,13 @@ def book_student_timetable_slot(
         )
     else:
         dur_min = (end_dt - start_dt).total_seconds() / 60.0
-        max_dur = int(tt["portal_max_duration_minutes"])
+        max_dur = min(60, int(tt.get("portal_max_duration_minutes") or 60))
         if dur_min < 15:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Slot duration must be at least 15 minutes.")
         if dur_min > max_dur:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Maximum allowed duration per slot is {max_dur} minutes.",
+                detail=f"Maximum allowed duration per slot is {max_dur} minutes (1 hour).",
             )
         release_slot_locks_for_target(db, tenant_id, username)
 
@@ -601,6 +607,8 @@ def book_student_timetable_slot(
             topics = [str(t).strip() for t in grp["topics"] if str(t).strip()]
 
     now_iso = now.isoformat()
+    reminder_required = bool((start_dt - now) > timedelta(days=3))
+    reminder_send_at = (start_dt - timedelta(days=3)).isoformat() if reminder_required else ""
     doc = {
         "tenant_id": tenant_id,
         "target_id": username,
@@ -619,6 +627,10 @@ def book_student_timetable_slot(
         "slot_status": "active",
         "locked_slot_keys": locked_keys,
         "overflow_reserved": False,
+        "reminder_required": reminder_required,
+        "reminder_send_at": reminder_send_at,
+        "reminder_sent": False,
+        "reminder_sent_at": "",
         "updated_at": now_iso,
     }
     db.timetables.update_one(
@@ -885,6 +897,9 @@ def save_timetable(
             )
 
     now_iso = now_utc.isoformat()
+    is_individual_target = bool(target_id and target_id != "global" and not target_id.startswith("grp_"))
+    rem_req = bool(is_active and is_individual_target and (start_dt - now_utc) > timedelta(days=3))
+    rem_at = (start_dt - timedelta(days=3)).isoformat() if rem_req else ""
     doc = {
         "tenant_id": tenant_id,
         "target_id": target_id,
@@ -903,6 +918,10 @@ def save_timetable(
         "slot_status": "active",
         "locked_slot_keys": locked_keys,
         "overflow_reserved": False,
+        "reminder_required": rem_req,
+        "reminder_send_at": rem_at,
+        "reminder_sent": False,
+        "reminder_sent_at": "",
         "updated_at": now_iso,
     }
     db.timetables.update_one(

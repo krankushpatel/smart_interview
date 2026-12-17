@@ -91,13 +91,16 @@
       </div>
     </div>
 
-    <!-- Exclusive Grid Slots (Zoom 40m / Google Meet 55m) -->
-    <div *ngIf="slotAvailability && !slotAvailability.unlimited" class="slot-picker-section">
+    <!-- Unified Zoom-Style Clickable Slots for All Modes (1-hr Unlimited on Chrome/Teams; Exclusive on Zoom/Meet) -->
+    <div *ngIf="slotAvailability" class="slot-picker-section">
       <div class="section-hdr">
-        <strong>Available {{ selectedBookingModeLabel }} Slots ({{ slotAvailability.slot_minutes }} min)</strong>
+        <strong>
+          Available {{ selectedBookingModeLabel }} Slots
+          ({{ slotAvailability.slot_minutes || 60 }} min{{ slotAvailability.unlimited ? ' · Unlimited Seats' : ' · 1 Seat/Slot' }})
+        </strong>
         <span *ngIf="slotAvailability.day_name">{{ bookingDate | date:'EEE, d MMM yyyy':'+0530' }}</span>
       </div>
-      <div class="exclusive-slot-grid" *ngIf="slotAvailability.slots?.length; else noExclusiveSlotsTpl">
+      <div class="exclusive-slot-grid" *ngIf="slotAvailability.slots?.length; else noSlotsTpl">
         <button
           type="button"
           class="slot-pill-btn"
@@ -114,31 +117,8 @@
           </span>
         </button>
       </div>
-      <ng-template #noExclusiveSlotsTpl>
+      <ng-template #noSlotsTpl>
         <div class="msg-err" *ngIf="slotAvailability.message">{{ slotAvailability.message }}</div>
-      </ng-template>
-    </div>
-
-    <!-- Custom Time Range (Chrome Web Portal / MS Teams Auto-Create) -->
-    <div *ngIf="slotAvailability?.unlimited" class="slot-picker-section">
-      <ng-container *ngIf="slotAvailability.in_date_range && slotAvailability.is_working_day; else closedDayTpl">
-        <div class="section-hdr">
-          <strong>Choose Interview Time Window (IST)</strong>
-          <span>Max {{ slotAvailability.max_duration_minutes || 180 }} mins &middot; Unlimited parallel capacity</span>
-        </div>
-        <div class="slot-form-grid">
-          <div class="field-box">
-            <label for="stuStartTime">Start Time (IST)</label>
-            <input id="stuStartTime" type="time" [(ngModel)]="bookingStartTime" [disabled]="slotLoading" />
-          </div>
-          <div class="field-box">
-            <label for="stuEndTime">End Time (IST)</label>
-            <input id="stuEndTime" type="time" [(ngModel)]="bookingEndTime" [disabled]="slotLoading" />
-          </div>
-        </div>
-      </ng-container>
-      <ng-template #closedDayTpl>
-        <div class="msg-err">{{ slotAvailability.message || 'Selected date is outside the organization timetable.' }}</div>
       </ng-template>
     </div>
 
@@ -149,7 +129,7 @@
       <button
         type="button"
         class="btn-primary btn-lg"
-        [disabled]="slotLoading || (!slotAvailability?.unlimited && !selectedExclusiveSlot)"
+        [disabled]="slotLoading || !selectedExclusiveSlot"
         (click)="confirmSlotBooking()"
       >
         {{ slotLoading ? 'Booking Slot...' : 'Confirm & Book Interview Slot' }}

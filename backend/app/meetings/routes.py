@@ -32,7 +32,11 @@ from app.db import get_db
 from app.realtime.admin_ws_manager import admin_ws_manager
 from app.realtime.screen_manager import screen_manager
 from app.services.evaluation_service import run_session_ai_evaluation_task
-from app.services.email_service import send_interview_recovery_email_async, send_late_slot_blocked_email_async
+from app.services.email_service import (
+    send_booking_confirmation_email_async,
+    send_interview_recovery_email_async,
+    send_late_slot_blocked_email_async,
+)
 from app.services.exam_session_service import (
     end_exam_session,
     refund_failed_attempt_if_eligible,
@@ -1582,7 +1586,7 @@ async def get_onboarding_slot_options(
 
 
 @router.post("/book-slot")
-async def book_onboarding_slot(body: PageBookSlotPayload):
+async def book_onboarding_slot(body: PageBookSlotPayload, background_tasks: BackgroundTasks):
     """Book a student's chosen exam mode & time slot directly after Face ID registration."""
     tid = body.tenant_id.strip().lower()
     uname = body.username.strip()
@@ -1603,6 +1607,7 @@ async def book_onboarding_slot(body: PageBookSlotPayload):
         start_time=body.start_time,
         end_time=body.end_time,
     )
+    background_tasks.add_task(send_booking_confirmation_email_async, db, tid, user, doc)
     return {
         "success": True,
         "schedule": doc,
@@ -1732,22 +1737,9 @@ async def mobile_face_register_page(
       <select id="modeSel"></select>
       <label for="dateSel">Interview Date (IST &mdash; max 15 days)</label>
       <input id="dateSel" type="date" />
-      <div id="fixedSlotsWrap" style="display:none;">
-        <label>Select Available Slot</label>
+      <div id="fixedSlotsWrap">
+        <label id="slotsTitle">Select Available Slot (IST)</label>
         <div id="slotsGrid" class="slot-grid"></div>
-      </div>
-      <div id="customTimeWrap" style="display:none;">
-        <div class="time-row">
-          <div>
-            <label for="startInp">Start Time (IST)</label>
-            <input id="startInp" type="time" />
-          </div>
-          <div>
-            <label for="endInp">End Time (IST)</label>
-            <input id="endInp" type="time" />
-          </div>
-        </div>
-        <div id="durHint" style="font-size:11px;color:#94a3b8;margin-top:6px;"></div>
       </div>
       <div id="slotErr" class="status err" style="display:none;"></div>
       <button id="bookBtn" class="btn btn-primary" style="margin-top:14px;">Confirm &amp; Book Interview Slot</button>
@@ -1769,17 +1761,12 @@ async def mobile_face_register_page(
     const modeSel = document.getElementById('modeSel');
     const dateSel = document.getElementById('dateSel');
     const slotsGrid = document.getElementById('slotsGrid');
-    const fixedWrap = document.getElementById('fixedSlotsWrap');
-    const customWrap = document.getElementById('customTimeWrap');
-    const startInp = document.getElementById('startInp');
-    const endInp = document.getElementById('endInp');
-    const durHint = document.getElementById('durHint');
+    const slotsTitle = document.getElementById('slotsTitle');
     const ttInfo = document.getElementById('ttInfo');
     const slotErr = document.getElementById('slotErr');
     const bookBtn = document.getElementById('bookBtn');
     let modesList = [];
     let selectedSlot = null;
-    let currentAvail = null;
 
     function showSlotErr(msg) {{
       if (!msg) {{ slotErr.style.display = 'none'; slotErr.textContent = ''; return; }}
@@ -1801,50 +1788,36 @@ async def mobile_face_register_page(
         modeSel.innerHTML = modesList.map(m => `<option value="${{m.id}}">${{m.label}}</option>`).join('');
       }}
       const av = res.availability || {{}};
-      currentAvail = av;
       if (av.min_date) dateSel.min = av.min_date;
       if (av.max_date) dateSel.max = av.max_date;
       if (!dateSel.value && av.date) dateSel.value = av.date;
       ttInfo.textContent = `Timetable: ${{av.window_start_label || av.window_start}} - ${{av.window_end_label || av.window_end}} (${{av.day_name || ''}})`;
-      if (av.unlimited) {{
-        fixedWrap.style.display = 'none';
-        if (!av.in_date_range || !av.is_working_day) {{
-          customWrap.style.display = 'none';
-          showSlotErr(av.message || 'Not available on selected date.');
-        }} else {{
-          customWrap.style.display = 'block';
-          startInp.value = startInp.value || av.window_start || '10:00';
-          const parts = (startInp.value || '10:00').split(':');
-          const eh = Math.min(23, (parseInt(parts[0], 10) || 10) + 1);
-          endInp.value = endInp.value || (String(eh).padStart(2, '0') + ':' + (parts[1] || '00'));
-          durHint.textContent = `Select any start & end between ${{av.window_start_label}} and ${{av.window_end_label}} (max ${{av.max_duration_minutes || 180}} mins).`;
-        }}
+      const durLbl = av.slot_minutes ? `${{av.slot_minutes}} min` : '60 min';
+      slotsTitle.textContent = av.unlimited
+        ? `Select Available 1-Hour Slot (${{durLbl}} \u00b7 Unlimited Seats)`
+        : `Select Available Slot (${{durLbl}} \u00b7 1 Seat/Slot)`;
+      const slots = av.slots || [];
+      if (!slots.length) {{
+        slotsGrid.innerHTML = '';
+        showSlotErr(av.message || 'No available slots on this date.');
       }} else {{
-        customWrap.style.display = 'none';
-        fixedWrap.style.display = 'block';
-        const slots = av.slots || [];
-        if (!slots.length) {{
-          slotsGrid.innerHTML = '';
-          showSlotErr(av.message || 'No fixed slots available on this date.');
-        }} else {{
-          slotsGrid.innerHTML = slots.map((s, idx) => {{
-            const cls = s.is_full ? 'full' : (s.is_past ? 'past' : '');
-            const tag = s.is_full ? 'Full' : (s.is_past ? 'Past' : 'Available');
-            const dis = (!s.available) ? 'disabled' : '';
-            return `<button type="button" class="slot-chip ${{cls}}" data-idx="${{idx}}" ${{dis}}>${{s.start_label}} - ${{s.end_label}}<br/><small>${{tag}}</small></button>`;
-          }}).join('');
-          slotsGrid.querySelectorAll('.slot-chip[data-idx]').forEach(btn => {{
-            btn.addEventListener('click', () => {{
-              const idx = parseInt(btn.getAttribute('data-idx'), 10);
-              const s = slots[idx];
-              if (!s || !s.available) return;
-              slotsGrid.querySelectorAll('.slot-chip').forEach(b => b.classList.remove('sel'));
-              btn.classList.add('sel');
-              selectedSlot = s;
-              showSlotErr('');
-            }});
+        slotsGrid.innerHTML = slots.map((s, idx) => {{
+          const cls = s.is_full ? 'full' : (s.is_past ? 'past' : '');
+          const tag = s.is_full ? 'Full' : (s.is_past ? 'Past' : 'Available');
+          const dis = (!s.available) ? 'disabled' : '';
+          return `<button type="button" class="slot-chip ${{cls}}" data-idx="${{idx}}" ${{dis}}>${{s.start_label}} - ${{s.end_label}}<br/><small>${{tag}}</small></button>`;
+        }}).join('');
+        slotsGrid.querySelectorAll('.slot-chip[data-idx]').forEach(btn => {{
+          btn.addEventListener('click', () => {{
+            const idx = parseInt(btn.getAttribute('data-idx'), 10);
+            const s = slots[idx];
+            if (!s || !s.available) return;
+            slotsGrid.querySelectorAll('.slot-chip').forEach(b => b.classList.remove('sel'));
+            btn.classList.add('sel');
+            selectedSlot = s;
+            showSlotErr('');
           }});
-        }}
+        }});
       }}
     }}
     async function openSlotPicker() {{
@@ -1857,17 +1830,9 @@ async def mobile_face_register_page(
     bookBtn.addEventListener('click', async () => {{
       showSlotErr('');
       const prov = modeSel.value || 'web_portal';
-      let startIso = '', endIso = '';
-      if (currentAvail && currentAvail.unlimited) {{
-        const dStr = dateSel.value;
-        if (!dStr || !startInp.value || !endInp.value) {{ showSlotErr('Please select date, start time, and end time.'); return; }}
-        startIso = `${{dStr}}T${{startInp.value}}:00+05:30`;
-        endIso = `${{dStr}}T${{endInp.value}}:00+05:30`;
-      }} else {{
-        if (!selectedSlot) {{ showSlotErr('Please click an available slot first.'); return; }}
-        startIso = selectedSlot.start_time;
-        endIso = selectedSlot.end_time;
-      }}
+      if (!selectedSlot) {{ showSlotErr('Please click an available slot first.'); return; }}
+      const startIso = selectedSlot.start_time;
+      const endIso = selectedSlot.end_time;
       bookBtn.disabled = true;
       try {{
         const r = await fetch('/meetings/book-slot', {{
@@ -1883,7 +1848,7 @@ async def mobile_face_register_page(
         slotStepBox.style.display = 'none';
         document.getElementById('bookedBox').style.display = 'block';
         const modeObj = modesList.find(m => m.id === prov);
-        document.getElementById('bookedMsg').textContent = `Booked! Mode: ${{(modeObj && modeObj.label) || prov}} on ${{dateSel.value}}.`;
+        document.getElementById('bookedMsg').textContent = `Booked! Mode: ${{(modeObj && modeObj.label) || prov}} on ${{dateSel.value}} (${{selectedSlot.start_label}} - ${{selectedSlot.end_label}} IST). Confirmation email sent!`;
       }} catch (e) {{
         showSlotErr(e.message || String(e));
       }} finally {{

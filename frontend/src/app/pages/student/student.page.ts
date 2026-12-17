@@ -243,23 +243,12 @@ export class StudentPage implements OnInit, OnDestroy {
 
   async confirmSlotBooking(): Promise<void> {
     this.slotError = '';
-    let startIso = '';
-    let endIso = '';
-    if (this.slotAvailability?.unlimited) {
-      if (!this.bookingDate || !this.bookingStartTime || !this.bookingEndTime) {
-        this.slotError = 'Please choose a valid interview date, start time, and end time.';
-        return;
-      }
-      startIso = `${this.bookingDate}T${this.bookingStartTime}:00+05:30`;
-      endIso = `${this.bookingDate}T${this.bookingEndTime}:00+05:30`;
-    } else {
-      if (!this.selectedExclusiveSlot) {
-        this.slotError = 'Please select an available slot from the list.';
-        return;
-      }
-      startIso = this.selectedExclusiveSlot.start_time;
-      endIso = this.selectedExclusiveSlot.end_time;
+    if (!this.selectedExclusiveSlot) {
+      this.slotError = 'Please select an available slot from the list.';
+      return;
     }
+    const startIso = this.selectedExclusiveSlot.start_time;
+    const endIso = this.selectedExclusiveSlot.end_time;
 
     this.slotLoading = true;
     try {

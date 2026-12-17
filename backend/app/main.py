@@ -15,6 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from app.auth.dependencies import resolve_media_user
 from app.config import settings
 from app.db import ensure_indexes, get_db
+from app.services.email_service import dispatch_due_interview_reminders
 from app.services.exam_session_service import cleanup_stale_live_exams
 from app.services.meeting_service import release_stale_zoom_host_locks
 from app.services.media_utils import safe_uploads_subpath
@@ -37,6 +38,7 @@ async def _stale_live_sweeper() -> None:
             db = get_db()
             await asyncio.to_thread(cleanup_stale_live_exams, db)
             await asyncio.to_thread(release_stale_zoom_host_locks, db)
+            await dispatch_due_interview_reminders(db)
         except asyncio.CancelledError:
             raise
         except Exception:

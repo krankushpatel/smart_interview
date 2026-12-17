@@ -170,6 +170,8 @@ async def send_schedule_email_async(
     meeting_id: str = "",
     passcode: str = "",
     reply_to: str = "",
+    self_booked: bool = False,
+    is_reminder: bool = False,
 ) -> bool:
     """Send rich HTML + plain-text 12-hour schedule email with Ngrok Launcher & Face ID gate."""
     cfg = _get_smtp_config()
@@ -277,20 +279,48 @@ async def send_schedule_email_async(
         )
     )
 
-    subject = f"Interview Scheduled: {org_name} ({mode_label}) - {start_disp}"
+    if is_reminder:
+        subject = f"Reminder: Interview in 3 Days — {org_name} ({mode_label}) - {start_disp}"
+        header_title = f"Upcoming Interview Reminder ({mode_label})"
+        lead_html = (
+            f"This is your 3-day advance reminder for your upcoming assessment with "
+            f"<strong>{html.escape(org_name)}</strong> via <strong>{html.escape(mode_label)}</strong>. "
+            f"Please save this link and join on the exact date and time below."
+        )
+        lead_plain = (
+            f"This is your 3-day advance reminder for your upcoming interview with {org_name}.\n\n"
+        )
+    elif self_booked:
+        subject = f"Interview Timetable Confirmed: {org_name} ({mode_label}) - {start_disp}"
+        header_title = f"{mode_label} Confirmed"
+        lead_html = (
+            f"Your interview timetable has been booked with <strong>{html.escape(org_name)}</strong> "
+            f"via <strong>{html.escape(mode_label)}</strong>. Please join on that exact date and time using the link below."
+        )
+        lead_plain = (
+            f"Your interview timetable has been confirmed with {org_name}.\n\n"
+        )
+    else:
+        subject = f"Interview Scheduled: {org_name} ({mode_label}) - {start_disp}"
+        header_title = f"{mode_label} Scheduled"
+        lead_html = (
+            f"Your assessment has been scheduled by <strong>{html.escape(org_name)}</strong> via <strong>{html.escape(mode_label)}</strong>."
+        )
+        lead_plain = f"Your interview has been scheduled by {org_name}.\n\n"
+
     html_body = f"""<!doctype html>
 <html>
 <head><meta charset="utf-8"></head>
 <body style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;background:#f8fafc;margin:0;padding:20px;color:#1e293b;">
   <div style="max-width:600px;margin:0 auto;background:#ffffff;border-radius:12px;overflow:hidden;border:1px solid #e2e8f0;box-shadow:0 4px 16px rgba(0,0,0,0.06);">
     <div style="background:{accent};color:#ffffff;padding:22px 24px;text-align:center;">
-      <h1 style="margin:0;font-size:20px;font-weight:700;">{html.escape(mode_label)} Scheduled</h1>
+      <h1 style="margin:0;font-size:20px;font-weight:700;">{html.escape(header_title)}</h1>
       <p style="margin:6px 0 0;opacity:0.92;font-size:14px;">{html.escape(org_name)}</p>
     </div>
     <div style="padding:24px;">
       <p style="font-size:15px;margin-top:0;">Hello <strong>{html.escape(candidate_name)}</strong>,</p>
       <p style="font-size:14px;line-height:1.55;color:#475569;">
-        Your assessment has been scheduled by <strong>{html.escape(org_name)}</strong> via <strong>{html.escape(mode_label)}</strong>.
+        {lead_html}
       </p>
       <div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;padding:15px;margin:16px 0;font-size:14px;">
         <div style="margin-bottom:6px;"><strong>Start:</strong> {html.escape(start_disp)}</div>
@@ -322,7 +352,7 @@ async def send_schedule_email_async(
 
     plain_body = (
         f"Hello {candidate_name},\n\n"
-        f"Your interview has been scheduled by {org_name}.\n\n"
+        f"{lead_plain}"
         f"Mode: {mode_label}\n"
         f"Start: {start_disp}\n"
         f"End: {end_disp}\n"
@@ -343,6 +373,123 @@ async def send_schedule_email_async(
         sender_display=sender_display,
         reply_to=reply_to,
     )
+
+
+async def send_booking_confirmation_email_async(
+    db: Any,
+    tenant_id: str,
+    student_doc: Dict[str, Any],
+    booked_doc: Dict[str, Any],
+    *,
+    is_reminder: bool = False,
+) -> bool:
+    """Send immediate self-booking confirmation or 3-day advance reminder mail with join link."""
+    to_email = str((student_doc or {}).get("email") or "").strip()
+    if not to_email:
+        return False
+    tenant_doc = (
+        db.tenants.find_one({"tenant_id": tenant_id}, {"_id": 0, "org_name": 1, "name": 1, "admin_email": 1})
+        if db is not None
+        else None
+    ) or {}
+    org_name = str(tenant_doc.get("org_name") or tenant_doc.get("name") or tenant_id)
+    reply_to = str(tenant_doc.get("admin_email") or "").strip()
+    uname = str(student_doc.get("username") or "").strip()
+    return await send_schedule_email_async(
+        to_email=to_email,
+        candidate_name=str(student_doc.get("name") or uname or "Candidate"),
+        org_name=org_name,
+        start_time=str(booked_doc.get("start_time") or ""),
+        end_time=str(booked_doc.get("end_time") or ""),
+        provider=str(booked_doc.get("conferencing_provider") or "web_portal"),
+        meeting_link=str(booked_doc.get("meeting_link") or ""),
+        topics=list(booked_doc.get("topics") or []),
+        tenant_id=tenant_id,
+        username=uname,
+        face_registered=bool(student_doc.get("face_registered", False)),
+        meeting_id=str(booked_doc.get("meeting_id") or ""),
+        passcode=str(booked_doc.get("zoom_passcode") or ""),
+        reply_to=reply_to,
+        self_booked=not is_reminder,
+        is_reminder=is_reminder,
+    )
+
+
+async def dispatch_due_interview_reminders(db: Any, *, now_utc: Optional[datetime] = None) -> int:
+    """Send 3-day-before reminder emails once for active bookings booked >3 days in advance."""
+    tt_col = getattr(db, "timetables", None) if db is not None else None
+    if tt_col is None:
+        return 0
+    now = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    now_iso = now.isoformat()
+    sent_count = 0
+
+    candidates = list(
+        tt_col.find(
+            {
+                "reminder_required": True,
+                "reminder_sent": False,
+                "is_active": True,
+                "slot_status": "active",
+            },
+            {"_id": 0},
+        )
+    )
+    for row in candidates:
+        tid = str(row.get("tenant_id") or "").strip()
+        target_id = str(row.get("target_id") or "").strip()
+        if not tid or not target_id or target_id == "global" or target_id.startswith("grp_"):
+            continue
+        try:
+            start_dt = datetime.fromisoformat(str(row.get("start_time") or "").replace("Z", "+00:00"))
+            send_at_dt = datetime.fromisoformat(str(row.get("reminder_send_at") or "").replace("Z", "+00:00"))
+            if start_dt.tzinfo is None:
+                start_dt = start_dt.replace(tzinfo=timezone.utc)
+            if send_at_dt.tzinfo is None:
+                send_at_dt = send_at_dt.replace(tzinfo=timezone.utc)
+        except Exception:
+            continue
+
+        if now >= start_dt.astimezone(timezone.utc):
+            tt_col.update_one(
+                {"tenant_id": tid, "target_id": target_id},
+                {"$set": {"reminder_required": False}},
+            )
+            continue
+        if now < send_at_dt.astimezone(timezone.utc):
+            continue
+
+        # Atomic claim prevents duplicate emails if overlapping sweepers run
+        claimed = tt_col.find_one_and_update(
+            {
+                "tenant_id": tid,
+                "target_id": target_id,
+                "reminder_sent": False,
+                "slot_status": "active",
+            },
+            {"$set": {"reminder_sent": True, "reminder_sent_at": now_iso}},
+        )
+        if not claimed:
+            continue
+
+        tenant_doc = db.tenants.find_one({"tenant_id": tid}, {"_id": 0, "is_active": 1}) if getattr(db, "tenants", None) is not None else None
+        if tenant_doc and tenant_doc.get("is_active") is False:
+            continue
+        stu = db.users.find_one(
+            {"tenant_id": tid, "username": target_id, "role": "student"},
+            {"_id": 0, "username": 1, "name": 1, "email": 1, "face_registered": 1, "is_terminated": 1, "attempts_taken": 1, "max_attempts": 1},
+        )
+        if not stu or stu.get("is_terminated") or not (stu.get("email") or "").strip():
+            continue
+        if int(stu.get("attempts_taken") or 0) >= int(stu.get("max_attempts") or 3):
+            continue
+        try:
+            ok = await send_booking_confirmation_email_async(db, tid, stu, row, is_reminder=True)
+            if ok:
+                sent_count += 1
+        except Exception as exc:
+            log.warning("3-day reminder email failed for %s/%s: %s", tid, target_id, exc)
+    return sent_count
 
 
 async def send_interview_recovery_email_async(
@@ -605,6 +752,123 @@ async def send_student_credentials_email_async(
         sender_display=sender_display,
         reply_to=reply_to,
     )
+
+
+async def send_booking_confirmation_email_async(
+    db: Any,
+    tenant_id: str,
+    student_doc: Dict[str, Any],
+    booked_doc: Dict[str, Any],
+    *,
+    is_reminder: bool = False,
+) -> bool:
+    """Send immediate self-booking confirmation or 3-day advance reminder mail with join link."""
+    to_email = str((student_doc or {}).get("email") or "").strip()
+    if not to_email:
+        return False
+    tenant_doc = (
+        db.tenants.find_one({"tenant_id": tenant_id}, {"_id": 0, "org_name": 1, "name": 1, "admin_email": 1})
+        if db is not None
+        else None
+    ) or {}
+    org_name = str(tenant_doc.get("org_name") or tenant_doc.get("name") or tenant_id)
+    reply_to = str(tenant_doc.get("admin_email") or "").strip()
+    uname = str(student_doc.get("username") or "").strip()
+    return await send_schedule_email_async(
+        to_email=to_email,
+        candidate_name=str(student_doc.get("name") or uname or "Candidate"),
+        org_name=org_name,
+        start_time=str(booked_doc.get("start_time") or ""),
+        end_time=str(booked_doc.get("end_time") or ""),
+        provider=str(booked_doc.get("conferencing_provider") or "web_portal"),
+        meeting_link=str(booked_doc.get("meeting_link") or ""),
+        topics=list(booked_doc.get("topics") or []),
+        tenant_id=tenant_id,
+        username=uname,
+        face_registered=bool(student_doc.get("face_registered", False)),
+        meeting_id=str(booked_doc.get("meeting_id") or ""),
+        passcode=str(booked_doc.get("zoom_passcode") or ""),
+        reply_to=reply_to,
+        self_booked=not is_reminder,
+        is_reminder=is_reminder,
+    )
+
+
+async def dispatch_due_interview_reminders(db: Any, *, now_utc: Optional[datetime] = None) -> int:
+    """Send 3-day-before reminder emails once for active bookings booked >3 days in advance."""
+    tt_col = getattr(db, "timetables", None) if db is not None else None
+    if tt_col is None:
+        return 0
+    now = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    now_iso = now.isoformat()
+    sent_count = 0
+
+    candidates = list(
+        tt_col.find(
+            {
+                "reminder_required": True,
+                "reminder_sent": False,
+                "is_active": True,
+                "slot_status": "active",
+            },
+            {"_id": 0},
+        )
+    )
+    for row in candidates:
+        tid = str(row.get("tenant_id") or "").strip()
+        target_id = str(row.get("target_id") or "").strip()
+        if not tid or not target_id or target_id == "global" or target_id.startswith("grp_"):
+            continue
+        try:
+            start_dt = datetime.fromisoformat(str(row.get("start_time") or "").replace("Z", "+00:00"))
+            send_at_dt = datetime.fromisoformat(str(row.get("reminder_send_at") or "").replace("Z", "+00:00"))
+            if start_dt.tzinfo is None:
+                start_dt = start_dt.replace(tzinfo=timezone.utc)
+            if send_at_dt.tzinfo is None:
+                send_at_dt = send_at_dt.replace(tzinfo=timezone.utc)
+        except Exception:
+            continue
+
+        if now >= start_dt.astimezone(timezone.utc):
+            tt_col.update_one(
+                {"tenant_id": tid, "target_id": target_id},
+                {"$set": {"reminder_required": False}},
+            )
+            continue
+        if now < send_at_dt.astimezone(timezone.utc):
+            continue
+
+        # Atomic claim prevents duplicate emails if overlapping sweepers run
+        claimed = tt_col.find_one_and_update(
+            {
+                "tenant_id": tid,
+                "target_id": target_id,
+                "reminder_sent": False,
+                "slot_status": "active",
+            },
+            {"$set": {"reminder_sent": True, "reminder_sent_at": now_iso}},
+        )
+        if not claimed:
+            continue
+
+        tenant_doc = db.tenants.find_one({"tenant_id": tid}, {"_id": 0, "is_active": 1}) if getattr(db, "tenants", None) is not None else None
+        if tenant_doc and tenant_doc.get("is_active") is False:
+            continue
+        stu = db.users.find_one(
+            {"tenant_id": tid, "username": target_id, "role": "student"},
+            {"_id": 0, "username": 1, "name": 1, "email": 1, "face_registered": 1, "is_terminated": 1, "attempts_taken": 1, "max_attempts": 1},
+        )
+        if not stu or stu.get("is_terminated") or not (stu.get("email") or "").strip():
+            continue
+        if int(stu.get("attempts_taken") or 0) >= int(stu.get("max_attempts") or 3):
+            continue
+        try:
+            ok = await send_booking_confirmation_email_async(db, tid, stu, row, is_reminder=True)
+            if ok:
+                sent_count += 1
+        except Exception as exc:
+            log.warning("3-day reminder email failed for %s/%s: %s", tid, target_id, exc)
+    return sent_count
 
 
 async def send_report_email_async(
