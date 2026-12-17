@@ -3,34 +3,34 @@ import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { AdminService } from '../../../services/admin.service';
 import { UiSelectComponent, UiSelectOption } from '../../../components/ui-select/ui-select.component';
+import { UiFilePickerComponent } from '../../../components/ui-file-picker/ui-file-picker.component';
 
 @Component({
   selector: 'app-admin-bulk-import',
   standalone: true,
-  imports: [CommonModule, FormsModule, UiSelectComponent],
+  imports: [CommonModule, FormsModule, UiSelectComponent, UiFilePickerComponent],
   template: `
     <div class="import-grid">
       <div class="panel">
         <div class="panel-head">
           <h3>Bulk Import Students (Excel / CSV)</h3>
           <button type="button" class="btn-sm" (click)="downloadTemplate('students')">
-            Download Template (.xlsx)
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+              <polyline points="7 10 12 15 17 10"></polyline>
+              <line x1="12" y1="15" x2="12" y2="3"></line>
+            </svg>
+            <span>Download Template (.xlsx)</span>
           </button>
         </div>
         <p class="sub">Columns: <code>name, email</code></p>
-        <label class="file-picker">
-          <input type="file" class="file-input-hidden" accept=".csv,.xlsx" (change)="onStudentFile($event)" />
-          <span class="file-btn">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
-              <polyline points="17 8 12 3 7 8"></polyline>
-              <line x1="12" y1="3" x2="12" y2="15"></line>
-            </svg>
-            <span>Choose File</span>
-          </span>
-          <span class="file-name" [class.has-file]="!!studentFile">{{ studentFile?.name || 'No file chosen' }}</span>
-          <span class="file-type-pill">Excel or CSV</span>
-        </label>
+        <app-ui-file-picker
+          accept=".csv,.xlsx"
+          [fileName]="studentFile?.name || ''"
+          [hasFile]="!!studentFile"
+          badgeText="Excel or CSV"
+          (fileChange)="onStudentFile($event)"
+        ></app-ui-file-picker>
         <button type="button" class="btn-primary" (click)="uploadStudents()" [disabled]="!studentFile || importingStudents">
           {{ importingStudents ? 'Importing...' : 'Import Students' }}
         </button>
@@ -55,7 +55,12 @@ import { UiSelectComponent, UiSelectOption } from '../../../components/ui-select
         <div class="panel-head">
           <h3>Bulk Import Questions (Excel / CSV)</h3>
           <button type="button" class="btn-sm" (click)="downloadTemplate('questions')">
-            Download Template (.xlsx)
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+              <polyline points="7 10 12 15 17 10"></polyline>
+              <line x1="12" y1="15" x2="12" y2="3"></line>
+            </svg>
+            <span>Download Template (.xlsx)</span>
           </button>
         </div>
         <p class="sub">
@@ -73,19 +78,13 @@ import { UiSelectComponent, UiSelectOption } from '../../../components/ui-select
             placeholder="Org-Wide (All Students)"
           ></app-ui-select>
         </div>
-        <label class="file-picker">
-          <input type="file" class="file-input-hidden" accept=".csv,.xlsx" (change)="onQuestionFile($event)" />
-          <span class="file-btn">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
-              <polyline points="17 8 12 3 7 8"></polyline>
-              <line x1="12" y1="3" x2="12" y2="15"></line>
-            </svg>
-            <span>Choose File</span>
-          </span>
-          <span class="file-name" [class.has-file]="!!questionFile">{{ questionFile?.name || 'No file chosen' }}</span>
-          <span class="file-type-pill">Excel or CSV</span>
-        </label>
+        <app-ui-file-picker
+          accept=".csv,.xlsx"
+          [fileName]="questionFile?.name || ''"
+          [hasFile]="!!questionFile"
+          badgeText="Excel or CSV"
+          (fileChange)="onQuestionFile($event)"
+        ></app-ui-file-picker>
         <button type="button" class="btn-primary" (click)="uploadQuestions()" [disabled]="!questionFile || importingQuestions">
           {{ importingQuestions ? 'Importing...' : 'Import Questions' }}
         </button>
@@ -125,87 +124,9 @@ import { UiSelectComponent, UiSelectOption } from '../../../components/ui-select
     .import-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 16px; align-items: stretch; }
     .panel { background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: 14px; padding: 18px 20px; display: flex; flex-direction: column; gap: 12px; min-height: 0; .sub { margin: 0; color: var(--text-secondary); font-size: 0.86rem; } code { background: var(--bg-elevated); padding: 2px 6px; border-radius: 4px; } }
     .panel-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; h3 { margin: 0; } }
-    .btn-sm { padding: 6px 12px; border: 1px solid var(--border-color); border-radius: 7px; background: var(--bg-primary); color: var(--accent); font-weight: 600; font-size: 0.8rem; cursor: pointer; &:hover { border-color: var(--accent); } }
+    .btn-sm { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border: 1px solid var(--border-color); border-radius: 7px; background: var(--bg-primary); color: var(--accent); font-weight: 600; font-size: 0.8rem; cursor: pointer; &:hover { border-color: var(--accent); } }
     .btn-primary { padding: 10px 18px; border: none; border-radius: 8px; background: var(--accent); color: #fff; font-weight: 600; cursor: pointer; &:disabled { opacity: 0.6; cursor: not-allowed; } }
     .field-row { display: flex; flex-direction: column; gap: 5px; label { font-size: 0.82rem; font-weight: 600; color: var(--text-secondary); } select { padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border-color); background: var(--bg-primary); color: var(--text-primary); font-family: inherit; } }
-    .file-picker {
-      position: relative;
-      display: flex;
-      align-items: center;
-      gap: 12px;
-      padding: 6px 10px 6px 6px;
-      border-radius: 10px;
-      border: 1px solid var(--border-color);
-      background: var(--bg-primary);
-      cursor: pointer;
-      transition: border-color 0.15s ease, background-color 0.15s ease;
-      min-width: 0;
-
-      &:hover {
-        border-color: rgba(148, 163, 184, 0.36);
-
-        .file-btn {
-          border-color: rgba(148, 163, 184, 0.38);
-          background: var(--bg-elevated);
-        }
-      }
-
-      &:focus-within {
-        border-color: var(--focus-border);
-      }
-    }
-    .file-input-hidden {
-      position: absolute;
-      width: 1px;
-      height: 1px;
-      padding: 0;
-      margin: -1px;
-      overflow: hidden;
-      clip: rect(0, 0, 0, 0);
-      white-space: nowrap;
-      border: 0;
-    }
-    .file-btn {
-      display: inline-flex;
-      align-items: center;
-      gap: 7px;
-      padding: 7px 13px;
-      border-radius: 7px;
-      border: 1px solid var(--border-color);
-      background: var(--bg-secondary);
-      color: var(--text-primary);
-      font-size: 0.85rem;
-      font-weight: 600;
-      white-space: nowrap;
-      flex-shrink: 0;
-      cursor: pointer;
-      transition: border-color 0.15s ease, background-color 0.15s ease;
-    }
-    .file-name {
-      flex: 1;
-      min-width: 0;
-      font-size: 0.85rem;
-      color: var(--text-muted);
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-
-      &.has-file {
-        color: var(--text-primary);
-        font-weight: 500;
-      }
-    }
-    .file-type-pill {
-      flex-shrink: 0;
-      padding: 3px 10px;
-      border-radius: 999px;
-      background: var(--bg-secondary);
-      border: 1px solid var(--border-color);
-      color: var(--text-muted);
-      font-size: 0.74rem;
-      font-weight: 500;
-      white-space: nowrap;
-    }
     .result-box { padding: 10px 12px; border-radius: 8px; background: rgba(16,185,129,0.14); color: #10b981; font-size: 0.88rem; display: flex; flex-direction: column; gap: 8px; }
     .result-box.warn { background: rgba(245,158,11,0.14); color: #f59e0b; }
     .result-box.err { background: rgba(239,68,68,0.14); color: #ef4444; }

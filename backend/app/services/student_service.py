@@ -296,6 +296,8 @@ def update_student_record(
     if unset_fields:
         update_ops["$unset"] = unset_fields
     db.users.update_one({"tenant_id": tenant_id, "username": username, "role": "student"}, update_ops)
+    if reset_attempts:
+        _clear_student_exam_records(db, tenant_id, username)
     updated = db.users.find_one(
         {"tenant_id": tenant_id, "username": username, "role": "student"},
         {"_id": 0, "password_hash": 0, "face_descriptor": 0, "face_descriptors": 0, "voice_embedding": 0},
@@ -319,6 +321,41 @@ def _remove_student_upload_file(file_ref: Optional[str]) -> None:
         target.unlink(missing_ok=True)
 
 
+def _clear_student_exam_records(db: Any, tenant_id: str, username: str) -> None:
+    """Remove all exam sessions, submissions, evaluations, logs, and media files for a student."""
+    files_to_remove: List[str] = []
+    for col_name in ("submissions", "exam_recordings", "screen_recordings", "exam_sessions"):
+        coll = getattr(db, col_name, None)
+        if coll is None:
+            continue
+        for doc in coll.find({"tenant_id": tenant_id, "username": username}, {"_id": 0}):
+            for fkey in ("video_file", "screen_file", "audio_file", "image_url"):
+                if isinstance(doc.get(fkey), str):
+                    files_to_remove.append(doc[fkey])
+
+    for fpath in files_to_remove:
+        _remove_student_upload_file(fpath)
+
+    for col_name in (
+        "exam_sessions",
+        "live_exams",
+        "proctoring_logs",
+        "submissions",
+        "evaluations",
+        "session_logs",
+        "exam_recordings",
+        "screen_recordings",
+    ):
+        coll = getattr(db, col_name, None)
+        if coll is None:
+            continue
+        if hasattr(coll, "delete_many"):
+            coll.delete_many({"tenant_id": tenant_id, "username": username})
+        else:
+            while coll.delete_one({"tenant_id": tenant_id, "username": username}).matched_count > 0:
+                pass
+
+
 def delete_student_record(db: Any, tenant_id: str, username: str) -> None:
     """Delete a student and ALL associated MongoDB records and uploaded media files."""
     existing = db.users.find_one(
@@ -328,36 +365,19 @@ def delete_student_record(db: Any, tenant_id: str, username: str) -> None:
     if existing is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Student not found in your organization")
 
-    # Collect physical files from user profile, submissions, and recordings before deleting rows
-    files_to_remove: List[str] = []
     for key in ("face_photo_path", "face_image_url"):
         if existing.get(key):
-            files_to_remove.append(existing[key])
+            _remove_student_upload_file(existing[key])
 
-    for col_name in ("submissions", "exam_recordings", "screen_recordings"):
-        for doc in db[col_name].find({"tenant_id": tenant_id, "username": username}, {"_id": 0}):
-            for fkey in ("video_file", "screen_file", "audio_file", "image_url"):
-                if isinstance(doc.get(fkey), str):
-                    files_to_remove.append(doc[fkey])
+    _clear_student_exam_records(db, tenant_id, username)
 
-    for fpath in files_to_remove:
-        _remove_student_upload_file(fpath)
-
-    # Wipe all MongoDB records for this student within the organization
+    # Wipe remaining account/schedule/auth records for this student within the organization
     db.users.delete_one({"tenant_id": tenant_id, "username": username, "role": "student"})
     db.batches.update_many({"tenant_id": tenant_id, "students": username}, {"$pull": {"students": username}})
     release_slot_locks_for_target(db, tenant_id, username)
     db.timetables.delete_many({"tenant_id": tenant_id, "target_id": username})
     db.sessions.delete_many({"tenant_id": tenant_id, "username": username})
-    db.exam_sessions.delete_many({"tenant_id": tenant_id, "username": username})
     db.login_attempts.delete_many({"tenant_id": tenant_id, "username": username})
-    db.live_exams.delete_many({"tenant_id": tenant_id, "username": username})
-    db.proctoring_logs.delete_many({"tenant_id": tenant_id, "username": username})
-    db.submissions.delete_many({"tenant_id": tenant_id, "username": username})
-    db.evaluations.delete_many({"tenant_id": tenant_id, "username": username})
-    db.session_logs.delete_many({"tenant_id": tenant_id, "username": username})
-    db.exam_recordings.delete_many({"tenant_id": tenant_id, "username": username})
-    db.screen_recordings.delete_many({"tenant_id": tenant_id, "username": username})
 
 
 def get_student_full_profile(db: Any, tenant_id: str, username: str) -> Dict[str, Any]:

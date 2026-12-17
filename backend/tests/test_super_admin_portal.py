@@ -144,6 +144,12 @@ class _FakeCollection:
                 return _FakeRes(1)
         return _FakeRes(0)
 
+    def delete_many(self, filt: Dict[str, Any]) -> _FakeRes:
+        kept = [d for d in self.docs if not _matches(d, filt)]
+        deleted = len(self.docs) - len(kept)
+        self.docs = kept
+        return _FakeRes(deleted)
+
 
 class _FakeDB:
     def __init__(self) -> None:
@@ -1200,6 +1206,112 @@ class TestSuperAdminPortal(unittest.TestCase):
         self.assertEqual(stats4["grade_breakdown"]["buckets"]["needs_review"], 1)
         self.assertEqual(stats4["grade_breakdown"]["avgScore"], 35.0)
         self.assertEqual(stats4["grade_breakdown"]["maxAttempt"], 4)
+
+    def test_edit_student_reset_attempts_deletes_previous_submissions_and_records(self) -> None:
+        from app.admin import routes as admin_routes
+        from app.services.student_service import update_student_record
+
+        self.db.users.insert_one(
+            {
+                "tenant_id": "acme",
+                "username": "doraemon",
+                "name": "Doraemon",
+                "email": "dora@acme.com",
+                "role": "student",
+                "attempts_taken": 2,
+                "max_attempts": 3,
+                "is_terminated": True,
+                "termination_reason": "Tab switch",
+                "terminated_at": "2026-12-07T10:00:00Z",
+            }
+        )
+        self.db.users.insert_one(
+            {
+                "tenant_id": "acme",
+                "username": "nobita",
+                "name": "Nobita",
+                "email": "nobita@acme.com",
+                "role": "student",
+                "attempts_taken": 1,
+                "max_attempts": 3,
+                "is_terminated": False,
+            }
+        )
+        self.db.exam_sessions.insert_one(
+            {
+                "tenant_id": "acme",
+                "username": "doraemon",
+                "session_id": "s_d1",
+                "attempt_number": 1,
+                "status": "terminated",
+                "started_at": "2026-12-06T10:00:00Z",
+                "ended_at": "2026-12-06T10:05:00Z",
+            }
+        )
+        self.db.submissions.insert_one(
+            {
+                "tenant_id": "acme",
+                "username": "doraemon",
+                "session_id": "s_d1",
+                "question_id": 1,
+                "question_text": "Q1",
+                "answer": "A1",
+                "submitted_at": "2026-12-06T10:04:00Z",
+            }
+        )
+        self.db.evaluations.insert_one(
+            {
+                "tenant_id": "acme",
+                "username": "doraemon",
+                "session_id": "s_d1",
+                "status": "done",
+                "final_result": {"adjusted_score": 0, "decision": "Terminated"},
+            }
+        )
+        self.db.exam_sessions.insert_one(
+            {
+                "tenant_id": "acme",
+                "username": "nobita",
+                "session_id": "s_n1",
+                "attempt_number": 1,
+                "status": "completed",
+                "score": 75,
+                "started_at": "2026-12-06T11:00:00Z",
+                "ended_at": "2026-12-06T11:10:00Z",
+            }
+        )
+        self.db.submissions.insert_one(
+            {
+                "tenant_id": "acme",
+                "username": "nobita",
+                "session_id": "s_n1",
+                "question_id": 1,
+                "question_text": "Q1",
+                "answer": "Nobita ans",
+                "submitted_at": "2026-12-06T11:08:00Z",
+            }
+        )
+
+        updated = update_student_record(
+            self.db,
+            tenant_id="acme",
+            username="doraemon",
+            reset_attempts=True,
+        )
+        self.assertEqual(updated["attempts_taken"], 0)
+        self.assertFalse(updated["is_terminated"])
+        self.assertEqual(self.db.submissions.count_documents({"tenant_id": "acme", "username": "doraemon"}), 0)
+        self.assertEqual(self.db.exam_sessions.count_documents({"tenant_id": "acme", "username": "doraemon"}), 0)
+        self.assertEqual(self.db.evaluations.count_documents({"tenant_id": "acme", "username": "doraemon"}), 0)
+        # Other students remain untouched
+        self.assertEqual(self.db.submissions.count_documents({"tenant_id": "acme", "username": "nobita"}), 1)
+
+        with patch.object(admin_routes, "get_db", return_value=self.db):
+            subs_res = admin_routes.list_submissions({"tenant_id": "acme", "role": "admin"})
+            stats_res = admin_routes.dashboard_stats({"tenant_id": "acme", "role": "admin"})
+        self.assertEqual([r["username"] for r in subs_res["submissions"]], ["nobita"])
+        self.assertEqual(stats_res["total_submissions"], 1)
+        self.assertEqual(stats_res["grade_breakdown"]["gradedCandidates"], 1)
 
     def test_tenant_admin_head_photo_upload_replace_delete_and_admin_me(self) -> None:
         import tempfile

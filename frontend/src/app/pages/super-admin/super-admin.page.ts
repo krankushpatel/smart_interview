@@ -724,6 +724,7 @@ export class SuperAdminPage implements OnInit, OnDestroy {
     this.createPhotoFile = null;
     this.createPhotoPreview = '';
     this.createErr = '';
+    this.createTouched.clear();
     this.showCreateTenantModal = true;
   }
 
@@ -733,6 +734,7 @@ export class SuperAdminPage implements OnInit, OnDestroy {
     this.createPhotoFile = null;
     this.createPhotoPreview = '';
     this.createErr = '';
+    this.createTouched.clear();
   }
 
   tenantInitial(primary?: string, fallback?: string): string {
@@ -814,6 +816,31 @@ export class SuperAdminPage implements OnInit, OnDestroy {
     );
   }
 
+  private createTouched = new Set<
+    'tenantId' | 'orgName' | 'bots' | 'adminUsername' | 'adminName' | 'adminEmail' | 'adminPassword'
+  >();
+  private editTouched = new Set<'orgName' | 'bots' | 'adminUsername' | 'adminName' | 'adminEmail'>();
+
+  markCreateTouched(
+    field: 'tenantId' | 'orgName' | 'bots' | 'adminUsername' | 'adminName' | 'adminEmail' | 'adminPassword'
+  ): void {
+    this.createTouched.add(field);
+  }
+
+  isCreateTouched(
+    field: 'tenantId' | 'orgName' | 'bots' | 'adminUsername' | 'adminName' | 'adminEmail' | 'adminPassword'
+  ): boolean {
+    return this.createTouched.has(field);
+  }
+
+  markEditTouched(field: 'orgName' | 'bots' | 'adminUsername' | 'adminName' | 'adminEmail'): void {
+    this.editTouched.add(field);
+  }
+
+  isEditTouched(field: 'orgName' | 'bots' | 'adminUsername' | 'adminName' | 'adminEmail'): boolean {
+    return this.editTouched.has(field);
+  }
+
   private isValidEmailFormat(email: string): boolean {
     const cleaned = String(email || '').trim();
     return /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/.test(cleaned);
@@ -865,26 +892,46 @@ export class SuperAdminPage implements OnInit, OnDestroy {
     );
   }
 
+  private joinValidationParts(parts: string[]): string {
+    if (parts.length === 0) return '';
+    if (parts.length === 1) return parts[0];
+    if (parts.length === 2) return `${parts[0]} and ${parts[1]}`;
+    return `${parts.slice(0, -1).join(', ')}, and ${parts[parts.length - 1]}`;
+  }
+
+  private formatMandatorySummary(parts: string[]): string {
+    if (parts.length === 0) return '';
+    return `Please fill in all mandatory fields (*): ${this.joinValidationParts(parts)}.`;
+  }
+
   get createFormValidationMsg(): string {
-    const otherMissing =
-      this.isCreateTenantIdMissing ||
-      this.isCreateOrgNameMissing ||
-      this.isCreateAdminUsernameMissing ||
-      this.isCreateAdminNameMissing ||
-      this.adminEmail.trim().length === 0 ||
-      this.isCreateAdminPasswordMissing ||
-      this.isCreateBotsInvalid;
-    const badEmail = this.isCreateAdminEmailFormatInvalid;
-    if (otherMissing && badEmail) {
-      return 'Please fill in all mandatory fields marked with * (password minimum 6 characters) and enter a valid admin email address.';
+    const idBad = this.isCreateTouched('tenantId') && this.isCreateTenantIdMissing;
+    const namesBad =
+      (this.isCreateTouched('orgName') && this.isCreateOrgNameMissing) ||
+      (this.isCreateTouched('adminUsername') && this.isCreateAdminUsernameMissing) ||
+      (this.isCreateTouched('adminName') && this.isCreateAdminNameMissing);
+    const emailBad = this.isCreateTouched('adminEmail') && this.isCreateAdminEmailMissing;
+    const passwordBad = this.isCreateTouched('adminPassword') && this.isCreateAdminPasswordMissing;
+    const botsBad = this.isCreateTouched('bots') && this.isCreateBotsInvalid;
+
+    const parts: string[] = [];
+    if (idBad && namesBad) {
+      parts.push('organization ID and names must be at least 2 characters');
+    } else if (namesBad) {
+      parts.push('names must be at least 2 characters');
+    } else if (idBad) {
+      parts.push('organization ID must be at least 2 characters');
     }
-    if (badEmail) {
-      return 'Please enter a valid admin email address (e.g. hr@acme.com).';
+    if (emailBad) {
+      parts.push('enter a valid email');
     }
-    if (otherMissing) {
-      return 'Please fill in all mandatory fields marked with * (password minimum 6 characters) before creating.';
+    if (passwordBad) {
+      parts.push('password must be at least 6 characters');
     }
-    return '';
+    if (botsBad) {
+      parts.push('max concurrent bots must be between 1 and 50');
+    }
+    return this.formatMandatorySummary(parts);
   }
 
   async createTenant(): Promise<void> {
@@ -892,7 +939,9 @@ export class SuperAdminPage implements OnInit, OnDestroy {
     this.tenantActionErr = '';
     this.createErr = '';
     if (this.hasMissingCreateMandatoryFields) {
-      this.createErr = this.createFormValidationMsg;
+      (['tenantId', 'orgName', 'bots', 'adminUsername', 'adminName', 'adminEmail', 'adminPassword'] as const).forEach(
+        (f) => this.createTouched.add(f)
+      );
       return;
     }
 
@@ -958,6 +1007,7 @@ export class SuperAdminPage implements OnInit, OnDestroy {
     this.editExistingPhotoPath = t.admin_photo_path || '';
     this.editRemovePhoto = false;
     this.editTenantErr = '';
+    this.editTouched.clear();
     this.showEditTenantModal = true;
   }
 
@@ -967,6 +1017,7 @@ export class SuperAdminPage implements OnInit, OnDestroy {
     this.editPhotoFile = null;
     this.editPhotoPreview = '';
     this.editTenantErr = '';
+    this.editTouched.clear();
   }
 
   get isEditOrgNameMissing(): boolean {
@@ -1006,23 +1057,24 @@ export class SuperAdminPage implements OnInit, OnDestroy {
   }
 
   get editFormValidationMsg(): string {
-    const otherMissing =
-      this.isEditOrgNameMissing ||
-      this.isEditAdminUsernameMissing ||
-      this.isEditAdminNameMissing ||
-      this.editAdminEmail.trim().length === 0 ||
-      this.isEditBotsInvalid;
-    const badEmail = this.isEditAdminEmailFormatInvalid;
-    if (otherMissing && badEmail) {
-      return 'Please fill in all mandatory fields marked with * and enter a valid admin email address.';
+    const namesBad =
+      (this.isEditTouched('orgName') && this.isEditOrgNameMissing) ||
+      (this.isEditTouched('adminUsername') && this.isEditAdminUsernameMissing) ||
+      (this.isEditTouched('adminName') && this.isEditAdminNameMissing);
+    const emailBad = this.isEditTouched('adminEmail') && this.isEditAdminEmailMissing;
+    const botsBad = this.isEditTouched('bots') && this.isEditBotsInvalid;
+
+    const parts: string[] = [];
+    if (namesBad) {
+      parts.push('names must be at least 2 characters');
     }
-    if (badEmail) {
-      return 'Please enter a valid admin email address (e.g. hr@acme.com).';
+    if (emailBad) {
+      parts.push('enter a valid email');
     }
-    if (otherMissing) {
-      return 'Please fill in all mandatory fields marked with * before saving.';
+    if (botsBad) {
+      parts.push('max concurrent bots must be between 1 and 50');
     }
-    return '';
+    return this.formatMandatorySummary(parts);
   }
 
   async saveTenantEdits(): Promise<void> {
@@ -1030,7 +1082,9 @@ export class SuperAdminPage implements OnInit, OnDestroy {
     this.tenantActionMsg = '';
     this.tenantActionErr = '';
     if (this.hasMissingEditMandatoryFields) {
-      this.editTenantErr = this.editFormValidationMsg;
+      (['orgName', 'bots', 'adminUsername', 'adminName', 'adminEmail'] as const).forEach((f) =>
+        this.editTouched.add(f)
+      );
       return;
     }
     const botsNum = Number(this.editMaxConcurrentBots);

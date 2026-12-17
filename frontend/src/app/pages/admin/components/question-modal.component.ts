@@ -4,12 +4,13 @@ import { FormsModule } from '@angular/forms';
 import { AdminService, GroupRow, QuestionRow } from '../../../services/admin.service';
 import { AuthService } from '../../../services/auth.service';
 import { UiSelectComponent } from '../../../components/ui-select/ui-select.component';
+import { UiFilePickerComponent } from '../../../components/ui-file-picker/ui-file-picker.component';
 import { environment } from '../../../../environments/environment';
 
 @Component({
   selector: 'app-question-modal',
   standalone: true,
-  imports: [CommonModule, FormsModule, UiSelectComponent],
+  imports: [CommonModule, FormsModule, UiSelectComponent, UiFilePickerComponent],
   template: `
     <div class="modal-backdrop" *ngIf="open" (click)="closed.emit()">
       <div class="modal-box" (click)="$event.stopPropagation()">
@@ -117,7 +118,13 @@ import { environment } from '../../../../environments/environment';
           <!-- Optional 1 MB, 16:9 Image -->
           <div class="field">
             <label>Question Image (Optional &middot; JPG/PNG &middot; Max 1 MB &middot; 16:9 Ratio)</label>
-            <input type="file" accept=".jpg,.jpeg,.png" (change)="onImageSelected($event)" />
+            <app-ui-file-picker
+              accept=".jpg,.jpeg,.png"
+              [fileName]="selectedImage?.name || (imagePreviewUrl ? 'Existing image attached' : '')"
+              [hasFile]="!!selectedImage || !!imagePreviewUrl"
+              badgeText="JPG or PNG"
+              (fileChange)="onImageSelected($event)"
+            ></app-ui-file-picker>
             <div class="img-err" *ngIf="imageErr">{{ imageErr }}</div>
             <div class="img-preview" *ngIf="imagePreviewUrl && !imageErr">
               <img [src]="imagePreviewUrl" alt="Preview" />
@@ -163,7 +170,14 @@ import { environment } from '../../../../environments/environment';
               Upload a <code>.xlsx</code> or <code>.csv</code> file with columns <code>question, category, difficulty, class_name, keywords</code>.
               {{ lockedGroupName ? 'Assigned to ' + lockedGroupName + '.' : 'Imported as Org-Wide.' }}
             </p>
-            <button type="button" class="btn-sm" (click)="downloadTemplate()">Template (.xlsx)</button>
+            <button type="button" class="btn-sm btn-template" (click)="downloadTemplate()">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                <polyline points="7 10 12 15 17 10"></polyline>
+                <line x1="12" y1="15" x2="12" y2="3"></line>
+              </svg>
+              <span>Template (.xlsx)</span>
+            </button>
           </div>
           <label class="dropzone">
             <input type="file" accept=".csv,.xlsx" (change)="onBulkFile($event)" hidden />
@@ -278,7 +292,7 @@ import { environment } from '../../../../environments/environment';
     .modal-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: auto; padding-top: 12px; }
     .btn-primary { padding: 9px 16px; border: none; border-radius: 8px; background: var(--accent); color: #fff; font-weight: 600; cursor: pointer; &:disabled { opacity: 0.6; } }
     .btn-secondary { padding: 9px 16px; border: 1px solid var(--border-color); border-radius: 8px; background: var(--bg-primary); color: var(--text-primary); font-weight: 600; cursor: pointer; }
-    .btn-sm { padding: 5px 10px; border: 1px solid var(--border-color); border-radius: 7px; background: var(--bg-primary); font-size: 0.8rem; cursor: pointer; &.danger { color: var(--danger); border-color: rgba(239,68,68,0.35); } }
+    .btn-sm { display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border: 1px solid var(--border-color); border-radius: 7px; background: var(--bg-primary); font-size: 0.8rem; cursor: pointer; &.danger { color: var(--danger); border-color: rgba(239,68,68,0.35); } &.btn-template { color: var(--accent); font-weight: 600; white-space: nowrap; &:hover { border-color: var(--accent); } } }
   `],
 })
 export class QuestionModalComponent implements OnChanges {

@@ -1561,7 +1561,8 @@
             <input
               type="text"
               [(ngModel)]="tenantId"
-              [class.is-missing]="isCreateTenantIdMissing"
+              (blur)="markCreateTouched('tenantId')"
+              [class.is-missing]="isCreateTouched('tenantId') && isCreateTenantIdMissing"
               placeholder="e.g. acme_corp or iit_delhi"
             />
           </div>
@@ -1570,7 +1571,8 @@
             <input
               type="text"
               [(ngModel)]="orgName"
-              [class.is-missing]="isCreateOrgNameMissing"
+              (blur)="markCreateTouched('orgName')"
+              [class.is-missing]="isCreateTouched('orgName') && isCreateOrgNameMissing"
               placeholder="e.g. Acme Technologies"
             />
           </div>
@@ -1584,7 +1586,8 @@
               [compact]="true"
               [min]="1"
               [max]="50"
-              [invalid]="isCreateBotsInvalid"
+              (focusout)="markCreateTouched('bots')"
+              [invalid]="isCreateTouched('bots') && isCreateBotsInvalid"
               [(ngModel)]="maxConcurrentBots"
             ></app-ui-number-input>
           </div>
@@ -1593,7 +1596,8 @@
             <input
               type="text"
               [(ngModel)]="adminUsername"
-              [class.is-missing]="isCreateAdminUsernameMissing"
+              (blur)="markCreateTouched('adminUsername')"
+              [class.is-missing]="isCreateTouched('adminUsername') && isCreateAdminUsernameMissing"
               placeholder="e.g. acme_admin"
             />
           </div>
@@ -1602,7 +1606,8 @@
             <input
               type="text"
               [(ngModel)]="adminName"
-              [class.is-missing]="isCreateAdminNameMissing"
+              (blur)="markCreateTouched('adminName')"
+              [class.is-missing]="isCreateTouched('adminName') && isCreateAdminNameMissing"
               placeholder="e.g. HR Lead"
             />
           </div>
@@ -1611,7 +1616,8 @@
             <input
               type="email"
               [(ngModel)]="adminEmail"
-              [class.is-missing]="isCreateAdminEmailMissing"
+              (blur)="markCreateTouched('adminEmail')"
+              [class.is-missing]="isCreateTouched('adminEmail') && isCreateAdminEmailMissing"
               placeholder="hr@acme.com"
             />
           </div>
@@ -1621,7 +1627,8 @@
               <input
                 [type]="showCreateAdminPassword ? 'text' : 'password'"
                 [(ngModel)]="adminPassword"
-                [class.is-missing]="isCreateAdminPasswordMissing"
+                (blur)="markCreateTouched('adminPassword')"
+                [class.is-missing]="isCreateTouched('adminPassword') && isCreateAdminPasswordMissing"
                 placeholder="Minimum 6 characters"
                 autocomplete="new-password"
               />
@@ -1638,8 +1645,11 @@
           </div>
         </div>
 
-        <div class="msg-err" *ngIf="createFormValidationMsg || createErr">
-          {{ createFormValidationMsg || createErr }}
+        <div class="form-validation-msg" *ngIf="createFormValidationMsg">
+          {{ createFormValidationMsg }}
+        </div>
+        <div class="msg-err" *ngIf="createErr">
+          {{ createErr }}
         </div>
 
         <div class="modal-actions">
@@ -1710,7 +1720,8 @@
             <input
               type="text"
               [(ngModel)]="editOrgName"
-              [class.is-missing]="isEditOrgNameMissing"
+              (blur)="markEditTouched('orgName')"
+              [class.is-missing]="isEditTouched('orgName') && isEditOrgNameMissing"
               placeholder="e.g. Acme Technologies"
             />
           </div>
@@ -1724,7 +1735,8 @@
               [compact]="true"
               [min]="1"
               [max]="50"
-              [invalid]="isEditBotsInvalid"
+              (focusout)="markEditTouched('bots')"
+              [invalid]="isEditTouched('bots') && isEditBotsInvalid"
               [(ngModel)]="editMaxConcurrentBots"
             ></app-ui-number-input>
           </div>
@@ -1737,7 +1749,8 @@
             <input
               type="text"
               [(ngModel)]="editAdminUsername"
-              [class.is-missing]="isEditAdminUsernameMissing"
+              (blur)="markEditTouched('adminUsername')"
+              [class.is-missing]="isEditTouched('adminUsername') && isEditAdminUsernameMissing"
               placeholder="e.g. acme_admin"
             />
           </div>
@@ -1746,7 +1759,8 @@
             <input
               type="text"
               [(ngModel)]="editAdminName"
-              [class.is-missing]="isEditAdminNameMissing"
+              (blur)="markEditTouched('adminName')"
+              [class.is-missing]="isEditTouched('adminName') && isEditAdminNameMissing"
               placeholder="e.g. HR Lead"
             />
           </div>
@@ -1755,7 +1769,8 @@
             <input
               type="email"
               [(ngModel)]="editAdminEmail"
-              [class.is-missing]="isEditAdminEmailMissing"
+              (blur)="markEditTouched('adminEmail')"
+              [class.is-missing]="isEditTouched('adminEmail') && isEditAdminEmailMissing"
               placeholder="hr@acme.com"
             />
           </div>
@@ -1785,8 +1800,11 @@
           Marking this organization <strong>Inactive</strong> will immediately log out all active users, block all logins, stop running interviews, and exclude its allotted bots.
         </div>
 
-        <div class="msg-err" *ngIf="editFormValidationMsg || editTenantErr">
-          {{ editFormValidationMsg || editTenantErr }}
+        <div class="form-validation-msg" *ngIf="editFormValidationMsg">
+          {{ editFormValidationMsg }}
+        </div>
+        <div class="msg-err" *ngIf="editTenantErr">
+          {{ editTenantErr }}
         </div>
 
         <div class="modal-actions">
