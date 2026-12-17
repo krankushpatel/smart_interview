@@ -32,7 +32,7 @@ from app.db import get_db
 from app.realtime.admin_ws_manager import admin_ws_manager
 from app.realtime.screen_manager import screen_manager
 from app.services.evaluation_service import run_session_ai_evaluation_task
-from app.services.email_service import send_interview_recovery_email_async
+from app.services.email_service import send_interview_recovery_email_async, send_late_slot_blocked_email_async
 from app.services.exam_session_service import (
     end_exam_session,
     refund_failed_attempt_if_eligible,
@@ -42,29 +42,53 @@ from app.services.exam_session_service import (
 from app.services.face_service import register_student_face
 from app.services.media_utils import finalize_recording_file, safe_uploads_subpath
 from app.services.meeting_service import (
+    ZOOM_BASIC_MEETING_DURATION_MINUTES,
+    acquire_or_provision_zoom_host,
     bot_internal_secret,
+    cancel_zoom_duration_guard,
     create_open_google_meet,
     create_teams_meeting,
     create_zoom_meeting,
+    end_zoom_meeting,
     generate_meeting_sdk_signature,
     generate_video_sdk_token,
     get_fresh_zoom_start_url,
+    get_room_pool_lock,
+    get_zoom_user_zak,
+    increment_zoom_host_daily_count,
     is_google_meet_api_configured,
     is_teams_api_configured,
+    is_zoom_meeting_sdk_configured,
     is_zoom_oauth_configured,
     is_zoom_video_sdk_configured,
     launch_bot_worker_session,
     normalize_meeting_room_key,
+    parse_zoom_meeting_credentials,
+    release_zoom_host_lock,
+    release_zoom_host_reservation,
+    reserve_zoom_host_slot,
+    schedule_zoom_duration_guard,
     sign_face_page_token,
     sign_session_room_token,
     sign_voice_page_token,
     sign_voice_pass_token,
+    sign_zoom_sdk_bot_token,
     stop_bot_worker_session,
     verify_face_page_token,
     verify_session_room_token,
     verify_voice_page_token,
     verify_voice_pass_token,
+    verify_zoom_sdk_bot_token,
 )
+from app.services.meeting_queue_service import (
+    enqueue_or_refresh_candidate,
+    get_queue_entry,
+    get_queue_position,
+    is_candidate_head_of_queue,
+    mark_candidate_promoted,
+    touch_queue_heartbeat,
+)
+from app.services.zoom_sdk_runner import build_zoom_sdk_bot_html, resolve_zoom_sdk_dist_dir
 from app.services.platform_settings import (
     get_effective_settings,
     get_public_base_url,
@@ -72,12 +96,23 @@ from app.services.platform_settings import (
 )
 from app.services.proctoring_service import record_proctor_event
 from app.services.question_service import select_interview_questions_for_student
-from app.services.settings_resolver import get_org_exam_settings, resolve_effective_student_settings
+from app.services.settings_resolver import (
+    get_org_exam_settings,
+    normalize_org_timetable,
+    resolve_effective_student_settings,
+)
 from app.services.speaker_monitor_service import (
     acquire_bot_session_monitor,
     release_bot_session_monitor,
 )
-from app.services.timetable_service import resolve_student_timetable
+from app.services.timetable_service import (
+    book_student_timetable_slot,
+    check_and_reserve_late_join,
+    get_available_slots_for_date,
+    get_configured_student_modes,
+    parse_meeting_links_input,
+    resolve_student_timetable,
+)
 from app.services.voice_check_service import verify_and_enroll_voice_sample
 
 log = logging.getLogger("interview_new.meetings")
@@ -91,6 +126,15 @@ class PageRegisterFacePayload(BaseModel):
     face_descriptor: Optional[List[float]] = None
     face_descriptors: Optional[List[List[float]]] = None
     face_photo_b64: Optional[str] = None
+
+
+class PageBookSlotPayload(BaseModel):
+    tenant_id: str
+    username: str
+    token: str
+    conferencing_provider: str = Field(..., max_length=32)
+    start_time: str = Field(..., max_length=64)
+    end_time: str = Field(..., max_length=64)
 
 
 def _verify_bot_secret(x_bot_secret: Optional[str]) -> None:
@@ -217,14 +261,19 @@ async def _provision_private_room(
     tenant_id: str,
     username: str,
     disp_name: str,
+    *,
+    zoom_host_user_id: str = "me",
 ) -> tuple[str, str, str]:
     """Create a dedicated 1-on-1 Zoom or Google Meet room for a single candidate attempt."""
     if provider == "zoom":
-        created = await create_zoom_meeting(
-            topic=f"Interview ({tenant_id}): {disp_name} [@{username}]",
-            candidate_username=disp_name or username,
-            duration_minutes=60,
-        )
+        zoom_kwargs: Dict[str, Any] = {
+            "topic": f"Interview ({tenant_id}): {disp_name} [@{username}]",
+            "candidate_username": disp_name or username,
+            "duration_minutes": ZOOM_BASIC_MEETING_DURATION_MINUTES,
+        }
+        if zoom_host_user_id and zoom_host_user_id != "me":
+            zoom_kwargs["host_user_id"] = zoom_host_user_id
+        created = await create_zoom_meeting(**zoom_kwargs)
         j_url = (created.get("join_url") or "").strip()
         h_url = (created.get("host_url") or "").strip() or j_url
         m_id = str(created.get("meeting_id") or "").strip()
@@ -287,6 +336,35 @@ async def prepare_and_dispatch_meeting(
     if provider == "web_portal":
         return {"provider": "web_portal", "redirect_url": f"{get_public_base_url()}/student"}
 
+    late_check = check_and_reserve_late_join(db, tenant_id, student_doc, sched_info)
+    if not late_check.get("allowed", True):
+        if late_check.get("notify_late_conflict") and (student_doc.get("email") or "").strip():
+            tenant_doc = db.tenants.find_one(
+                {"tenant_id": tenant_id},
+                {"_id": 0, "org_name": 1, "name": 1, "admin_email": 1},
+            ) or {}
+            try:
+                await send_late_slot_blocked_email_async(
+                    to_email=str(student_doc["email"]),
+                    candidate_name=(student_doc.get("name") or username).strip(),
+                    org_name=tenant_doc.get("org_name") or tenant_doc.get("name") or tenant_id,
+                    tenant_id=tenant_id,
+                    username=username,
+                    provider=provider,
+                    next_slot_start=str(late_check.get("next_slot_start") or ""),
+                    reply_to=str(tenant_doc.get("admin_email") or "").strip(),
+                )
+            except Exception as mail_exc:
+                log.warning("Failed sending late slot blocked email to %s/%s: %s", tenant_id, username, mail_exc)
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=late_check.get("message")
+            or "Your scheduled slot window has passed and the next slot is full. Please contact your organization.",
+        )
+    if late_check.get("schedule"):
+        schedule = late_check["schedule"]
+        sched_info = {**sched_info, "schedule": schedule}
+
     selected = select_interview_questions_for_student(db, tenant_id, student_doc, effective)
     questions = selected.get("questions") or []
     if not questions:
@@ -309,6 +387,34 @@ async def prepare_and_dispatch_meeting(
     bot_meeting_url = ""
     meeting_id = ""
     room_key = ""
+    allocated_host_id = str((active_live or {}).get("zoom_host_user_id") or "").strip()
+
+    def _queued_dispatch_response(*, scope: str, reason: str) -> Dict[str, Any]:
+        q_res = enqueue_or_refresh_candidate(
+            db,
+            tenant_id=tenant_id,
+            username=username,
+            provider=provider,
+            scope=scope,
+            reason=reason,
+        )
+        q_id = q_res["queue_id"]
+        room_tok = sign_session_room_token(tenant_id, username, q_id)
+        return {
+            "queued": True,
+            "queue_id": q_id,
+            "queue_position": q_res["queue_position"],
+            "queue_total": q_res["queue_total"],
+            "provider": provider,
+            "session_id": q_id,
+            "redirect_url": (
+                f"/meetings/session-room?tenant_id={quote(tenant_id)}"
+                f"&username={quote(username)}"
+                f"&session_id={quote(q_id)}&token={quote(room_tok)}"
+            ),
+            "bot_dispatched": False,
+            "message": reason,
+        }
 
     if active_live and active_live.get("session_id") and (active_live.get("meeting_url") or "").strip():
         reusable_live = active_live.get("bot_status") not in ("failed", "unavailable", "aborted", "no_show")
@@ -339,6 +445,7 @@ async def prepare_and_dispatch_meeting(
             )
             active_live = None
         explicit_sched_link = (schedule.get("meeting_link") or "").strip()
+        pool_links = parse_meeting_links_input(explicit_sched_link, schedule.get("meeting_links"))
         link_key = {"zoom": "zoom_meeting_link", "google_meet": "google_meet_link", "teams": "teams_meeting_link"}.get(provider, "")
         org_saved_link = (org_settings.get(link_key) or "").strip()
         can_auto = (
@@ -347,7 +454,7 @@ async def prepare_and_dispatch_meeting(
             or (provider == "teams" and is_teams_api_configured())
         )
         should_auto_create = bool(schedule.get("auto_create_room")) or (
-            not explicit_sched_link and not org_saved_link and can_auto
+            not pool_links and not org_saved_link and can_auto
         )
 
         if should_auto_create:
@@ -356,73 +463,174 @@ async def prepare_and_dispatch_meeting(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail=f"Platform API Auto-Create credentials are not configured for {provider.replace('_', ' ').title()}.",
                 )
+            reserved_host_id = ""
+            allocated_host_email = ""
+            alloc_lock_token = f"alloc_{secrets.token_hex(6)}"
+            zoom_host_locked = False
+            zoom_hosts_col = getattr(db, "zoom_hosts", None)
+            has_auto_or_synced_pool = zoom_hosts_col is not None and (
+                bool(str(eff_platform.get("zoom_host_email_domain") or "").strip())
+                or zoom_hosts_col.find_one({}, {"_id": 1}) is not None
+            )
+            if provider == "zoom" and (
+                has_auto_or_synced_pool or eff_platform.get("zoom_max_concurrent_per_host") is not None
+            ):
+                host_slot = await acquire_or_provision_zoom_host(
+                    db,
+                    session_id=alloc_lock_token,
+                    effective_settings=eff_platform,
+                )
+                if host_slot is None:
+                    return _queued_dispatch_response(
+                        scope="zoom:oauth",
+                        reason="All Zoom host rooms are currently occupied. You are waiting in the live queue.",
+                    )
+                allocated_host_id = str(host_slot.get("id") or host_slot.get("zoom_user_id") or "me").strip()
+                allocated_host_email = str(host_slot.get("email") or "").strip().lower()
+                reserved_host_id = allocated_host_id
+                zoom_host_locked = True
             try:
-                join_url, host_url, meeting_id = await _provision_private_room(
-                    provider, tenant_id, username, disp_name
+                try:
+                    join_url, host_url, meeting_id = await _provision_private_room(
+                        provider,
+                        tenant_id,
+                        username,
+                        disp_name,
+                        zoom_host_user_id=allocated_host_id or "me",
+                    )
+                except Exception as exc:
+                    raise HTTPException(
+                        status_code=status.HTTP_502_BAD_GATEWAY,
+                        detail=f"Could not create private {provider.replace('_', ' ').title()} room: {exc}",
+                    )
+                if not join_url:
+                    raise HTTPException(status_code=502, detail="Auto-created meeting did not return a valid join URL.")
+                if provider == "zoom":
+                    increment_zoom_host_daily_count(
+                        db,
+                        host_user_id=allocated_host_id,
+                        host_email=allocated_host_email,
+                    )
+                bot_meeting_url = await _resolve_zoom_bot_meeting_url(
+                    provider,
+                    join_url,
+                    host_url=host_url,
+                    meeting_id=meeting_id,
+                    join_as_host=zoom_join_as_host,
                 )
-            except Exception as exc:
-                raise HTTPException(
-                    status_code=status.HTTP_502_BAD_GATEWAY,
-                    detail=f"Could not create private {provider.replace('_', ' ').title()} room: {exc}",
-                )
-            if not join_url:
-                raise HTTPException(status_code=502, detail="Auto-created meeting did not return a valid join URL.")
-            bot_meeting_url = await _resolve_zoom_bot_meeting_url(
-                provider,
-                join_url,
-                host_url=host_url,
-                meeting_id=meeting_id,
-                join_as_host=zoom_join_as_host,
-            )
-            room_key = normalize_meeting_room_key(provider, join_url)
-        else:
-            join_url = explicit_sched_link or org_saved_link
-            if not join_url:
-                raise HTTPException(status_code=400, detail=f"Meeting link not configured for {provider}.")
-            room_key = normalize_meeting_room_key(provider, join_url)
-            conflict = _find_active_room_conflict(db, tenant_id, username, provider, join_url)
-            if conflict:
-                raise HTTPException(
-                    status_code=status.HTTP_409_CONFLICT,
-                    detail=(
-                        "This meeting room is currently occupied by another candidate's active interview. "
-                        "Please wait until their interview completes or ask your administrator for a separate link / enable Auto-Create Rooms."
-                    ),
-                )
-            meeting_id = str(schedule.get("meeting_id") or "").strip()
-            bot_meeting_url = await _resolve_zoom_bot_meeting_url(
-                provider,
-                join_url,
-                host_url=str(schedule.get("zoom_host_url") or ""),
-                meeting_id=meeting_id,
-                join_as_host=zoom_join_as_host,
-            )
+                room_key = normalize_meeting_room_key(provider, join_url)
 
-        if active_live and active_live.get("session_id"):
-            session_id = str(active_live["session_id"])
-            db.live_exams.update_one(
-                {"tenant_id": tenant_id, "username": username, "session_id": session_id},
-                {
-                    "$set": {
-                        "meeting_url": join_url,
-                        "meeting_id": meeting_id,
-                        "room_key": room_key,
-                        "is_auto_created": should_auto_create,
-                    }
-                },
-            )
+                if active_live and active_live.get("session_id"):
+                    session_id = str(active_live["session_id"])
+                    db.live_exams.update_one(
+                        {"tenant_id": tenant_id, "username": username, "session_id": session_id},
+                        {
+                            "$set": {
+                                "meeting_url": join_url,
+                                "meeting_id": meeting_id,
+                                "room_key": room_key,
+                                "is_auto_created": should_auto_create,
+                                "zoom_host_user_id": allocated_host_id,
+                            }
+                        },
+                    )
+                else:
+                    started = start_exam_session(
+                        db,
+                        tenant_id,
+                        username,
+                        len(questions),
+                        meeting_url=join_url,
+                        meeting_id=meeting_id,
+                        room_key=room_key,
+                        is_auto_created=should_auto_create,
+                        zoom_host_user_id=allocated_host_id,
+                        assigned_questions=questions,
+                    )
+                    session_id = started["session_id"]
+
+                if provider == "zoom" and getattr(db, "zoom_hosts", None) is not None and session_id:
+                    db.zoom_hosts.update_many(
+                        {"locked_by_session": alloc_lock_token},
+                        {"$set": {"locked_by_session": session_id}},
+                    )
+                zoom_host_locked = False
+            except Exception:
+                if zoom_host_locked:
+                    release_zoom_host_lock(
+                        db,
+                        host_user_id=allocated_host_id,
+                        host_email=allocated_host_email,
+                        session_id=alloc_lock_token,
+                    )
+                raise
+            finally:
+                if reserved_host_id:
+                    release_zoom_host_reservation(reserved_host_id)
         else:
-            started = start_exam_session(
-                db,
-                tenant_id,
-                username,
-                len(questions),
-                meeting_url=join_url,
-                meeting_id=meeting_id,
-                room_key=room_key,
-                is_auto_created=should_auto_create,
-            )
-            session_id = started["session_id"]
+            candidate_pool = pool_links if pool_links else ([org_saved_link] if org_saved_link else [])
+            if not candidate_pool:
+                raise HTTPException(status_code=400, detail=f"Meeting link not configured for {provider}.")
+            async with get_room_pool_lock():
+                chosen_link = ""
+                for cand in candidate_pool:
+                    if _find_active_room_conflict(db, tenant_id, username, provider, cand) is None:
+                        chosen_link = cand
+                        break
+                if not chosen_link:
+                    if len(candidate_pool) >= 2:
+                        return _queued_dispatch_response(
+                            scope=f"link_pool:{tenant_id}:{provider}",
+                            reason="All configured meeting rooms are currently in session. Holding your spot in the queue.",
+                        )
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail=(
+                            "This meeting room is currently occupied by another candidate's active interview. "
+                            "Please wait until their interview completes or ask your administrator for a separate link / enable Auto-Create Rooms."
+                        ),
+                    )
+                join_url = chosen_link
+                room_key = normalize_meeting_room_key(provider, join_url)
+                meeting_id = str(schedule.get("meeting_id") or "").strip() if len(candidate_pool) == 1 else ""
+                bot_meeting_url = await _resolve_zoom_bot_meeting_url(
+                    provider,
+                    join_url,
+                    host_url=str(schedule.get("zoom_host_url") or "") if len(candidate_pool) == 1 else "",
+                    meeting_id=meeting_id,
+                    join_as_host=zoom_join_as_host,
+                )
+
+                if active_live and active_live.get("session_id"):
+                    session_id = str(active_live["session_id"])
+                    db.live_exams.update_one(
+                        {"tenant_id": tenant_id, "username": username, "session_id": session_id},
+                        {
+                            "$set": {
+                                "meeting_url": join_url,
+                                "meeting_id": meeting_id,
+                                "room_key": room_key,
+                                "is_auto_created": should_auto_create,
+                                "zoom_host_user_id": allocated_host_id,
+                            }
+                        },
+                    )
+                else:
+                    started = start_exam_session(
+                        db,
+                        tenant_id,
+                        username,
+                        len(questions),
+                        meeting_url=join_url,
+                        meeting_id=meeting_id,
+                        room_key=room_key,
+                        is_auto_created=should_auto_create,
+                        zoom_host_user_id=allocated_host_id,
+                        assigned_questions=questions,
+                    )
+                    session_id = started["session_id"]
+
+    mark_candidate_promoted(db, tenant_id=tenant_id, username=username, promoted_session_id=session_id)
 
     reused_bot = bool(reusable_live)
     templates: List[List[float]] = []
@@ -469,11 +677,30 @@ async def prepare_and_dispatch_meeting(
         "frame_url": f"http://localhost:{settings.backend_port}/meetings/bot-frame",
         "audio_chunk_url": f"http://localhost:{settings.backend_port}/meetings/bot-audio-chunk",
         "secret": bot_internal_secret(),
+        "proxy_enabled": bool(eff_platform.get("proxy_enabled", False)),
+        "proxy_gateway_url": str(eff_platform.get("proxy_gateway_url") or ""),
+        "proxy_username": str(eff_platform.get("proxy_username") or ""),
+        "proxy_password": str(eff_platform.get("proxy_password") or ""),
+        "proxy_session_ttl_minutes": int(eff_platform.get("proxy_session_ttl_minutes") or 45),
+        "zoom_session_warn_minutes": int(eff_platform.get("zoom_session_warn_minutes") or 32),
+        "zoom_session_hard_end_minutes": int(eff_platform.get("zoom_session_hard_end_minutes") or 35),
+        "meet_session_warn_minutes": int(eff_platform.get("meet_session_warn_minutes") or 52),
+        "meet_session_hard_end_minutes": int(eff_platform.get("meet_session_hard_end_minutes") or 55),
     }
     if provider == "google_meet":
         gm_storage_state = pick_google_meet_storage_state(db)
         if gm_storage_state:
             bot_payload["storage_state"] = gm_storage_state
+    elif provider == "zoom" and is_zoom_meeting_sdk_configured():
+        sdk_mn, _ = parse_zoom_meeting_credentials(join_url, meeting_id)
+        if sdk_mn:
+            sdk_token = sign_zoom_sdk_bot_token(tenant_id, username, session_id)
+            bot_payload["sdk_bot_url"] = (
+                f"http://localhost:{settings.backend_port}/meetings/zoom-sdk-bot"
+                f"?tenant_id={quote(tenant_id)}&username={quote(username)}"
+                f"&session_id={quote(session_id)}&token={quote(sdk_token)}"
+            )
+            bot_payload["zoom_meeting_number"] = sdk_mn
 
     dispatch_res = await launch_bot_worker_session(bot_payload)
     if not dispatch_res.get("dispatched"):
@@ -530,6 +757,18 @@ async def prepare_and_dispatch_meeting(
         {"$set": {"candidate_join_url": candidate_url, "mode": provider}},
     )
 
+    if provider in ("zoom", "google_meet") and dispatch_res.get("dispatched") and not reused_bot:
+        schedule_zoom_duration_guard(
+            db=db,
+            tenant_id=tenant_id,
+            username=username,
+            session_id=session_id,
+            meeting_id=meeting_id,
+            host_user_id=allocated_host_id,
+            on_finalize_eval=run_session_ai_evaluation_task,
+            provider=provider,
+        )
+
     return {
         "provider": provider,
         "session_id": session_id,
@@ -542,12 +781,20 @@ async def prepare_and_dispatch_meeting(
 _PROVIDER_LABELS = {
     "zoom": "Zoom Meeting",
     "google_meet": "Google Meet",
+    "teams": "Microsoft Teams",
     "microsoft_teams": "Microsoft Teams",
-    "web_portal": "Web Portal",
+    "web_portal": "Chrome (Web Portal)",
 }
 
 
-def _safe_student_status_message(state: str, *, termination_reason: str = "") -> str:
+def _safe_student_status_message(state: str, *, termination_reason: str = "", queue_position: int = 1) -> str:
+    if state == "queued":
+        return (
+            f"All interview rooms are currently busy. You are #{queue_position} in the queue "
+            "— your meeting will open automatically as soon as a slot frees up."
+        )
+    if state == "promoted":
+        return "Interview room slot assigned! Opening your waiting lobby..."
     if state == "completed":
         return "Your interview has been completed. You may close this page."
     if state == "terminated":
@@ -569,6 +816,36 @@ def build_meeting_session_state(db: Any, tenant_id: str, username: str, session_
         {"tenant_id": tenant_id, "username": username, "session_id": session_id},
         {"_id": 0, "bot_status": 1, "mode": 1, "candidate_join_url": 1, "is_live": 1, "started_at": 1},
     )
+    if not live and not sess and session_id.startswith("q_"):
+        qdoc = get_queue_entry(db, tenant_id=tenant_id, username=username, queue_id=session_id)
+        if qdoc:
+            q_prov = str(qdoc.get("provider") or "zoom").strip().lower()
+            q_lbl = _PROVIDER_LABELS.get(q_prov, "Meeting")
+            if qdoc.get("status") == "promoted" and qdoc.get("promoted_redirect_url"):
+                return {
+                    "session_id": session_id,
+                    "provider": q_prov,
+                    "provider_label": q_lbl,
+                    "state": "promoted",
+                    "redirect_url": str(qdoc["promoted_redirect_url"]),
+                    "stalled": False,
+                    "join_url": "",
+                    "message": _safe_student_status_message("promoted"),
+                    "ended": False,
+                }
+            pos, total = get_queue_position(db, queue_id=session_id, scope=str(qdoc.get("scope") or ""))
+            return {
+                "session_id": session_id,
+                "provider": q_prov,
+                "provider_label": q_lbl,
+                "state": "queued",
+                "queue_position": pos,
+                "queue_total": total,
+                "stalled": False,
+                "join_url": "",
+                "message": _safe_student_status_message("queued", queue_position=pos),
+                "ended": False,
+            }
     provider = str((live or {}).get("mode") or "zoom").strip().lower()
     provider_label = _PROVIDER_LABELS.get(provider, "Meeting")
     sess_st = str((sess or {}).get("status") or "").strip().lower()
@@ -680,6 +957,60 @@ def _resolve_meeting_provider(db: Any, tenant_id: str, sched_info: Dict[str, Any
     return str(schedule.get("conferencing_provider") or org_settings.get("conferencing_provider") or "web_portal").strip().lower()
 
 
+@router.get("/zoom-sdk-bot", response_class=HTMLResponse)
+async def zoom_sdk_bot_runner_page(
+    tenant_id: str = Query(...),
+    username: str = Query(...),
+    session_id: str = Query(...),
+    token: str = Query(...),
+):
+    """Serve internal self-hosted Zoom Meeting SDK Client View runner page for bot-worker."""
+    if not verify_zoom_sdk_bot_token(tenant_id, username, session_id, token):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid or expired Zoom SDK bot token.")
+
+    db = get_db()
+    live = db.live_exams.find_one(
+        {"tenant_id": tenant_id, "username": username, "session_id": session_id},
+        {"_id": 0, "meeting_url": 1, "meeting_id": 1, "zoom_host_user_id": 1},
+    )
+    if not live:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Live interview session not found.")
+
+    mn, passcode = parse_zoom_meeting_credentials(
+        str(live.get("meeting_url") or ""),
+        str(live.get("meeting_id") or ""),
+    )
+    if not mn:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Zoom meeting number missing.")
+
+    eff = get_effective_settings()
+    join_as_host = bool(eff.get("zoom_bot_join_as_host", False))
+    zak = ""
+    role = 0
+    if join_as_host:
+        zak = await get_zoom_user_zak(str(live.get("zoom_host_user_id") or "me"))
+        role = 1 if zak else 0
+
+    sig_info = generate_meeting_sdk_signature(meeting_number=mn, role=role)
+    return HTMLResponse(
+        content=build_zoom_sdk_bot_html(
+            meeting_number=sig_info["meeting_number"],
+            passcode=passcode,
+            signature=sig_info["signature"],
+            sdk_key=sig_info["sdk_key"],
+            bot_name=str(eff.get("bot_name") or "AI Interviewer"),
+            role=role,
+            zak=zak,
+            use_local_lib=(resolve_zoom_sdk_dist_dir() is not None),
+        ),
+        headers={
+            # Enable crossOriginIsolated / SharedArrayBuffer so Zoom Meeting SDK screen-share & Gallery encoders initialize.
+            "Cross-Origin-Opener-Policy": "same-origin",
+            "Cross-Origin-Embedder-Policy": "credentialless",
+        },
+    )
+
+
 @router.get("/launch")
 async def launch_meeting_from_email(
     username: str = Query(...),
@@ -741,14 +1072,34 @@ async def launch_meeting_from_email(
 
     sched = resolve_student_timetable(db, tid, user)
     if not sched.get("can_take_exam"):
+        if sched.get("slot_state") == "no_timetable" and sched.get("schedule_selection_mode") == "student":
+            pub = get_public_base_url().rstrip("/")
+            reg_tok = quote(sign_face_page_token(tid, uname))
+            pick_url = f"{pub}/meetings/face-register-page?tenant_id={quote(tid)}&username={quote(uname)}&token={reg_tok}"
+            return _render_gate_page(
+                headline="Select Your Exam Mode & Time Slot",
+                message=sched.get("message") or "No timetable is selected, please select the timetable.",
+                candidate_name=disp,
+                username=uname,
+                tenant_id=tid,
+                badge="Slot Selection Pending",
+                badge_color="#f59e0b",
+                action_url=pick_url,
+                action_label=(
+                    "Choose Exam Mode & Book Slot"
+                    if user.get("face_registered")
+                    else "Register Face ID & Book Slot"
+                ),
+            )
+        is_missed = sched.get("slot_state") == "missed"
         return _render_gate_page(
-            headline="Outside Scheduled Window",
+            headline="Scheduled Slot Missed" if is_missed else "Outside Scheduled Window",
             message=sched.get("message") or "Please join during your scheduled interview window.",
             candidate_name=disp,
             username=uname,
             tenant_id=tid,
-            badge="Schedule Gate",
-            badge_color="#3b82f6",
+            badge="Slot Missed" if is_missed else "Schedule Gate",
+            badge_color="#ef4444" if is_missed else "#3b82f6",
         )
 
     if not user.get("face_registered"):
@@ -792,15 +1143,22 @@ async def launch_meeting_from_email(
     except HTTPException as exc:
         vp_q = f"&voice_pass={quote(voice_pass)}" if voice_pass else ""
         retry_url = f"/meetings/launch?tenant_id={quote(tid)}&username={quote(uname)}{vp_q}"
-        is_busy = exc.status_code == status.HTTP_409_CONFLICT
+        detail_str = str(exc.detail or "Please retry shortly or contact your administrator.")
+        low_detail = detail_str.lower()
+        is_late_missed = "10-minute" in low_detail or "missed" in low_detail or "another interview scheduled" in low_detail
+        is_busy = exc.status_code == status.HTTP_409_CONFLICT and not is_late_missed
         return _render_gate_page(
-            headline="Interview Room Currently Busy" if is_busy else "Unable to Launch Interview",
-            message=str(exc.detail or "Please retry shortly or contact your administrator."),
+            headline=(
+                "Scheduled Slot Missed"
+                if is_late_missed
+                else ("Interview Room Currently Busy" if is_busy else "Unable to Launch Interview")
+            ),
+            message=detail_str,
             candidate_name=disp,
             username=uname,
             tenant_id=tid,
-            badge="Room In Use" if is_busy else "Launch Error",
-            badge_color="#f59e0b" if is_busy else "#ef4444",
+            badge="Slot Missed" if is_late_missed else ("Room In Use" if is_busy else "Launch Error"),
+            badge_color="#ef4444" if is_late_missed else ("#f59e0b" if is_busy else "#ef4444"),
             action_url=retry_url if is_busy else "",
             action_label="Retry Joining Now" if is_busy else "",
             status_code=exc.status_code,
@@ -913,6 +1271,26 @@ _SESSION_ROOM_TEMPLATE = """<!doctype html>
 
     function applyState(data) {
       const state = String((data && data.state) || 'preparing');
+      if (state === 'promoted' && data.redirect_url) {
+        stopped = true;
+        if (pollTimer) clearInterval(pollTimer);
+        window.location.href = data.redirect_url;
+        return;
+      }
+
+      if (state === 'queued') {
+        const qPos = data.queue_position || 1;
+        headlineEl.textContent = 'Waiting in Interview Queue';
+        pRoom.className = 'pill active';
+        pRoom.textContent = '2. Queue #' + qPos;
+        statusMsg.className = 'status';
+        statusMsg.textContent = data.message || ('Queue position #' + qPos + '. Please keep this tab open...');
+        readyBox.style.display = 'none';
+        retryBox.style.display = 'none';
+        slowHint.style.display = 'none';
+        return;
+      }
+
       if (state === 'ready' || state === 'in_progress') {
         if (data.join_url) currentJoinUrl = data.join_url;
         slowHint.style.display = 'none';
@@ -1097,7 +1475,7 @@ async def get_meeting_session_status(
     session_id: str = Query(...),
     token: str = Query(...),
 ):
-    """Return candidate-safe room readiness & live technical interruption state for polling."""
+    """Return candidate-safe room readiness, queue promotion & live interruption state for polling."""
     db = get_db()
     tid = tenant_id.strip().lower()
     uname = username.strip()
@@ -1106,7 +1484,131 @@ async def get_meeting_session_status(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Organization inactive.")
     if not verify_session_room_token(tid, uname, sid, token):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid or expired session token.")
+
+    if sid.startswith("q_"):
+        qdoc = get_queue_entry(db, tenant_id=tid, username=uname, queue_id=sid)
+        if qdoc and qdoc.get("status") == "queued":
+            touch_queue_heartbeat(db, tenant_id=tid, username=uname, queue_id=sid)
+            scope = str(qdoc.get("scope") or "")
+            if is_candidate_head_of_queue(db, queue_id=sid, scope=scope):
+                user = db.users.find_one({"tenant_id": tid, "username": uname, "role": "student"}, {"_id": 0})
+                if user and not user.get("is_terminated") and user.get("face_registered"):
+                    effective = resolve_effective_student_settings(
+                        db, tid, group_id=user.get("group_id"), student_doc=user
+                    )
+                    sched = resolve_student_timetable(db, tid, user)
+                    attempts_taken = int(user.get("attempts_taken", 0))
+                    max_attempts = int(effective.get("max_attempts", user.get("max_attempts", 3)))
+                    if sched.get("can_take_exam") and attempts_taken < max_attempts:
+                        try:
+                            res = await prepare_and_dispatch_meeting(
+                                db=db,
+                                tenant_id=tid,
+                                username=uname,
+                                student_doc=user,
+                                effective=effective,
+                                sched_info=sched,
+                            )
+                            if not res.get("queued"):
+                                new_sid = str(res["session_id"])
+                                new_tok = sign_session_room_token(tid, uname, new_sid)
+                                redir = (
+                                    f"/meetings/session-room?tenant_id={quote(tid)}"
+                                    f"&username={quote(uname)}"
+                                    f"&session_id={quote(new_sid)}&token={quote(new_tok)}"
+                                )
+                                mark_candidate_promoted(
+                                    db,
+                                    tenant_id=tid,
+                                    username=uname,
+                                    queue_id=sid,
+                                    promoted_session_id=new_sid,
+                                    promoted_redirect_url=redir,
+                                )
+                        except HTTPException:
+                            pass
+
     return {"success": True, **build_meeting_session_state(db, tid, uname, sid)}
+
+
+@router.get("/slot-options")
+async def get_onboarding_slot_options(
+    tenant_id: str = Query(default="default"),
+    username: str = Query(...),
+    token: str = Query(...),
+    date: Optional[str] = Query(default=None),
+    provider: Optional[str] = Query(default=None),
+):
+    """Fetch configured exam modes and available slots for the onboarding Face+Slot page."""
+    tid = tenant_id.strip().lower()
+    uname = username.strip()
+    if not verify_face_page_token(tid, uname, token):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid or expired slot selection token.")
+    db = get_db()
+    if not is_tenant_active(db, tid):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Organization is currently inactive.")
+    user = db.users.find_one({"tenant_id": tid, "username": uname, "role": "student"}, {"_id": 0, "password_hash": 0})
+    if not user:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Student not found.")
+
+    sched = resolve_student_timetable(db, tid, user)
+    org_settings = get_org_exam_settings(db, tid)
+    tt = normalize_org_timetable(org_settings.get("org_timetable"))
+    modes = get_configured_student_modes(db, tid)
+    mode_ids = {m["id"] for m in modes}
+    chosen_provider = (provider or (modes[0]["id"] if modes else "web_portal")).strip()
+    if chosen_provider not in mode_ids:
+        chosen_provider = modes[0]["id"] if modes else "web_portal"
+
+    try:
+        from zoneinfo import ZoneInfo
+
+        tz = ZoneInfo(tt.get("timezone") or "Asia/Kolkata")
+    except Exception:
+        tz = timezone(timedelta(hours=5, minutes=30))
+    target_date = (date or "").strip() or datetime.now(tz).date().isoformat()
+    availability = get_available_slots_for_date(db, tid, chosen_provider, target_date)
+
+    return {
+        "success": True,
+        "schedule_selection_mode": sched.get("schedule_selection_mode", "admin"),
+        "slot_state": sched.get("slot_state", "no_timetable"),
+        "schedule": sched.get("schedule"),
+        "message": sched.get("message") or "",
+        "modes": modes,
+        "org_timetable": tt,
+        "availability": availability,
+    }
+
+
+@router.post("/book-slot")
+async def book_onboarding_slot(body: PageBookSlotPayload):
+    """Book a student's chosen exam mode & time slot directly after Face ID registration."""
+    tid = body.tenant_id.strip().lower()
+    uname = body.username.strip()
+    if not verify_face_page_token(tid, uname, body.token):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid or expired slot selection token.")
+    db = get_db()
+    if not is_tenant_active(db, tid):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Organization is currently inactive.")
+    user = db.users.find_one({"tenant_id": tid, "username": uname, "role": "student"}, {"_id": 0, "password_hash": 0})
+    if not user:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Student not found.")
+
+    doc = book_student_timetable_slot(
+        db,
+        tid,
+        user,
+        conferencing_provider=body.conferencing_provider,
+        start_time=body.start_time,
+        end_time=body.end_time,
+    )
+    return {
+        "success": True,
+        "schedule": doc,
+        "launch_url": f"/meetings/launch?tenant_id={quote(tid)}&username={quote(uname)}",
+        "portal_url": "/login",
+    }
 
 
 @router.get("/face-register-page", response_class=HTMLResponse)
@@ -1115,7 +1617,7 @@ async def mobile_face_register_page(
     tenant_id: str = Query(default="default"),
     token: Optional[str] = Query(default=None),
 ):
-    """Guided 3-angle Face ID registration page served over Ngrok HTTPS."""
+    """Guided 3-angle Face ID registration page served over Ngrok HTTPS (+ Step 2 Slot Booking when student mode)."""
     db = get_db()
     tid = tenant_id.strip().lower()
     uname = username.strip()
@@ -1137,7 +1639,8 @@ async def mobile_face_register_page(
     already = bool(user.get("face_registered") and len(user.get("face_descriptor") or []) == 128)
     launch_url = f"/meetings/launch?tenant_id={quote(tid)}&username={quote(uname)}"
     tok = (token or "").strip()
-    if not already and not verify_face_page_token(tid, uname, tok):
+    token_valid = verify_face_page_token(tid, uname, tok)
+    if not already and not token_valid:
         return _render_gate_page(
             headline="Face Registration Link Expired",
             message="This one-time Face Registration link is invalid or has expired. Launch your interview below to generate a fresh registration link.",
@@ -1151,17 +1654,30 @@ async def mobile_face_register_page(
             status_code=status.HTTP_403_FORBIDDEN,
         )
 
+    sched = resolve_student_timetable(db, tid, user)
+    needs_slot_pick = bool(
+        sched.get("schedule_selection_mode") == "student"
+        and sched.get("slot_state") == "no_timetable"
+        and token_valid
+    )
+    is_missed_slot = sched.get("slot_state") == "missed"
+    already_notice = (
+        "Your scheduled slot was missed. Please contact your company/organization."
+        if is_missed_slot
+        else "Your Face ID is already registered!"
+    )
+
     html_doc = f"""<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1.0" />
-  <title>Face ID Registration</title>
+  <title>Face ID &amp; Interview Setup</title>
   <script src="/face-lib/face-api.min.js"></script>
   <style>
     *{{box-sizing:border-box;}}
     body{{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:#0f172a;color:#f8fafc;margin:0;padding:20px;min-height:100vh;display:flex;align-items:center;justify-content:center;}}
-    .card{{width:100%;max-width:460px;background:#1e293b;border:1px solid #334155;border-radius:16px;padding:24px;text-align:center;box-shadow:0 20px 40px rgba(0,0,0,0.4);}}
+    .card{{width:100%;max-width:500px;background:#1e293b;border:1px solid #334155;border-radius:16px;padding:24px;text-align:center;box-shadow:0 20px 40px rgba(0,0,0,0.4);}}
     h1{{font-size:20px;margin:0 0 6px;}}
     .sub{{font-size:13px;color:#94a3b8;margin:0 0 16px;}}
     video{{width:100%;border-radius:12px;background:#020617;border:2px solid #334155;transform:scaleX(-1);max-height:300px;object-fit:cover;}}
@@ -1175,6 +1691,15 @@ async def mobile_face_register_page(
     .btn{{width:100%;padding:13px 18px;border:none;border-radius:10px;font-size:15px;font-weight:700;cursor:pointer;text-decoration:none;display:inline-block;}}
     .btn-primary{{background:#2563eb;color:#fff;}}
     .btn-success{{background:#10b981;color:#fff;margin-top:10px;}}
+    .slot-box{{text-align:left;margin-top:16px;padding:16px;border-radius:12px;background:#0f172a;border:1px solid #334155;}}
+    .slot-box label{{display:block;font-size:12px;font-weight:700;color:#cbd5e1;margin:10px 0 5px;}}
+    .slot-box select,.slot-box input[type=date],.slot-box input[type=time]{{width:100%;padding:10px 12px;border-radius:8px;border:1px solid #475569;background:#1e293b;color:#f8fafc;font-size:14px;}}
+    .slot-grid{{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px;max-height:240px;overflow-y:auto;}}
+    .slot-chip{{padding:9px 8px;border-radius:8px;border:1px solid #3b82f6;background:rgba(37,99,235,0.16);color:#e2e8f0;font-size:12px;font-weight:700;cursor:pointer;text-align:center;}}
+    .slot-chip.sel{{background:#2563eb;color:#fff;border-color:#93c5fd;}}
+    .slot-chip.full{{background:rgba(239,68,68,0.14);color:#fca5a5;border-color:rgba(239,68,68,0.35);cursor:not-allowed;}}
+    .slot-chip.past{{background:#1e293b;color:#64748b;border-color:#334155;cursor:not-allowed;}}
+    .time-row{{display:grid;grid-template-columns:1fr 1fr;gap:10px;}}
   </style>
 </head>
 <body>
@@ -1182,8 +1707,8 @@ async def mobile_face_register_page(
     <h1>One-Time Face Registration</h1>
     <p class="sub">{html.escape(disp)} (@{html.escape(uname)}) &middot; {html.escape(tid)}</p>
     <div id="alreadyBox" style="display:{'block' if already else 'none'};">
-      <div class="status ok">Your Face ID is already registered!</div>
-      <a href="{html.escape(launch_url)}" class="btn btn-success">Join Interview Now</a>
+      <div class="status {'err' if is_missed_slot else 'ok'}">{html.escape(already_notice)}</div>
+      {'' if (needs_slot_pick or is_missed_slot) else f'<a href="{html.escape(launch_url)}" class="btn btn-success">Join Interview Now</a>'}
     </div>
     <div id="regBox" style="display:{'none' if already else 'block'};">
       <div class="pills">
@@ -1198,7 +1723,39 @@ async def mobile_face_register_page(
     </div>
     <div id="doneBox" style="display:none;">
       <div class="status ok">Face Registered &amp; Liveness Verified!</div>
-      <a href="{html.escape(launch_url)}" class="btn btn-success">Join Interview Now</a>
+      {'' if (needs_slot_pick or is_missed_slot) else f'<a href="{html.escape(launch_url)}" class="btn btn-success">Join Interview Now</a>'}
+    </div>
+    <div id="slotStepBox" class="slot-box" style="display:none;">
+      <div style="font-size:15px;font-weight:700;color:#f8fafc;">Step 2: Choose Exam Mode &amp; Time Slot</div>
+      <div id="ttInfo" class="status" style="margin:10px 0 6px;font-size:12px;">Loading company timetable...</div>
+      <label for="modeSel">Interview Mode</label>
+      <select id="modeSel"></select>
+      <label for="dateSel">Interview Date (IST &mdash; max 15 days)</label>
+      <input id="dateSel" type="date" />
+      <div id="fixedSlotsWrap" style="display:none;">
+        <label>Select Available Slot</label>
+        <div id="slotsGrid" class="slot-grid"></div>
+      </div>
+      <div id="customTimeWrap" style="display:none;">
+        <div class="time-row">
+          <div>
+            <label for="startInp">Start Time (IST)</label>
+            <input id="startInp" type="time" />
+          </div>
+          <div>
+            <label for="endInp">End Time (IST)</label>
+            <input id="endInp" type="time" />
+          </div>
+        </div>
+        <div id="durHint" style="font-size:11px;color:#94a3b8;margin-top:6px;"></div>
+      </div>
+      <div id="slotErr" class="status err" style="display:none;"></div>
+      <button id="bookBtn" class="btn btn-primary" style="margin-top:14px;">Confirm &amp; Book Interview Slot</button>
+    </div>
+    <div id="bookedBox" style="display:none;margin-top:14px;">
+      <div id="bookedMsg" class="status ok">Interview slot confirmed!</div>
+      <a href="/login" class="btn btn-primary" style="margin-top:8px;">Open Student Portal</a>
+      <a href="{html.escape(launch_url)}" class="btn btn-success">Join / Launch Interview</a>
     </div>
   </div>
   <script>
@@ -1206,6 +1763,134 @@ async def mobile_face_register_page(
     const USERNAME = {uname!r};
     const TOKEN = {tok!r};
     const ALREADY = {'true' if already else 'false'};
+    const NEEDS_SLOT_PICK = {'true' if needs_slot_pick else 'false'};
+    const IS_MISSED_SLOT = {'true' if is_missed_slot else 'false'};
+    const slotStepBox = document.getElementById('slotStepBox');
+    const modeSel = document.getElementById('modeSel');
+    const dateSel = document.getElementById('dateSel');
+    const slotsGrid = document.getElementById('slotsGrid');
+    const fixedWrap = document.getElementById('fixedSlotsWrap');
+    const customWrap = document.getElementById('customTimeWrap');
+    const startInp = document.getElementById('startInp');
+    const endInp = document.getElementById('endInp');
+    const durHint = document.getElementById('durHint');
+    const ttInfo = document.getElementById('ttInfo');
+    const slotErr = document.getElementById('slotErr');
+    const bookBtn = document.getElementById('bookBtn');
+    let modesList = [];
+    let selectedSlot = null;
+    let currentAvail = null;
+
+    function showSlotErr(msg) {{
+      if (!msg) {{ slotErr.style.display = 'none'; slotErr.textContent = ''; return; }}
+      slotErr.textContent = msg; slotErr.style.display = 'block';
+    }}
+    async function loadSlotOptions(keepMode) {{
+      showSlotErr('');
+      selectedSlot = null;
+      const prov = keepMode ? (modeSel.value || '') : '';
+      const dStr = dateSel.value || '';
+      const q = new URLSearchParams({{ tenant_id: TENANT_ID, username: USERNAME, token: TOKEN }});
+      if (prov) q.set('provider', prov);
+      if (dStr) q.set('date', dStr);
+      const r = await fetch('/meetings/slot-options?' + q.toString());
+      const res = await r.json();
+      if (!r.ok) throw new Error(res.detail || 'Could not load slot options');
+      if (!keepMode) {{
+        modesList = res.modes || [];
+        modeSel.innerHTML = modesList.map(m => `<option value="${{m.id}}">${{m.label}}</option>`).join('');
+      }}
+      const av = res.availability || {{}};
+      currentAvail = av;
+      if (av.min_date) dateSel.min = av.min_date;
+      if (av.max_date) dateSel.max = av.max_date;
+      if (!dateSel.value && av.date) dateSel.value = av.date;
+      ttInfo.textContent = `Timetable: ${{av.window_start_label || av.window_start}} - ${{av.window_end_label || av.window_end}} (${{av.day_name || ''}})`;
+      if (av.unlimited) {{
+        fixedWrap.style.display = 'none';
+        if (!av.in_date_range || !av.is_working_day) {{
+          customWrap.style.display = 'none';
+          showSlotErr(av.message || 'Not available on selected date.');
+        }} else {{
+          customWrap.style.display = 'block';
+          startInp.value = startInp.value || av.window_start || '10:00';
+          const parts = (startInp.value || '10:00').split(':');
+          const eh = Math.min(23, (parseInt(parts[0], 10) || 10) + 1);
+          endInp.value = endInp.value || (String(eh).padStart(2, '0') + ':' + (parts[1] || '00'));
+          durHint.textContent = `Select any start & end between ${{av.window_start_label}} and ${{av.window_end_label}} (max ${{av.max_duration_minutes || 180}} mins).`;
+        }}
+      }} else {{
+        customWrap.style.display = 'none';
+        fixedWrap.style.display = 'block';
+        const slots = av.slots || [];
+        if (!slots.length) {{
+          slotsGrid.innerHTML = '';
+          showSlotErr(av.message || 'No fixed slots available on this date.');
+        }} else {{
+          slotsGrid.innerHTML = slots.map((s, idx) => {{
+            const cls = s.is_full ? 'full' : (s.is_past ? 'past' : '');
+            const tag = s.is_full ? 'Full' : (s.is_past ? 'Past' : 'Available');
+            const dis = (!s.available) ? 'disabled' : '';
+            return `<button type="button" class="slot-chip ${{cls}}" data-idx="${{idx}}" ${{dis}}>${{s.start_label}} - ${{s.end_label}}<br/><small>${{tag}}</small></button>`;
+          }}).join('');
+          slotsGrid.querySelectorAll('.slot-chip[data-idx]').forEach(btn => {{
+            btn.addEventListener('click', () => {{
+              const idx = parseInt(btn.getAttribute('data-idx'), 10);
+              const s = slots[idx];
+              if (!s || !s.available) return;
+              slotsGrid.querySelectorAll('.slot-chip').forEach(b => b.classList.remove('sel'));
+              btn.classList.add('sel');
+              selectedSlot = s;
+              showSlotErr('');
+            }});
+          }});
+        }}
+      }}
+    }}
+    async function openSlotPicker() {{
+      if (!NEEDS_SLOT_PICK || IS_MISSED_SLOT) return;
+      slotStepBox.style.display = 'block';
+      try {{ await loadSlotOptions(false); }} catch (e) {{ showSlotErr(e.message || String(e)); }}
+    }}
+    modeSel.addEventListener('change', () => loadSlotOptions(true).catch(e => showSlotErr(e.message || String(e))));
+    dateSel.addEventListener('change', () => loadSlotOptions(true).catch(e => showSlotErr(e.message || String(e))));
+    bookBtn.addEventListener('click', async () => {{
+      showSlotErr('');
+      const prov = modeSel.value || 'web_portal';
+      let startIso = '', endIso = '';
+      if (currentAvail && currentAvail.unlimited) {{
+        const dStr = dateSel.value;
+        if (!dStr || !startInp.value || !endInp.value) {{ showSlotErr('Please select date, start time, and end time.'); return; }}
+        startIso = `${{dStr}}T${{startInp.value}}:00+05:30`;
+        endIso = `${{dStr}}T${{endInp.value}}:00+05:30`;
+      }} else {{
+        if (!selectedSlot) {{ showSlotErr('Please click an available slot first.'); return; }}
+        startIso = selectedSlot.start_time;
+        endIso = selectedSlot.end_time;
+      }}
+      bookBtn.disabled = true;
+      try {{
+        const r = await fetch('/meetings/book-slot', {{
+          method: 'POST', headers: {{ 'Content-Type': 'application/json' }},
+          body: JSON.stringify({{ tenant_id: TENANT_ID, username: USERNAME, token: TOKEN, conferencing_provider: prov, start_time: startIso, end_time: endIso }})
+        }});
+        const res = await r.json();
+        if (!r.ok) {{
+          showSlotErr(res.detail || 'Could not book slot.');
+          if (r.status === 409) await loadSlotOptions(true);
+          return;
+        }}
+        slotStepBox.style.display = 'none';
+        document.getElementById('bookedBox').style.display = 'block';
+        const modeObj = modesList.find(m => m.id === prov);
+        document.getElementById('bookedMsg').textContent = `Booked! Mode: ${{(modeObj && modeObj.label) || prov}} on ${{dateSel.value}}.`;
+      }} catch (e) {{
+        showSlotErr(e.message || String(e));
+      }} finally {{
+        bookBtn.disabled = false;
+      }}
+    }});
+    if (ALREADY && NEEDS_SLOT_PICK) {{ openSlotPicker(); }}
     const video = document.getElementById('cam');
     const statusEl = document.getElementById('statusMsg');
     const manualBtn = document.getElementById('manualBtn');
@@ -1414,6 +2099,7 @@ async def mobile_face_register_page(
         if (video.srcObject) video.srcObject.getTracks().forEach(t => t.stop());
         document.getElementById('regBox').style.display = 'none';
         document.getElementById('doneBox').style.display = 'block';
+        openSlotPicker();
       }} catch (err) {{
         setStatus(err.message || String(err), 'err');
         retryBtn.style.display = 'inline-block';
@@ -2188,6 +2874,8 @@ async def handle_bot_callback(
         if bot_st in ("failed", "aborted", "unavailable"):
             upd["is_live"] = False
             release_bot_session_monitor(tid, uname, sid)
+            cancel_zoom_duration_guard(sid)
+            release_zoom_host_lock(db, session_id=sid)
             if sid:
                 refund_failed_attempt_if_eligible(
                     db,
@@ -2368,13 +3056,28 @@ async def handle_bot_callback(
         existing_sess = (
             db.exam_sessions.find_one(
                 {"tenant_id": tid, "username": uname, "session_id": sid},
-                {"_id": 0, "status": 1},
+                {
+                    "_id": 0,
+                    "status": 1,
+                    "ended_reason": 1,
+                    "meeting_id": 1,
+                    "is_auto_created": 1,
+                    "zoom_host_user_id": 1,
+                },
             )
             if sid
             else None
         )
         was_terminated = bool(existing_sess and existing_sess.get("status") == "terminated")
-        is_technical_exit = bot_status_final in ("failed", "no_show", "aborted", "unavailable") and not was_terminated
+        is_duration_cutoff = bool(
+            payload.get("duration_limit_ended")
+            or str((existing_sess or {}).get("ended_reason") or "").strip() == "time_limit_cutoff"
+        )
+        is_technical_exit = (
+            bot_status_final in ("failed", "no_show", "aborted", "unavailable")
+            and not was_terminated
+            and not is_duration_cutoff
+        )
         resolved_code = failure_code or (bot_status_final if is_technical_exit else "")
         resolved_reason = detail_msg or (f"Bot exited with status: {bot_status_final}" if is_technical_exit else "")
         end_exam_session(
@@ -2382,10 +3085,19 @@ async def handle_bot_callback(
             tenant_id=tid,
             username=uname,
             session_id=sid,
-            completed=(not is_technical_exit and not was_terminated),
+            completed=(is_duration_cutoff or (not is_technical_exit and not was_terminated)),
             termination_reason="",
+            ended_reason="time_limit_cutoff" if is_duration_cutoff else "",
         )
-        if sid and bot_status_final in ("failed", "aborted", "unavailable") and not answers and not was_terminated:
+        if existing_sess and existing_sess.get("is_auto_created") and existing_sess.get("meeting_id"):
+            background_tasks.add_task(end_zoom_meeting, str(existing_sess["meeting_id"]))
+        if (
+            sid
+            and bot_status_final in ("failed", "aborted", "unavailable")
+            and not answers
+            and not was_terminated
+            and not is_duration_cutoff
+        ):
             refund_failed_attempt_if_eligible(
                 db,
                 tid,

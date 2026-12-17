@@ -61,6 +61,7 @@ import { UiNumberInputComponent } from '../../../components/ui-number-input/ui-n
         </div>
 
         <div class="msg-err" *ngIf="err">{{ err }}</div>
+        <div class="warn-banner" *ngIf="groupZoomDurationWarning">{{ groupZoomDurationWarning }}</div>
         <div class="modal-actions">
           <button type="button" class="btn-secondary" *ngIf="hasCustomOverride" [disabled]="saving" (click)="resetToOrg()">
             Reset to Org Defaults
@@ -86,6 +87,7 @@ import { UiNumberInputComponent } from '../../../components/ui-number-input/ui-n
     .chips { display: flex; flex-wrap: wrap; gap: 8px; }
     .chip { padding: 5px 12px; border-radius: 999px; border: 1px solid var(--border-color); background: var(--bg-primary); color: var(--text-secondary); font-size: 0.82rem; font-weight: 600; cursor: pointer; &.selected { background: var(--accent); color: #fff; border-color: var(--accent); } }
     .msg-err { margin-bottom: 10px; padding: 10px; border-radius: 8px; background: rgba(239,68,68,0.14); color: var(--danger); font-size: 0.86rem; }
+    .warn-banner { margin-bottom: 10px; padding: 10px 12px; border-radius: 8px; background: rgba(245,158,11,0.12); border: 1px solid rgba(245,158,11,0.35); color: #f59e0b; font-size: 0.82rem; line-height: 1.4; }
     .modal-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
     .btn-primary { padding: 9px 16px; border: none; border-radius: 8px; background: var(--accent); color: #fff; font-weight: 600; cursor: pointer; }
     .btn-secondary { padding: 9px 14px; border: 1px solid var(--border-color); border-radius: 8px; background: var(--bg-primary); color: var(--text-primary); font-weight: 600; cursor: pointer; }
@@ -114,6 +116,12 @@ export class GroupSettingsModalComponent implements OnChanges {
   };
   saving = false;
   err = '';
+
+  get groupZoomDurationWarning(): string {
+    const totalMin = Math.round(((this.settings.total_questions || 10) * (this.settings.question_timer_sec || 300)) / 60);
+    if (totalMin <= 35) return '';
+    return `Estimated max exam time (${this.settings.total_questions} questions × ${this.settings.question_timer_sec}s ≈ ${totalMin} min) exceeds Zoom's 35-min meeting cap. For Zoom interviews, only displayed questions before 35 min are scored.`;
+  }
 
   get distError(): string {
     return getQuestionDistributionError(

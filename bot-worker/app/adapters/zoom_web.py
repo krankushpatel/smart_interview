@@ -117,7 +117,19 @@ class ZoomWebAdapter(BasePlatformAdapter):
             await asyncio.sleep(0.4)
         return False
 
+    async def _get_sdk_state(self) -> Optional[Dict[str, Any]]:
+        try:
+            state = await self.page.evaluate(
+                "() => (typeof window !== 'undefined' && window.__AI_ZOOM_SDK_BRIDGE__) ? window.__AI_ZOOM_SDK_BRIDGE__.getState() : null"
+            )
+            return state if isinstance(state, dict) else None
+        except Exception:
+            return None
+
     async def _is_in_waiting_room(self) -> bool:
+        sdk_state = await self._get_sdk_state()
+        if sdk_state is not None:
+            return bool(sdk_state.get("waitingRoom")) and not bool(sdk_state.get("joined"))
         return await self._any_body_phrase(
             (
                 "waiting room",
@@ -157,6 +169,8 @@ class ZoomWebAdapter(BasePlatformAdapter):
             ("leave and start", "host_conflict", "Zoom host account conflicted with another running meeting."),
             ("this meeting can't be joined", "join_failed", "Zoom reported that this meeting cannot be joined."),
             ("this meeting can\u2019t be joined", "join_failed", "Zoom reported that this meeting cannot be joined."),
+            ("automated bots aren't allowed", "captcha_blocked", "Zoom blocked automated web-client join; enable Official Zoom Meeting SDK (General App) in Super Admin."),
+            ("automated bots aren\u2019t allowed", "captcha_blocked", "Zoom blocked automated web-client join; enable Official Zoom Meeting SDK (General App) in Super Admin."),
             ("Only authenticated users can join", "auth_required", "Zoom meeting requires signed-in authenticated users."),
             ("Sign in to join", "auth_required", "Zoom meeting requires participant sign-in."),
             ("enter email, zoom mail or phone number", "auth_required", "Zoom redirected to Sign-In instead of joining the meeting."),
@@ -167,6 +181,32 @@ class ZoomWebAdapter(BasePlatformAdapter):
             ("verify you are human", "captcha_blocked", "Zoom triggered a human verification check."),
             ("i'm not a robot", "captcha_blocked", "Zoom triggered a reCAPTCHA verification check."),
         )
+        sdk_state = await self._get_sdk_state()
+        if sdk_state is not None:
+            blocked = str(sdk_state.get("blockedReason") or "").strip()
+            if blocked:
+                err_map = {
+                    "cross_account_restricted": (
+                        "cross_account_restricted",
+                        "Zoom Meeting SDK app must belong to the same Zoom account as the host (or be published on Zoom Marketplace).",
+                    ),
+                    "meeting_not_started": ("meeting_not_started", "Zoom meeting has not started yet."),
+                    "another_meeting_running": ("host_conflict", "Zoom host account is already hosting another active meeting."),
+                    "wrong_passcode": ("invalid_passcode", "Zoom meeting passcode was rejected."),
+                    "meeting_not_found": ("invalid_meeting", "Zoom meeting was not found."),
+                    "meeting_ended": ("meeting_ended", "Zoom meeting was already ended."),
+                    "invalid_sdk_credentials": (
+                        "invalid_sdk_credentials",
+                        "Zoom Meeting SDK Client ID/Secret or ZAK token is invalid.",
+                    ),
+                    "captcha_blocked": ("captcha_blocked", "Zoom triggered human verification."),
+                }
+                code, msg = err_map.get(
+                    blocked,
+                    ("join_failed", str(((sdk_state.get("lastError") or {}).get("errorMessage")) or blocked)),
+                )
+                self._set_join_error(code, msg)
+                return True
         if await self._match_blocker_phrases(fatal_phrases, frames=self._candidate_frames()):
             return True
         if self._is_signin_url():
@@ -284,10 +324,74 @@ class ZoomWebAdapter(BasePlatformAdapter):
                     continue
         return False
 
+    async def _click_sdk_preview_join_if_visible(self) -> bool:
+        """Zoom Meeting SDK v6.x displays an in-SDK Mute/Video/Join preview bar before entering."""
+        for sel in (
+            "button.preview-join-button",
+            "#joinBtn",
+            'button.zm-btn:has-text("Join")',
+            'button[aria-label="Join" i]',
+        ):
+            for frame in self._candidate_frames():
+                try:
+                    loc = frame.locator(sel).first
+                    if await loc.is_visible(timeout=250) and await loc.is_enabled(timeout=250):
+                        await loc.click(timeout=2000)
+                        log.info("[zoom] Clicked Zoom Meeting SDK preview Join button (%s).", sel)
+                        return True
+                except Exception:
+                    continue
+        return False
+
+    async def _wait_for_sdk_call_entry(self, timeout_sec: int = 180) -> bool:
+        deadline = asyncio.get_running_loop().time() + max(1, int(timeout_sec))
+        preview_clicked = False
+        while asyncio.get_running_loop().time() < deadline:
+            if self._is_aborted():
+                self._set_join_error("aborted", "Aborted while waiting to enter meeting.")
+                return False
+            if await self.is_in_call():
+                return True
+            if await self._check_join_blocked():
+                return False
+            if not preview_clicked and await self._click_sdk_preview_join_if_visible():
+                preview_clicked = True
+                await asyncio.sleep(0.6)
+                continue
+            await asyncio.sleep(1.0)
+        if not self.last_join_error:
+            self._set_join_error(
+                "lobby_timeout",
+                f"Bot timed out waiting to be admitted into {self.platform_name} meeting ({timeout_sec}s).",
+            )
+        return False
+
     async def join(self, meeting_url: str, bot_name: Optional[str] = None, lobby_timeout_sec: int = 180) -> bool:
         self.bot_name = (bot_name or self.worker.config.bot_name or "AI Interviewer").strip()
         self.last_join_error = ""
         self.last_join_error_code = ""
+        if "/meetings/zoom-sdk-bot" in (meeting_url or "").lower():
+            await self.worker.open_url(meeting_url)
+            if not await self._wait_for_sdk_call_entry(timeout_sec=lobby_timeout_sec):
+                return False
+            try:
+                await self.page.evaluate(
+                    "() => window.__AI_ZOOM_SDK_BRIDGE__ && window.__AI_ZOOM_SDK_BRIDGE__.ensureMediaJoined()"
+                )
+            except Exception:
+                pass
+            await asyncio.sleep(0.8)
+            for frame in self._candidate_frames():
+                if await self._click_first(
+                    ['button.join-audio-by-voip__join-btn', 'button:has-text("Join Audio by Computer")', 'button:has-text("Got it")'],
+                    frame=frame,
+                    timeout_ms=1200,
+                ):
+                    break
+            await self.set_mic_muted(True)
+            await self.open_chat()
+            return True
+
         web_url = to_zoom_web_client_url(meeting_url, bot_name=self.bot_name)
         is_host = "/start" in web_url or "zak=" in web_url
         await self.worker.open_url(web_url)
@@ -369,6 +473,16 @@ class ZoomWebAdapter(BasePlatformAdapter):
         return True
 
     async def is_in_call(self) -> bool:
+        sdk_state = await self._get_sdk_state()
+        if sdk_state is not None:
+            if sdk_state.get("disconnected") or sdk_state.get("hostEnded") or sdk_state.get("removed"):
+                return False
+            if sdk_state.get("waitingRoom"):
+                return False
+            if sdk_state.get("joined"):
+                return True
+            if not sdk_state.get("sdkReady") or "/meetings/zoom-sdk-bot" in (self.page.url or "").lower():
+                return False
         if self._is_signin_url():
             return False
         if await self._is_in_waiting_room():
@@ -423,6 +537,18 @@ class ZoomWebAdapter(BasePlatformAdapter):
         return False
 
     async def send_chat(self, text: str) -> bool:
+        sdk_state = await self._get_sdk_state()
+        if sdk_state is not None and sdk_state.get("joined"):
+            try:
+                res = await self.page.evaluate(
+                    "(msg) => window.__AI_ZOOM_SDK_BRIDGE__ ? window.__AI_ZOOM_SDK_BRIDGE__.sendChat(msg) : null",
+                    text,
+                )
+                if isinstance(res, dict) and res.get("ok"):
+                    self._record_sent_message(text)
+                    return True
+            except Exception:
+                pass
         await self.open_chat()
         sels = ['.ProseMirror[contenteditable="true"]', '.tiptap[contenteditable="true"]', 'div[contenteditable="true"][aria-label*="message" i]', 'div[contenteditable="true"][role="textbox"]', 'textarea[placeholder*="Type message" i]', 'div[contenteditable="true"]']
         btns = ['button.chat-rtf-box__send', 'button[aria-label="send" i]', 'button[aria-label*="Send" i]', 'button[data-testid="send-chat"]']
@@ -432,6 +558,28 @@ class ZoomWebAdapter(BasePlatformAdapter):
         return False
 
     async def read_new_messages(self) -> List[ChatMessage]:
+        sdk_state = await self._get_sdk_state()
+        if sdk_state is not None:
+            try:
+                sdk_items = await self.page.evaluate(
+                    "() => window.__AI_ZOOM_SDK_BRIDGE__ ? window.__AI_ZOOM_SDK_BRIDGE__.drainIncomingChats() : []"
+                )
+                if isinstance(sdk_items, list) and sdk_items:
+                    raw = [
+                        {
+                            "id": str(item.get("id") or ""),
+                            "sender": str(item.get("sender") or "Candidate").strip(),
+                            "text": str(item.get("text") or "").strip(),
+                        }
+                        for item in sdk_items
+                        if isinstance(item, dict) and str(item.get("text") or "").strip()
+                    ]
+                    if raw:
+                        return self._filter_new_messages(raw)
+                if "/meetings/zoom-sdk-bot" in (self.page.url or "").lower():
+                    return []
+            except Exception:
+                pass
         for frame in self._candidate_frames():
             try:
                 raw_items = await frame.evaluate("""() => {
@@ -459,7 +607,8 @@ class ZoomWebAdapter(BasePlatformAdapter):
             await self.page.mouse.move(640, 680)
         except Exception:
             pass
-        # Click the outer Zoom wrapper <div feature-type="share"> first because inner button has pointer-events: none in Zoom 7.x
+        is_sdk_runner = "/meetings/zoom-sdk-bot" in (self.page.url or "").lower()
+        # Click the outer Zoom wrapper <div feature-type="share"> first on web client because inner button can have pointer-events: none
         share_btns = [
             'div[feature-type="share"]',
             'div.sharing-entry-button-container',
@@ -478,23 +627,52 @@ class ZoomWebAdapter(BasePlatformAdapter):
             '[role="button"]:has-text("Screen")',
         ]
         for frame in self._candidate_frames():
-            await self._click_first(['button:has-text("Got it")'], frame=frame, timeout_ms=250)
-            try:
-                share_disabled = await frame.evaluate(
-                    "() => !!document.querySelector('div[feature-type=\"share\"] .footer-button--disable, #sharing-entry-button-container-dropdown.footer-button--disable')"
-                )
-                if share_disabled is True:
-                    log.info("[zoom] Screen share is currently disabled by meeting host policy; skipping share click.")
-                    return False
-            except Exception:
-                pass
+            await self._click_first(['button:has-text("Got it")', 'button.whiteboard-window__close'], frame=frame, timeout_ms=250)
+            share_disabled = False
+            wait_checks = 6 if is_sdk_runner else 1
+            for chk in range(wait_checks):
+                try:
+                    share_disabled = bool(
+                        await frame.evaluate(
+                            "() => !!document.querySelector('div[feature-type=\"share\"] .footer-button--disable, #sharing-entry-button-container-dropdown.footer-button--disable')"
+                        )
+                    )
+                except Exception:
+                    share_disabled = False
+                if not share_disabled or chk == wait_checks - 1:
+                    break
+                await asyncio.sleep(0.5)
+            if share_disabled:
+                log.info("[zoom] Screen share is currently disabled by meeting host policy; skipping share click.")
+                return False
+
+            if is_sdk_runner:
+                try:
+                    sdk_clicked = bool(
+                        await frame.evaluate(
+                            """() => {
+                                const btn = document.querySelector('#sharing-entry-button-container-dropdown button, div[feature-type="share"] button[aria-label*="Share" i], button[aria-label="Share" i]');
+                                if (!btn || btn.offsetParent === null) return false;
+                                btn.click();
+                                return true;
+                            }"""
+                        )
+                    )
+                except Exception:
+                    sdk_clicked = False
+                if sdk_clicked:
+                    await asyncio.sleep(0.4)
+                    if await self.worker.wait_for_screen_share(timeout_sec=2.5):
+                        log.info("[zoom] Screen share started cleanly via Zoom SDK toggle.")
+                        return True
+
             clicked = await self._click_first(share_btns, frame=frame, timeout_ms=700)
             if not clicked:
                 try:
                     clicked = bool(
                         await frame.evaluate(
                             """() => {
-                                const el = document.querySelector('div[feature-type="share"], div.sharing-entry-button-container, button[aria-label="Share" i], button[aria-label*="Share Screen" i]');
+                                const el = document.querySelector('#sharing-entry-button-container-dropdown button, div[feature-type="share"] button, div[feature-type="share"], div.sharing-entry-button-container, button[aria-label="Share" i], button[aria-label*="Share Screen" i]');
                                 if (!el || el.offsetParent === null) return false;
                                 if (el.querySelector && el.querySelector('.footer-button--disable')) return false;
                                 el.click();
@@ -514,14 +692,36 @@ class ZoomWebAdapter(BasePlatformAdapter):
                 await self._click_first(['button:has-text("OK")', 'button:has-text("Close")'], frame=frame, timeout_ms=700)
                 return False
             if await self.worker.wait_for_screen_share(timeout_sec=1.5):
+                log.info("[zoom] Screen share started cleanly.")
                 return True
             for c_frame in self._candidate_frames():
                 await self._click_first(confirm_sels, frame=c_frame, timeout_ms=700)
             if await self.worker.wait_for_screen_share(timeout_sec=2.0):
+                log.info("[zoom] Screen share started cleanly after confirmation click.")
                 return True
+        sdk_state = await self._get_sdk_state()
+        if sdk_state is not None and sdk_state.get("joined"):
+            try:
+                res = await self.page.evaluate(
+                    "() => window.__AI_ZOOM_SDK_BRIDGE__ ? window.__AI_ZOOM_SDK_BRIDGE__.startScreenShare() : null"
+                )
+                if isinstance(res, dict) and res.get("ok") and await self.worker.wait_for_screen_share(timeout_sec=2.0):
+                    return True
+            except Exception:
+                pass
         return False
 
     async def get_participant_count(self) -> Optional[int]:
+        sdk_state = await self._get_sdk_state()
+        if sdk_state is not None and sdk_state.get("joined"):
+            try:
+                attendees = await self.page.evaluate(
+                    "() => window.__AI_ZOOM_SDK_BRIDGE__ ? window.__AI_ZOOM_SDK_BRIDGE__.refreshAttendees(true) : []"
+                )
+                if isinstance(attendees, list) and len(attendees) > 0:
+                    return len(attendees)
+            except Exception:
+                pass
         sels = [
             ".footer-button__number-counter",
             'span[class*="number-counter"]',
@@ -545,6 +745,10 @@ class ZoomWebAdapter(BasePlatformAdapter):
         return None
 
     async def has_everyone_else_left(self) -> bool:
+        sdk_state = await self._get_sdk_state()
+        if sdk_state is not None:
+            if sdk_state.get("hostEnded") or sdk_state.get("removed") or sdk_state.get("disconnected"):
+                return True
         for frame in self._candidate_frames():
             if await self._any_visible(
                 [
@@ -559,12 +763,32 @@ class ZoomWebAdapter(BasePlatformAdapter):
         return False
 
     async def admit_waiting_participants(self) -> bool:
+        sdk_state = await self._get_sdk_state()
+        if sdk_state is not None and sdk_state.get("joined"):
+            try:
+                res = await self.page.evaluate(
+                    "() => window.__AI_ZOOM_SDK_BRIDGE__ ? window.__AI_ZOOM_SDK_BRIDGE__.admitAll() : null"
+                )
+                if isinstance(res, dict) and res.get("ok"):
+                    return True
+            except Exception:
+                pass
         for frame in self._candidate_frames():
             if await self._click_first(['button:has-text("Admit all")', 'button:has-text("Admit")'], frame=frame, timeout_ms=400):
                 return True
         return False
 
     async def leave(self) -> None:
+        sdk_state = await self._get_sdk_state()
+        if sdk_state is not None:
+            try:
+                await self.page.evaluate(
+                    "() => window.__AI_ZOOM_SDK_BRIDGE__ ? window.__AI_ZOOM_SDK_BRIDGE__.leave() : null"
+                )
+                await asyncio.sleep(0.4)
+                return
+            except Exception:
+                pass
         try:
             await self.page.mouse.move(640, 680)
         except Exception:

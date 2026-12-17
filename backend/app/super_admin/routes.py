@@ -22,7 +22,9 @@ from app.services.media_utils import remove_upload_file, save_validated_avatar
 from app.services.meeting_service import (
     exchange_google_meet_access_token,
     exchange_teams_access_token,
+    release_stale_zoom_host_locks,
     stop_bot_worker_session,
+    sync_existing_zoom_users,
     test_google_meet_bot_session_via_worker,
 )
 from app.services.platform_settings import (
@@ -34,6 +36,8 @@ from app.services.platform_settings import (
     get_google_meet_storage_state_by_id,
     mask_google_meet_bot_sessions,
     mask_platform_settings,
+    resolve_secret_override,
+    reveal_platform_secret,
     save_platform_settings,
 )
 
@@ -650,6 +654,12 @@ async def get_settings():
     }
 
 
+@router.get("/settings/secret-reveal/{secret_key}")
+async def reveal_setting_secret(secret_key: str):
+    """Return one saved secret value for an authenticated Super Admin clicking Reveal."""
+    return {"success": True, **reveal_platform_secret(secret_key)}
+
+
 @router.put("/settings")
 async def update_settings(
     body: PlatformSettingsPayload,
@@ -758,7 +768,7 @@ async def test_smtp_settings(body: SmtpTestPayload):
     from app.services.email_service import test_smtp_connection
 
     eff = get_effective_settings()
-    pwd = body.smtp_password.strip() or str(eff.get("smtp_password") or "").strip()
+    pwd = resolve_secret_override(body.smtp_password, eff.get("smtp_password"))
     if len(pwd) < 2:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="SMTP password is not configured.")
     try:
@@ -811,7 +821,7 @@ async def get_ngrok_status():
 async def test_zoom_connection(body: ZoomTestPayload):
     """Verify Zoom Server-to-Server OAuth credentials."""
     eff = get_effective_settings()
-    secret = body.zoom_client_secret.strip() or str(eff.get("zoom_client_secret") or "").strip()
+    secret = resolve_secret_override(body.zoom_client_secret, eff.get("zoom_client_secret"))
     if len(secret) < 2:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Zoom Client Secret is not configured.")
     try:
@@ -831,12 +841,60 @@ async def test_zoom_connection(body: ZoomTestPayload):
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=f"Zoom connection error: {exc}")
 
 
+@router.get("/zoom/hosts")
+async def list_zoom_hosts_pool():
+    """Return current Zoom host pool status, lock states, and 24-hour meeting quotas."""
+    db = get_db()
+    release_stale_zoom_host_locks(db)
+    hosts_col = getattr(db, "zoom_hosts", None)
+    rows: List[Dict[str, Any]] = []
+    if hosts_col is not None:
+        for doc in hosts_col.find({}, {"_id": 0}):
+            locked_dt = doc.get("locked_at")
+            rows.append(
+                {
+                    "zoom_user_id": doc.get("zoom_user_id") or "",
+                    "email": doc.get("email") or "",
+                    "user_type": int(doc.get("user_type") or 1),
+                    "is_active": bool(doc.get("is_active", True)),
+                    "is_in_use": bool(doc.get("is_in_use", False)),
+                    "locked_at": locked_dt.isoformat() if isinstance(locked_dt, datetime) else (str(locked_dt) if locked_dt else None),
+                    "daily_meetings_created": int(doc.get("daily_meetings_created") or 0),
+                    "source": doc.get("source") or "synced",
+                }
+            )
+    rows.sort(key=lambda r: (0 if r["is_in_use"] else 1, r["daily_meetings_created"], r["email"]))
+    in_use_cnt = sum(1 for r in rows if r["is_in_use"])
+    return {
+        "success": True,
+        "total": len(rows),
+        "in_use": in_use_cnt,
+        "free": len(rows) - in_use_cnt,
+        "hosts": rows,
+    }
+
+
+@router.post("/zoom/sync-hosts")
+async def sync_zoom_hosts_endpoint():
+    """Import active Zoom account users into db.zoom_hosts via GET /v2/users."""
+    db = get_db()
+    try:
+        res = await sync_existing_zoom_users(db)
+        return {
+            "success": True,
+            "message": f"Synced {res['synced']} active Zoom user(s) ({res['total_hosts']} total in pool).",
+            **res,
+        }
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Zoom user sync failed: {exc}")
+
+
 @router.post("/google-meet/test")
 async def test_google_meet_connection(body: GoogleMeetTestPayload):
     """Verify Google Workspace Meet REST OAuth credentials."""
     eff = get_effective_settings()
-    secret = body.google_meet_client_secret.strip() or str(eff.get("google_meet_client_secret") or "").strip()
-    refresh_tok = body.google_meet_refresh_token.strip() or str(eff.get("google_meet_refresh_token") or "").strip()
+    secret = resolve_secret_override(body.google_meet_client_secret, eff.get("google_meet_client_secret"))
+    refresh_tok = resolve_secret_override(body.google_meet_refresh_token, eff.get("google_meet_refresh_token"))
     if len(secret) < 2:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Google Meet Client Secret is not configured.")
     if len(refresh_tok) < 5:
@@ -926,7 +984,7 @@ async def test_google_meet_bot_session_endpoint(
 async def test_teams_connection(body: TeamsTestPayload):
     """Verify Microsoft Entra ID client-credentials & Graph token for Microsoft Teams Auto-Create."""
     eff = get_effective_settings()
-    secret = body.teams_client_secret.strip() or str(eff.get("teams_client_secret") or "").strip()
+    secret = resolve_secret_override(body.teams_client_secret, eff.get("teams_client_secret"))
     organizer_id = body.teams_organizer_user_id.strip() or str(eff.get("teams_organizer_user_id") or "").strip()
     if len(secret) < 4:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Teams Client Secret is not configured.")

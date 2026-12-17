@@ -11,7 +11,12 @@ from app.auth.dependencies import is_tenant_active
 from app.realtime.admin_ws_manager import admin_ws_manager
 from app.realtime.screen_manager import screen_manager
 from app.services.settings_resolver import resolve_effective_student_settings
-from app.services.timetable_service import resolve_student_timetable
+from app.services.timetable_service import (
+    check_and_reserve_late_join,
+    consume_student_slot_on_attempt_end,
+    resolve_student_timetable,
+    restore_student_slot_on_refund,
+)
 
 
 def start_exam_session(
@@ -24,6 +29,8 @@ def start_exam_session(
     meeting_id: str = "",
     room_key: str = "",
     is_auto_created: bool = False,
+    zoom_host_user_id: str = "",
+    assigned_questions: Optional[list] = None,
 ) -> Dict[str, Any]:
     """Verify eligibility, increment attempts_taken, and register active live_exams + exam_sessions rows."""
     if not is_tenant_active(db, tenant_id):
@@ -43,6 +50,15 @@ def start_exam_session(
     sched = resolve_student_timetable(db, tenant_id, user)
     if not sched.get("can_take_exam"):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=sched.get("message") or "Outside scheduled exam window.")
+
+    late_res = check_and_reserve_late_join(db, tenant_id, user, sched)
+    if not late_res.get("allowed"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=late_res.get("message") or "Late arrival window expired because another interview is scheduled next.",
+        )
+    if late_res.get("schedule"):
+        sched = {**sched, "schedule": late_res["schedule"]}
 
     attempts_taken = int(user.get("attempts_taken", 0))
     max_attempts = int(effective.get("max_attempts", user.get("max_attempts", 3)))
@@ -97,17 +113,29 @@ def start_exam_session(
     )
     session_id = f"sess_{uuid.uuid4().hex[:12]}"
 
+    compact_assigned = [
+        {
+            "question_id": int(q.get("question_id")),
+            "question": str(q.get("question") or ""),
+            "category": str(q.get("category") or "General"),
+        }
+        for q in (assigned_questions or [])
+        if isinstance(q, dict) and q.get("question_id") is not None
+    ]
+
     session_doc = {
         "tenant_id": tenant_id,
         "username": username,
         "session_id": session_id,
         "attempt_number": new_attempt,
         "total_questions": total_questions,
+        "assigned_questions": compact_assigned,
         "status": "started",
         "meeting_url": meeting_url,
         "meeting_id": meeting_id,
         "room_key": room_key,
         "is_auto_created": is_auto_created,
+        "zoom_host_user_id": zoom_host_user_id,
         "attempt_refunded": False,
         "voice_embedding": user.get("voice_embedding") or [],
         "started_at": now,
@@ -126,6 +154,7 @@ def start_exam_session(
         "meeting_id": meeting_id,
         "room_key": room_key,
         "is_auto_created": is_auto_created,
+        "zoom_host_user_id": zoom_host_user_id,
         "question_index": 1,
         "answered_count": 0,
         "total_questions": max(1, total_questions),
@@ -256,25 +285,42 @@ def end_exam_session(
     *,
     log_detail: str = "",
     notify_admin: bool = True,
+    ended_reason: str = "",
 ) -> Dict[str, Any]:
     """Finalize exam_sessions, close live_exams entry, and mark termination if applicable."""
     now = datetime.now(timezone.utc).isoformat()
     existing = db.exam_sessions.find_one(
         {"tenant_id": tenant_id, "username": username, "session_id": session_id},
-        {"_id": 0, "status": 1, "ended_at": 1},
+        {"_id": 0, "status": 1, "ended_at": 1, "zoom_host_user_id": 1, "meeting_id": 1},
     )
+    host_to_release = str((existing or {}).get("zoom_host_user_id") or "").strip()
+    if not host_to_release and getattr(db, "live_exams", None) is not None:
+        live_ref = db.live_exams.find_one(
+            {"tenant_id": tenant_id, "username": username, "session_id": session_id},
+            {"_id": 0, "zoom_host_user_id": 1},
+        )
+        host_to_release = str((live_ref or {}).get("zoom_host_user_id") or "").strip()
+
+    from app.services.meeting_service import cancel_zoom_duration_guard, release_zoom_host_lock
+
+    cancel_zoom_duration_guard(session_id)
+
     if existing and existing.get("status") in _FINAL_SESSION_STATUSES:
         cur_status = str(existing["status"])
         db.live_exams.update_many(
             {"tenant_id": tenant_id, "username": username, "session_id": session_id, "is_live": True},
             {"$set": {"is_live": False, "status": cur_status, "updated_at": now}},
         )
+        release_zoom_host_lock(db, host_user_id=host_to_release, session_id=session_id)
         screen_manager.clear_user_frames(tenant_id, username)
         if notify_admin:
             admin_ws_manager.schedule_broadcast(db, tenant_id)
         return {"status": cur_status, "ended_at": existing.get("ended_at") or now, "already_ended": True}
 
     final_status = "completed" if completed else ("terminated" if termination_reason else "abandoned")
+    resolved_ended_reason = (ended_reason or "").strip() or (
+        "completed" if completed else ("terminated" if termination_reason else "early_exit")
+    )
 
     if existing is not None:
         claimed = db.exam_sessions.find_one_and_update(
@@ -284,7 +330,14 @@ def end_exam_session(
                 "session_id": session_id,
                 "status": existing.get("status"),
             },
-            {"$set": {"status": final_status, "ended_at": now, "termination_reason": termination_reason}},
+            {
+                "$set": {
+                    "status": final_status,
+                    "ended_at": now,
+                    "termination_reason": termination_reason,
+                    "ended_reason": resolved_ended_reason,
+                }
+            },
         )
         if not claimed:
             latest = db.exam_sessions.find_one(
@@ -296,6 +349,7 @@ def end_exam_session(
                 {"tenant_id": tenant_id, "username": username, "session_id": session_id, "is_live": True},
                 {"$set": {"is_live": False, "status": cur_status, "updated_at": now}},
             )
+            release_zoom_host_lock(db, host_user_id=host_to_release, session_id=session_id)
             screen_manager.clear_user_frames(tenant_id, username)
             if notify_admin:
                 admin_ws_manager.schedule_broadcast(db, tenant_id)
@@ -303,12 +357,21 @@ def end_exam_session(
     else:
         db.exam_sessions.update_one(
             {"tenant_id": tenant_id, "username": username, "session_id": session_id},
-            {"$set": {"status": final_status, "ended_at": now, "termination_reason": termination_reason}},
+            {
+                "$set": {
+                    "status": final_status,
+                    "ended_at": now,
+                    "termination_reason": termination_reason,
+                    "ended_reason": resolved_ended_reason,
+                }
+            },
         )
     db.live_exams.update_many(
         {"tenant_id": tenant_id, "username": username, "session_id": session_id},
         {"$set": {"is_live": False, "status": final_status, "updated_at": now}},
     )
+    release_zoom_host_lock(db, host_user_id=host_to_release, session_id=session_id)
+    consume_student_slot_on_attempt_end(db, tenant_id, username, session_id=session_id)
     screen_manager.clear_user_frames(tenant_id, username)
     if termination_reason:
         db.users.update_one(
@@ -538,6 +601,7 @@ def refund_failed_attempt_if_eligible(
         {"tenant_id": tenant_id, "username": username, "role": "student", "attempts_taken": {"$gt": 0}},
         {"$inc": {"attempts_taken": -1}},
     )
+    restore_student_slot_on_refund(db, tenant_id, username, session_id=sid)
     db.session_logs.insert_one(
         {
             "tenant_id": tenant_id,

@@ -14,6 +14,7 @@ import { ExamRunnerComponent } from './exam-runner.component';
 
 type PortalStep =
   | 'loading'
+  | 'book-slot'
   | 'blocked'
   | 'instructions'
   | 'face-register'
@@ -73,6 +74,19 @@ export class StudentPage implements OnInit, OnDestroy {
   meetingRoomState: 'preparing' | 'ready' | 'in_progress' | 'completed' | 'terminated' | 'failed' = 'preparing';
   meetingRoomNotice = '';
 
+  // Self-service slot booking state
+  slotModes: any[] = [];
+  selectedBookingMode = 'web_portal';
+  bookingDate = '';
+  bookingStartTime = '10:00';
+  bookingEndTime = '11:00';
+  selectedExclusiveSlot: any = null;
+  slotAvailability: any = null;
+  orgTimetableInfo: any = null;
+  slotLoading = false;
+  slotError = '';
+  slotSuccessMsg = '';
+
   private activeStream: MediaStream | null = null;
   private meetingStream: MediaStream | null = null;
   private meetingNoticeSub?: Subscription;
@@ -110,12 +124,12 @@ export class StudentPage implements OnInit, OnDestroy {
 
   get providerLabel(): string {
     const map: Record<string, string> = {
-      web_portal: 'Web Portal',
+      web_portal: 'Chrome (Web Portal)',
       zoom: 'Zoom Meeting',
       google_meet: 'Google Meet',
       teams: 'Microsoft Teams',
     };
-    return map[this.scheduledProvider] || 'Web Portal';
+    return map[this.scheduledProvider] || 'Chrome (Web Portal)';
   }
 
   get studentName(): string {
@@ -144,14 +158,130 @@ export class StudentPage implements OnInit, OnDestroy {
     this.activeSessionId = '';
     this.stopMeetingCompanion();
     this.step = 'loading';
+    this.slotSuccessMsg = '';
     try {
       this.statusData = await this.studentService.getExamStatus();
       this.faceRegistered = Boolean(this.statusData.face_registered);
-      this.step = this.statusData.is_eligible ? 'instructions' : 'blocked';
+      if (this.statusData.needs_slot_selection) {
+        this.step = 'book-slot';
+        await this.initSlotBooking();
+      } else {
+        this.step = this.statusData.is_eligible ? 'instructions' : 'blocked';
+      }
     } catch {
       this.statusData = { block_reason: 'Could not verify exam eligibility. Please log in again.', attempts_taken: 0, max_attempts: 0 };
       this.step = 'blocked';
     }
+  }
+
+  async initSlotBooking(): Promise<void> {
+    this.slotLoading = true;
+    this.slotError = '';
+    this.selectedExclusiveSlot = null;
+    try {
+      const res = await this.studentService.getSlotOptions();
+      this.slotModes = res.modes || [];
+      this.orgTimetableInfo = res.org_timetable || null;
+      this.slotAvailability = res.availability || null;
+      if (this.slotModes.length && !this.slotModes.some((m: any) => m.id === this.selectedBookingMode)) {
+        this.selectedBookingMode = this.slotModes[0].id;
+      }
+      if (this.slotAvailability?.date) {
+        this.bookingDate = this.slotAvailability.date;
+      }
+      if (this.slotAvailability?.window_start) {
+        this.bookingStartTime = this.slotAvailability.window_start;
+        const [h, m] = String(this.bookingStartTime).split(':').map((n: string) => parseInt(n, 10) || 0);
+        const eh = Math.min(23, h + 1);
+        this.bookingEndTime = `${String(eh).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+      }
+    } catch (e: any) {
+      this.slotError = e?.error?.detail || 'Could not load available interview slots.';
+    } finally {
+      this.slotLoading = false;
+    }
+  }
+
+  async refreshSlotAvailability(): Promise<void> {
+    this.slotLoading = true;
+    this.slotError = '';
+    this.selectedExclusiveSlot = null;
+    try {
+      const res = await this.studentService.getSlotOptions({
+        date: this.bookingDate || undefined,
+        provider: this.selectedBookingMode || 'web_portal',
+      });
+      this.slotModes = res.modes || this.slotModes;
+      this.orgTimetableInfo = res.org_timetable || this.orgTimetableInfo;
+      this.slotAvailability = res.availability || null;
+      if (this.slotAvailability?.date) {
+        this.bookingDate = this.slotAvailability.date;
+      }
+    } catch (e: any) {
+      this.slotError = e?.error?.detail || 'Could not load slots for the selected date & mode.';
+    } finally {
+      this.slotLoading = false;
+    }
+  }
+
+  selectExclusiveSlot(slot: any): void {
+    if (!slot?.available) return;
+    this.selectedExclusiveSlot = slot;
+    this.slotError = '';
+  }
+
+  get selectedBookingModeLabel(): string {
+    const found = this.slotModes.find((m: any) => m.id === this.selectedBookingMode);
+    return found?.label || 'Chrome (Web Portal)';
+  }
+
+  get workingDaysSummary(): string {
+    const names = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+    const days = this.orgTimetableInfo?.working_days || [0, 1, 2, 3, 4, 5];
+    return days.map((d: number) => names[d]).filter(Boolean).join(', ');
+  }
+
+  async confirmSlotBooking(): Promise<void> {
+    this.slotError = '';
+    let startIso = '';
+    let endIso = '';
+    if (this.slotAvailability?.unlimited) {
+      if (!this.bookingDate || !this.bookingStartTime || !this.bookingEndTime) {
+        this.slotError = 'Please choose a valid interview date, start time, and end time.';
+        return;
+      }
+      startIso = `${this.bookingDate}T${this.bookingStartTime}:00+05:30`;
+      endIso = `${this.bookingDate}T${this.bookingEndTime}:00+05:30`;
+    } else {
+      if (!this.selectedExclusiveSlot) {
+        this.slotError = 'Please select an available slot from the list.';
+        return;
+      }
+      startIso = this.selectedExclusiveSlot.start_time;
+      endIso = this.selectedExclusiveSlot.end_time;
+    }
+
+    this.slotLoading = true;
+    try {
+      await this.studentService.bookSlot({
+        conferencing_provider: this.selectedBookingMode,
+        start_time: startIso,
+        end_time: endIso,
+      });
+      await this.loadStatus();
+    } catch (e: any) {
+      this.slotError = e?.error?.detail || 'Could not confirm your interview slot.';
+      if (e?.status === 409) {
+        await this.refreshSlotAvailability();
+      }
+    } finally {
+      this.slotLoading = false;
+    }
+  }
+
+  cancelFaceRegister(): void {
+    this.stopMedia();
+    this.step = this.statusData?.needs_slot_selection ? 'book-slot' : 'instructions';
   }
 
   async openFaceRegister(): Promise<void> {
@@ -223,7 +353,7 @@ export class StudentPage implements OnInit, OnDestroy {
       });
       this.faceRegistered = true;
       this.stopMedia();
-      this.step = 'instructions';
+      this.step = this.statusData?.needs_slot_selection ? 'book-slot' : 'instructions';
     } catch (e: any) {
       this.mediaErr = e?.error?.detail || 'Face registration failed.';
     } finally {
@@ -739,7 +869,12 @@ export class StudentPage implements OnInit, OnDestroy {
           this.mediaErr = 'No questions found for your organization/group yet. Contact your administrator.';
           return;
         }
-        const startRes = await this.studentService.startExam(questions.length);
+        const assignedSnapshot = questions.map((q: any) => ({
+          question_id: q.question_id,
+          question: q.question || '[Image Question]',
+          category: q.category || 'General',
+        }));
+        const startRes = await this.studentService.startExam(questions.length, assignedSnapshot);
         this.activeSessionId = startRes.session_id;
         this.examEffectiveSettings = startRes.effective_settings || this.statusData?.effective_settings || {};
         this.examQuestions = questions;
@@ -751,7 +886,12 @@ export class StudentPage implements OnInit, OnDestroy {
         throw innerErr;
       }
     } catch (e: any) {
-      this.mediaErr = e?.error?.detail || 'Could not start exam.';
+      const detail = String(e?.error?.detail || 'Could not start exam.');
+      if (e?.status === 409 && /missed|10-minute|another interview scheduled/i.test(detail)) {
+        await this.loadStatus();
+        return;
+      }
+      this.mediaErr = detail;
     } finally {
       this.busy = false;
     }

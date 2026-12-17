@@ -219,12 +219,12 @@ export class LiveViewModalComponent implements OnChanges, OnDestroy {
 
   formatMode(mode?: string): string {
     const map: Record<string, string> = {
-      web_portal: 'Web Portal',
+      web_portal: 'Chrome (Web Portal)',
       zoom: 'Zoom Meeting',
       google_meet: 'Google Meet',
       teams: 'Microsoft Teams',
     };
-    return map[mode || 'web_portal'] || 'Web Portal';
+    return map[mode || 'web_portal'] || 'Chrome (Web Portal)';
   }
 
   toggleListenAudio(): void {

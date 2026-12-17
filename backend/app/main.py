@@ -16,6 +16,7 @@ from app.auth.dependencies import resolve_media_user
 from app.config import settings
 from app.db import ensure_indexes, get_db
 from app.services.exam_session_service import cleanup_stale_live_exams
+from app.services.meeting_service import release_stale_zoom_host_locks
 from app.services.media_utils import safe_uploads_subpath
 from app.auth.routes import router as auth_router
 from app.demo.routes import router as demo_router
@@ -25,6 +26,7 @@ from app.admin.batches import router as admin_batches_router
 from app.super_admin.routes import router as super_admin_router
 from app.meetings.routes import router as meetings_router
 from app.realtime.routes import router as realtime_router
+from app.services.zoom_sdk_runner import resolve_zoom_sdk_dist_dir
 
 
 async def _stale_live_sweeper() -> None:
@@ -32,7 +34,9 @@ async def _stale_live_sweeper() -> None:
     await asyncio.sleep(2.0)
     while True:
         try:
-            await asyncio.to_thread(cleanup_stale_live_exams, get_db())
+            db = get_db()
+            await asyncio.to_thread(cleanup_stale_live_exams, db)
+            await asyncio.to_thread(release_stale_zoom_host_locks, db)
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -43,6 +47,10 @@ async def _stale_live_sweeper() -> None:
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     ensure_indexes()
+    try:
+        release_stale_zoom_host_locks(get_db())
+    except Exception:
+        pass
     sweeper = asyncio.create_task(_stale_live_sweeper())
     try:
         yield
@@ -73,7 +81,7 @@ async def security_headers_middleware(request: Request, call_next):
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
     if request.url.path.startswith(
-        ("/face-models", "/face-lib", "/meetings/face-register-page", "/meetings/voice-register-page", "/meetings/session-room")
+        ("/face-models", "/face-lib", "/zoom-sdk-lib", "/meetings/face-register-page", "/meetings/voice-register-page", "/meetings/session-room", "/meetings/zoom-sdk-bot")
     ):
         response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
     return response
@@ -138,6 +146,9 @@ if face_lib_dir.exists():
 if face_models_dir.exists():
     app.mount("/face-models/v2", StaticFiles(directory=str(face_models_dir)), name="face-models-v2")
     app.mount("/face-models", StaticFiles(directory=str(face_models_dir)), name="face-models")
+zoom_sdk_dir = resolve_zoom_sdk_dist_dir()
+if zoom_sdk_dir is not None:
+    app.mount("/zoom-sdk-lib", StaticFiles(directory=str(zoom_sdk_dir)), name="zoom-sdk-lib")
 
 # Public & Auth routes
 app.include_router(auth_router, prefix="/auth", tags=["Auth"])

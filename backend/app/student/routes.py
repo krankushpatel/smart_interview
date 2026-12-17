@@ -1,10 +1,10 @@
 """Protected student routes (JWT + student role required)."""
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import List, Optional
-from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, UploadFile, status
-from pydantic import BaseModel
+from typing import Any, Dict, List, Optional
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, UploadFile, status
+from pydantic import BaseModel, Field
 
 from app.auth.dependencies import is_tenant_active, require_student
 from app.config import settings
@@ -22,9 +22,18 @@ from app.services.media_utils import finalize_recording_file
 from app.services.platform_settings import get_effective_settings
 from app.services.proctoring_service import record_proctor_event
 from app.services.question_service import select_interview_questions_for_student
-from app.services.settings_resolver import resolve_effective_student_settings, get_org_exam_settings
+from app.services.settings_resolver import (
+    get_org_exam_settings,
+    normalize_org_timetable,
+    resolve_effective_student_settings,
+)
 from app.services.speaker_monitor_service import enroll_student_voice
-from app.services.timetable_service import resolve_student_timetable
+from app.services.timetable_service import (
+    book_student_timetable_slot,
+    get_available_slots_for_date,
+    get_configured_student_modes,
+    resolve_student_timetable,
+)
 from app.services.voice_check_service import (
     VoiceCheckNetworkError,
     transcribe_voice_check_with_deepgram,
@@ -52,6 +61,13 @@ class VerifyFacePayload(BaseModel):
 
 class StartExamPayload(BaseModel):
     total_questions: int = 10
+    assigned_questions: Optional[List[Dict[str, Any]]] = None
+
+
+class StudentBookSlotPayload(BaseModel):
+    conferencing_provider: str = Field(..., max_length=32)
+    start_time: str = Field(..., max_length=64)
+    end_time: str = Field(..., max_length=64)
 
 
 class SubmitAnswerPayload(BaseModel):
@@ -114,14 +130,18 @@ def student_exam_status(student: dict = Depends(require_student)):
 
     effective = resolve_effective_student_settings(db, tid, group_id=fresh.get("group_id"), student_doc=fresh)
     sched = resolve_student_timetable(db, tid, fresh)
+    org_settings = get_org_exam_settings(db, tid)
+    org_tt = normalize_org_timetable(org_settings.get("org_timetable"))
+    configured_modes = get_configured_student_modes(db, tid)
 
     attempts_taken = int(fresh.get("attempts_taken", 0))
     max_attempts = int(effective.get("max_attempts", fresh.get("max_attempts", 3)))
     is_terminated = bool(fresh.get("is_terminated", False))
+    tenant_ok = is_tenant_active(db, tid)
 
     is_eligible = True
     block_reason = ""
-    if not is_tenant_active(db, tid):
+    if not tenant_ok:
         is_eligible = False
         block_reason = "This organization is currently inactive. Interviews are disabled."
     elif is_terminated:
@@ -133,6 +153,16 @@ def student_exam_status(student: dict = Depends(require_student)):
     elif not sched.get("can_take_exam"):
         is_eligible = False
         block_reason = sched.get("message") or "No active exam schedule right now."
+
+    sel_mode = sched.get("schedule_selection_mode", org_settings.get("schedule_selection_mode", "admin"))
+    slot_state = sched.get("slot_state", "no_timetable")
+    needs_slot_selection = bool(
+        tenant_ok
+        and not is_terminated
+        and attempts_taken < max_attempts
+        and sel_mode == "student"
+        and slot_state == "no_timetable"
+    )
 
     return {
         "success": True,
@@ -146,7 +176,96 @@ def student_exam_status(student: dict = Depends(require_student)):
         "student": fresh,
         "effective_settings": effective,
         "effective_schedule": sched,
+        "schedule_selection_mode": sel_mode,
+        "slot_state": slot_state,
+        "needs_slot_selection": needs_slot_selection,
+        "configured_modes": configured_modes,
+        "org_timetable": org_tt,
     }
+
+
+@router.get("/slot-options")
+def student_slot_options(
+    date: Optional[str] = Query(default=None),
+    provider: Optional[str] = Query(default=None),
+    student: dict = Depends(require_student),
+):
+    """Fetch configured exam modes and available dates/slots for authenticated student self-booking."""
+    db = get_db()
+    tid = student["tenant_id"]
+    fresh = db.users.find_one(
+        {"tenant_id": tid, "username": student["username"], "role": "student"},
+        {"_id": 0, "password_hash": 0, "face_descriptor": 0, "face_descriptors": 0, "voice_embedding": 0},
+    ) or student
+    sched = resolve_student_timetable(db, tid, fresh)
+    org_settings = get_org_exam_settings(db, tid)
+    org_tt = normalize_org_timetable(org_settings.get("org_timetable"))
+    modes = get_configured_student_modes(db, tid)
+    mode_ids = {m["id"] for m in modes}
+    chosen_provider = (provider or (modes[0]["id"] if modes else "web_portal")).strip()
+    if chosen_provider not in mode_ids:
+        chosen_provider = modes[0]["id"] if modes else "web_portal"
+
+    try:
+        from zoneinfo import ZoneInfo
+
+        tz = ZoneInfo(org_tt.get("timezone") or "Asia/Kolkata")
+    except Exception:
+        tz = timezone(timedelta(hours=5, minutes=30))
+    target_date = (date or "").strip() or datetime.now(tz).date().isoformat()
+    availability = get_available_slots_for_date(db, tid, chosen_provider, target_date)
+    return {
+        "success": True,
+        "schedule_selection_mode": sched.get("schedule_selection_mode", "admin"),
+        "slot_state": sched.get("slot_state", "no_timetable"),
+        "schedule": sched.get("schedule"),
+        "message": sched.get("message") or "",
+        "modes": modes,
+        "org_timetable": org_tt,
+        "availability": availability,
+    }
+
+
+@router.post("/book-slot")
+def student_book_slot(body: StudentBookSlotPayload, student: dict = Depends(require_student)):
+    """Book a self-selected interview slot on the student portal."""
+    db = get_db()
+    tid = student["tenant_id"]
+    uname = student["username"]
+    if not is_tenant_active(db, tid):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="This organization is currently inactive. Interviews are disabled.",
+        )
+    fresh = db.users.find_one(
+        {"tenant_id": tid, "username": uname, "role": "student"},
+        {"_id": 0, "password_hash": 0},
+    )
+    if not fresh:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Student account not found.")
+    if fresh.get("is_terminated"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=fresh.get("termination_reason") or "Account terminated.",
+        )
+    effective = resolve_effective_student_settings(db, tid, group_id=fresh.get("group_id"), student_doc=fresh)
+    attempts_taken = int(fresh.get("attempts_taken", 0))
+    max_attempts = int(effective.get("max_attempts", fresh.get("max_attempts", 3)))
+    if attempts_taken >= max_attempts:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"All exam attempts used ({attempts_taken}/{max_attempts}).",
+        )
+
+    doc = book_student_timetable_slot(
+        db,
+        tid,
+        fresh,
+        conferencing_provider=body.conferencing_provider,
+        start_time=body.start_time,
+        end_time=body.end_time,
+    )
+    return {"success": True, "schedule": doc}
 
 
 @router.post("/register-face")
@@ -248,7 +367,13 @@ def get_student_exam_questions(student: dict = Depends(require_student)):
 @router.post("/start-exam")
 def student_start_exam(body: StartExamPayload, student: dict = Depends(require_student)):
     db = get_db()
-    res = start_exam_session(db, student["tenant_id"], student["username"], body.total_questions)
+    res = start_exam_session(
+        db,
+        student["tenant_id"],
+        student["username"],
+        body.total_questions,
+        assigned_questions=body.assigned_questions,
+    )
     return {"success": True, **res}
 
 

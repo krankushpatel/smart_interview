@@ -32,29 +32,166 @@
     <p class="sub">Verifying your attempts, schedule window, and Face ID status.</p>
   </div>
 
+  <!-- SLOT BOOKING SCREEN (Student Selects Mode) -->
+  <div class="portal-card wide-card slot-book-card" *ngIf="step === 'book-slot'">
+    <div class="head-row">
+      <div>
+        <span class="status-badge warn">Timetable Pending</span>
+        <h2>📅 No timetable is selected, please select the timetable</h2>
+        <p class="sub">
+          {{ statusData?.effective_schedule?.message || 'Choose your preferred exam mode and an available interview time slot.' }}
+        </p>
+      </div>
+      <div class="attempt-pill">
+        Attempt {{ (statusData?.attempts_taken || 0) + 1 }} / {{ statusData?.max_attempts }}
+      </div>
+    </div>
+
+    <div class="alert-banner" *ngIf="!faceRegistered">
+      <div>
+        <strong>Step 1 (Recommended): Register Your Face ID</strong>
+        <p>Complete your one-time Face ID scan before or after selecting your interview slot.</p>
+      </div>
+      <button type="button" class="btn-primary" (click)="openFaceRegister()">📸 Register My Face</button>
+    </div>
+
+    <div class="tt-banner" *ngIf="slotAvailability || orgTimetableInfo">
+      <div>
+        <strong>Organization Working Hours:</strong>
+        {{ workingDaysSummary }} &middot;
+        {{ slotAvailability?.window_start_label || '9:00 AM' }} – {{ slotAvailability?.window_end_label || '6:00 PM' }} IST
+      </div>
+      <small>Bookings allowed up to {{ orgTimetableInfo?.advance_booking_days || 15 }} days in advance. Once booked, only your administrator can reschedule.</small>
+    </div>
+
+    <div class="slot-form-grid">
+      <div class="field-box">
+        <label for="stuModeSelect">Exam Mode</label>
+        <select
+          id="stuModeSelect"
+          [(ngModel)]="selectedBookingMode"
+          (ngModelChange)="refreshSlotAvailability()"
+          [disabled]="slotLoading"
+        >
+          <option *ngFor="let m of slotModes" [value]="m.id">{{ m.label }}</option>
+        </select>
+      </div>
+
+      <div class="field-box">
+        <label for="stuDateSelect">Interview Date (IST)</label>
+        <input
+          id="stuDateSelect"
+          type="date"
+          [(ngModel)]="bookingDate"
+          [min]="slotAvailability?.min_date"
+          [max]="slotAvailability?.max_date"
+          (ngModelChange)="refreshSlotAvailability()"
+          [disabled]="slotLoading"
+        />
+      </div>
+    </div>
+
+    <!-- Exclusive Grid Slots (Zoom 40m / Google Meet 55m) -->
+    <div *ngIf="slotAvailability && !slotAvailability.unlimited" class="slot-picker-section">
+      <div class="section-hdr">
+        <strong>Available {{ selectedBookingModeLabel }} Slots ({{ slotAvailability.slot_minutes }} min)</strong>
+        <span *ngIf="slotAvailability.day_name">{{ bookingDate | date:'EEE, d MMM yyyy':'+0530' }}</span>
+      </div>
+      <div class="exclusive-slot-grid" *ngIf="slotAvailability.slots?.length; else noExclusiveSlotsTpl">
+        <button
+          type="button"
+          class="slot-pill-btn"
+          *ngFor="let s of slotAvailability.slots"
+          [class.selected]="selectedExclusiveSlot?.slot_key === s.slot_key"
+          [class.full]="s.is_full"
+          [class.past]="s.is_past && !s.is_full"
+          [disabled]="!s.available || slotLoading"
+          (click)="selectExclusiveSlot(s)"
+        >
+          <span class="slot-time-txt">{{ s.start_label }} – {{ s.end_label }}</span>
+          <span class="slot-tag-txt">
+            {{ s.is_full ? 'Full' : (s.is_past ? 'Past' : (selectedExclusiveSlot?.slot_key === s.slot_key ? 'Selected' : 'Available')) }}
+          </span>
+        </button>
+      </div>
+      <ng-template #noExclusiveSlotsTpl>
+        <div class="msg-err" *ngIf="slotAvailability.message">{{ slotAvailability.message }}</div>
+      </ng-template>
+    </div>
+
+    <!-- Custom Time Range (Chrome Web Portal / MS Teams Auto-Create) -->
+    <div *ngIf="slotAvailability?.unlimited" class="slot-picker-section">
+      <ng-container *ngIf="slotAvailability.in_date_range && slotAvailability.is_working_day; else closedDayTpl">
+        <div class="section-hdr">
+          <strong>Choose Interview Time Window (IST)</strong>
+          <span>Max {{ slotAvailability.max_duration_minutes || 180 }} mins &middot; Unlimited parallel capacity</span>
+        </div>
+        <div class="slot-form-grid">
+          <div class="field-box">
+            <label for="stuStartTime">Start Time (IST)</label>
+            <input id="stuStartTime" type="time" [(ngModel)]="bookingStartTime" [disabled]="slotLoading" />
+          </div>
+          <div class="field-box">
+            <label for="stuEndTime">End Time (IST)</label>
+            <input id="stuEndTime" type="time" [(ngModel)]="bookingEndTime" [disabled]="slotLoading" />
+          </div>
+        </div>
+      </ng-container>
+      <ng-template #closedDayTpl>
+        <div class="msg-err">{{ slotAvailability.message || 'Selected date is outside the organization timetable.' }}</div>
+      </ng-template>
+    </div>
+
+    <div class="msg-err" *ngIf="slotError">{{ slotError }}</div>
+
+    <div class="actions spread" style="margin-top: 16px;">
+      <button type="button" class="btn-secondary" (click)="logout()">Logout</button>
+      <button
+        type="button"
+        class="btn-primary btn-lg"
+        [disabled]="slotLoading || (!slotAvailability?.unlimited && !selectedExclusiveSlot)"
+        (click)="confirmSlotBooking()"
+      >
+        {{ slotLoading ? 'Booking Slot...' : 'Confirm & Book Interview Slot' }}
+      </button>
+    </div>
+  </div>
+
   <!-- BLOCKED SCREEN -->
   <div class="portal-card blocked-card" *ngIf="step === 'blocked'">
     <div class="block-hero">
-      <div class="block-icon">🚫</div>
-      <span class="status-badge danger">Access Restricted</span>
-      <h2>Cannot Start Exam Right Now</h2>
+      <div class="block-icon">{{ statusData?.slot_state === 'missed' ? '⏰' : '🚫' }}</div>
+      <span class="status-badge danger">
+        {{ statusData?.slot_state === 'missed' ? 'Scheduled Slot Missed' : (statusData?.slot_state === 'upcoming' ? 'Slot Upcoming' : 'Access Restricted') }}
+      </span>
+      <h2>
+        {{ statusData?.slot_state === 'upcoming' ? 'Your Interview Slot is Scheduled' : 'Cannot Start Exam Right Now' }}
+      </h2>
       <p class="reason">{{ statusData?.block_reason }}</p>
     </div>
 
     <div class="schedule-card">
-      <div class="schedule-title">📅 Exam Details &amp; Schedule</div>
+      <div class="schedule-title">📅 Exam Details &amp; Schedule (IST)</div>
       <div class="sched-row">
         <span class="row-label">Attempts Used</span>
         <span class="row-value">{{ statusData?.attempts_taken }} / {{ statusData?.max_attempts }}</span>
       </div>
+      <div class="sched-row">
+        <span class="row-label">Exam Mode</span>
+        <span class="row-value">{{ providerLabel }}</span>
+      </div>
       <ng-container *ngIf="statusData?.effective_schedule?.schedule as sc">
         <div class="sched-row">
-          <span class="row-label">Start Time</span>
-          <span class="row-value">{{ sc.start_time | date:'medium' }}</span>
+          <span class="row-label">Interview Date</span>
+          <span class="row-value">{{ sc.start_time | date:'EEE, d MMM yyyy':'+0530' }}</span>
         </div>
         <div class="sched-row">
-          <span class="row-label">End Time</span>
-          <span class="row-value">{{ sc.end_time | date:'medium' }}</span>
+          <span class="row-label">Time Slot (IST)</span>
+          <span class="row-value">{{ sc.start_time | date:'shortTime':'+0530' }} – {{ sc.end_time | date:'shortTime':'+0530' }} IST</span>
+        </div>
+        <div class="sched-row" *ngIf="sc.booked_by">
+          <span class="row-label">Scheduled By</span>
+          <span class="row-value">{{ sc.booked_by === 'student' ? 'Self-Selected' : 'Administrator' }}</span>
         </div>
         <div class="sched-row" *ngIf="sc.topics?.length">
           <span class="row-label">Topics</span>
@@ -153,7 +290,7 @@
     <div class="msg-err" *ngIf="mediaErr">{{ mediaErr }}</div>
 
     <div class="actions spread">
-      <button type="button" class="btn-secondary" (click)="stopMedia(); step = 'instructions'">← Back</button>
+      <button type="button" class="btn-secondary" (click)="cancelFaceRegister()">← Back</button>
       <button type="button" class="btn-primary" [disabled]="busy" (click)="captureAndRegisterFace()">
         {{ busy ? 'Saving Face ID...' : '📸 Capture & Register Face' }}
       </button>
@@ -336,7 +473,7 @@
         [disabled]="busy || (scheduledProvider === 'web_portal' && !proctor.isMobileDevice() && (portalDisplayBlocked || portalDisplayUnsupported))"
         (click)="launchPortalExam()"
       >
-        {{ busy ? 'Starting Interview...' : (scheduledProvider === 'web_portal' ? 'Start Web Portal Exam →' : 'Start Interview in ' + providerLabel + ' →') }}
+        {{ busy ? 'Starting Interview...' : (scheduledProvider === 'web_portal' ? 'Start Chrome (Web Portal) Exam →' : 'Start Interview in ' + providerLabel + ' →') }}
       </button>
     </div>
   </div>

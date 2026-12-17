@@ -17,6 +17,17 @@ export class StudentService {
     return lastValueFrom(this.http.get<any>(`${this.base}/exam-status`));
   }
 
+  getSlotOptions(params?: { date?: string; provider?: string }) {
+    const query: Record<string, string> = {};
+    if (params?.date) query['date'] = params.date;
+    if (params?.provider) query['provider'] = params.provider;
+    return lastValueFrom(this.http.get<any>(`${this.base}/slot-options`, { params: query }));
+  }
+
+  bookSlot(payload: { conferencing_provider: string; start_time: string; end_time: string }) {
+    return lastValueFrom(this.http.post<any>(`${this.base}/book-slot`, payload));
+  }
+
   registerFace(payload: { face_descriptor?: number[]; face_descriptors?: number[][]; face_photo_b64?: string }) {
     return lastValueFrom(this.http.post<any>(`${this.base}/register-face`, payload));
   }
@@ -55,8 +66,16 @@ export class StudentService {
     return lastValueFrom(this.http.get<any>(`${this.base}/exam-questions`));
   }
 
-  startExam(totalQuestions: number) {
-    return lastValueFrom(this.http.post<any>(`${this.base}/start-exam`, { total_questions: totalQuestions }));
+  startExam(
+    totalQuestions: number,
+    assignedQuestions?: Array<{ question_id: any; question?: string; category?: string }>,
+  ) {
+    return lastValueFrom(
+      this.http.post<any>(`${this.base}/start-exam`, {
+        total_questions: totalQuestions,
+        assigned_questions: assignedQuestions,
+      })
+    );
   }
 
   submitAnswer(payload: {

@@ -1,0 +1,75 @@
+services:
+  mongo:
+    image: mongo:7
+    container_name: smart_interview_mongo
+    restart: unless-stopped
+    volumes:
+      - mongo_data:/data/db
+    ports:
+      - "27017:27017"
+    networks:
+      - smart_interview_net
+
+  backend:
+    build:
+      context: ..
+      dockerfile: docker-bots/backend.Dockerfile
+    container_name: smart_interview_backend
+    restart: unless-stopped
+    depends_on:
+      - mongo
+    env_file:
+      - ../.env
+    environment:
+      MONGODB_URL: mongodb://mongo:27017
+      BOT_WORKER_URL: http://bot-pool:7501
+      BACKEND_PORT: 7500
+    volumes:
+      - smart_interview_uploads_data:/app/backend/uploads
+    ports:
+      - "7500:7500"
+    networks:
+      - smart_interview_net
+
+  bot-pool:
+    build:
+      context: ..
+      dockerfile: docker-bots/Dockerfile
+    image: smart-interview-bot-worker:latest
+    container_name: smart_interview_bot_pool
+    restart: unless-stopped
+    depends_on:
+      - backend
+    entrypoint: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "7501"]
+    working_dir: /app/bot-worker
+    env_file:
+      - ../.env
+    environment:
+      BOT_EXECUTION_MODE: container
+      BOT_CONTAINERIZED: "1"
+      BOT_CONTAINER_IMAGE: smart-interview-bot-worker:latest
+      BOT_CONTAINER_CPUS: "1.5"
+      BOT_CONTAINER_MEMORY: "2g"
+      BOT_CONTAINER_SHM_SIZE: "512m"
+      BOT_CONTAINER_NETWORK: smart_interview_net
+      BOT_CONTAINER_BACKEND_HOST: backend
+      BOT_UPLOADS_DIR: /app/backend/uploads
+      BOT_UPLOADS_VOLUME: smart_interview_uploads_data
+      BACKEND_URL: http://backend:7500
+      BOT_INSECURE_SECURE_ORIGINS: http://backend:7500,http://host.docker.internal:7500
+      BOT_MAX_CONCURRENT: 50
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - smart_interview_uploads_data:/app/backend/uploads
+    ports:
+      - "7501:7501"
+    networks:
+      - smart_interview_net
+
+volumes:
+  mongo_data:
+  smart_interview_uploads_data:
+
+networks:
+  smart_interview_net:
+    name: smart_interview_net

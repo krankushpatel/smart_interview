@@ -36,7 +36,11 @@ from app.services.meeting_service import (
     send_bot_chat_notice,
     stop_bot_worker_session,
 )
-from app.services.settings_resolver import get_org_exam_settings
+from app.services.settings_resolver import (
+    DEFAULT_ORG_TIMETABLE,
+    get_org_exam_settings,
+    normalize_org_timetable,
+)
 from app.services.question_service import (
     DifficultyCountsPayload,
     bulk_import_questions_records,
@@ -56,6 +60,7 @@ from app.services.student_service import (
 )
 from app.services.template_service import get_template_path
 from app.services.timetable_service import (
+    consume_student_slot_on_attempt_end,
     delete_timetable as delete_timetable_record,
     save_timetable as save_timetable_record,
 )
@@ -94,6 +99,8 @@ class UpdateStudentRequest(BaseModel):
     total_questions: Optional[int] = Field(default=None, ge=1, le=100)
     difficulty_counts: Optional[DifficultyCountsPayload] = None
     clear_question_override: bool = False
+    question_timer_sec: Optional[int] = Field(default=None, ge=30, le=3600)
+    clear_timer_override: bool = False
 
     @field_validator("email")
     @classmethod
@@ -133,7 +140,8 @@ class TimetablePayload(BaseModel):
     topics: List[str] = Field(default_factory=list)
     is_active: bool = True
     conferencing_provider: Optional[Literal["web_portal", "zoom", "google_meet", "teams"]] = None
-    meeting_link: str = Field(default="", max_length=500)
+    meeting_link: str = Field(default="", max_length=8000)
+    meeting_links: Optional[List[str]] = None
     use_auto_create_room: Optional[bool] = None
     send_email: bool = False
 
@@ -145,9 +153,20 @@ class BulkTimetablePayload(BaseModel):
     topics: List[str] = Field(default_factory=list)
     is_active: bool = True
     conferencing_provider: Optional[Literal["web_portal", "zoom", "google_meet", "teams"]] = None
-    meeting_link: str = Field(default="", max_length=500)
+    meeting_link: str = Field(default="", max_length=8000)
+    meeting_links: Optional[List[str]] = None
     use_auto_create_room: Optional[bool] = None
     send_email: bool = False
+
+
+class OrgTimetablePayload(BaseModel):
+    timezone: str = Field(default="Asia/Kolkata", min_length=2, max_length=64)
+    working_days: List[int] = Field(default_factory=lambda: [0, 1, 2, 3, 4, 5])
+    start_time: str = Field(default="09:00", min_length=5, max_length=5)
+    end_time: str = Field(default="18:00", min_length=5, max_length=5)
+    advance_booking_days: int = Field(default=15, ge=1, le=60)
+    portal_max_duration_minutes: int = Field(default=180, ge=30, le=360)
+    slot_gap_minutes: int = Field(default=5, ge=0, le=30)
 
 
 class TenantExamSettingsPayload(BaseModel):
@@ -155,6 +174,8 @@ class TenantExamSettingsPayload(BaseModel):
     zoom_meeting_link: str = Field(default="", max_length=400)
     google_meet_link: str = Field(default="", max_length=400)
     teams_meeting_link: str = Field(default="", max_length=400)
+    schedule_selection_mode: Literal["admin", "student"] = "admin"
+    org_timetable: OrgTimetablePayload = Field(default_factory=OrgTimetablePayload)
     question_timer_sec: int = Field(default=300, ge=30, le=3600)
     allow_typing: bool = True
     max_attempts_default: int = Field(default=3, ge=1, le=20)
@@ -431,11 +452,15 @@ def _compute_grade_breakdown(db: Any, tid: str, attempt: Any = "latest") -> Dict
         if raw_score is None and sess_subs:
             sub_scores = [float(sub["score"]) for sub in sess_subs if isinstance(sub.get("score"), (int, float))]
             if sub_scores:
-                try:
-                    declared_total = int((sess or {}).get("total_questions") or 0)
-                except (TypeError, ValueError):
-                    declared_total = 0
-                total_q = max(declared_total, len(sess_subs))
+                is_cutoff = str((sess or {}).get("ended_reason") or "").strip() == "time_limit_cutoff"
+                if is_cutoff:
+                    total_q = len(sub_scores)
+                else:
+                    try:
+                        declared_total = int((sess or {}).get("total_questions") or 0)
+                    except (TypeError, ValueError):
+                        declared_total = 0
+                    total_q = max(declared_total, len(sess_subs))
                 raw_score = round(sum(sub_scores) / total_q, 1) if total_q > 0 else None
         elif raw_score is None and not sess_subs and ev is None:
             # Completed/abandoned attempt with 0 answers submitted -> 0%
@@ -765,6 +790,58 @@ def dashboard_stats(
 
 
 # ─── STUDENTS (Tenant-Isolated) ─────────────────────────────────────────────
+def _parse_iso_dt_safe(raw: Any) -> Optional[datetime]:
+    if not raw:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(raw).strip().replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
+    except Exception:
+        return None
+
+
+def _summarize_student_schedule(
+    stu: dict,
+    sched_by_target: Dict[str, dict],
+    selection_mode: str,
+    now_utc: datetime,
+) -> dict:
+    uname = str(stu.get("username") or "").strip()
+    gid = str(stu.get("group_id") or "").strip()
+    stu_row = sched_by_target.get(uname)
+    doc = stu_row
+    if doc is None and selection_mode != "student":
+        doc = (sched_by_target.get(gid) if gid else None) or sched_by_target.get("global")
+    if not doc:
+        return {
+            "has_schedule": False,
+            "slot_status": "no_timetable",
+            "booked_by": "",
+            "conferencing_provider": "",
+            "start_time": "",
+            "end_time": "",
+            "is_active": False,
+        }
+    st = str(doc.get("slot_status") or "active").strip().lower()
+    booked_by = str(doc.get("booked_by") or "admin").strip().lower()
+    end_dt = _parse_iso_dt_safe(doc.get("end_time"))
+    if st == "active" and booked_by == "student" and end_dt is not None and now_utc > end_dt:
+        st = "missed"
+    elif st == "active" and not doc.get("is_active", True):
+        st = "inactive"
+    return {
+        "has_schedule": st != "consumed",
+        "slot_status": st,
+        "booked_by": booked_by,
+        "conferencing_provider": str(doc.get("conferencing_provider") or "web_portal"),
+        "start_time": str(doc.get("start_time") or ""),
+        "end_time": str(doc.get("end_time") or ""),
+        "is_active": bool(doc.get("is_active", True)),
+    }
+
+
 @router.get("/students")
 def list_students(admin: dict = Depends(require_admin)):
     db = get_db()
@@ -775,6 +852,15 @@ def list_students(admin: dict = Depends(require_admin)):
             {"_id": 0, "password_hash": 0, "face_descriptor": 0, "face_descriptors": 0, "voice_embedding": 0},
         ).sort("created_at", -1)
     )
+    tt_col = getattr(db, "timetables", None)
+    if tt_col is not None and students:
+        tt_rows = list(tt_col.find({"tenant_id": tid}, {"_id": 0}))
+        sched_by_target = {str(r.get("target_id") or "").strip(): r for r in tt_rows if r.get("target_id")}
+        org_settings = get_org_exam_settings(db, tid)
+        sel_mode = str(org_settings.get("schedule_selection_mode") or "admin").strip().lower()
+        now_utc = datetime.now(timezone.utc)
+        for stu in students:
+            stu["schedule_summary"] = _summarize_student_schedule(stu, sched_by_target, sel_mode, now_utc)
     return {"success": True, "tenant_id": tid, "students": students}
 
 
@@ -783,6 +869,27 @@ def _resolve_org_email_meta(db, tid: str, admin: dict) -> tuple[str, str]:
     org_name = tenant_doc.get("org_name") or tenant_doc.get("name") or tid
     reply_to = (admin.get("email") or tenant_doc.get("admin_email") or "").strip()
     return org_name, reply_to
+
+
+def _format_hhmm_12h(hhmm: str) -> str:
+    try:
+        h_s, m_s = str(hhmm or "09:00").split(":", 1)
+        h, m = int(h_s), int(m_s)
+        ampm = "AM" if h < 12 else "PM"
+        h12 = h % 12 or 12
+        return f"{h12}:{m:02d} {ampm}"
+    except Exception:
+        return str(hhmm or "")
+
+
+def _resolve_org_schedule_email_context(db, tid: str) -> tuple[str, str]:
+    org_settings = get_org_exam_settings(db, tid)
+    mode = str(org_settings.get("schedule_selection_mode") or "admin").strip().lower()
+    tt = normalize_org_timetable(org_settings.get("org_timetable"))
+    day_names = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+    days_lbl = ", ".join(day_names[d] for d in tt.get("working_days", [0, 1, 2, 3, 4, 5]) if 0 <= int(d) <= 6)
+    summary = f"{days_lbl}, {_format_hhmm_12h(tt.get('start_time', '09:00'))} - {_format_hhmm_12h(tt.get('end_time', '18:00'))} IST"
+    return mode, summary
 
 
 @router.post("/students", status_code=status.HTTP_201_CREATED)
@@ -800,6 +907,7 @@ async def create_student(body: CreateStudentRequest, admin: dict = Depends(requi
     email_sent = False
     if body.send_email and doc.get("email"):
         org_name, reply_to = _resolve_org_email_meta(db, tid, admin)
+        sched_mode, tt_summary = _resolve_org_schedule_email_context(db, tid)
         email_sent = await send_student_credentials_email_async(
             to_email=doc["email"],
             candidate_name=doc.get("name") or doc["username"],
@@ -809,6 +917,8 @@ async def create_student(body: CreateStudentRequest, admin: dict = Depends(requi
             raw_password=raw_password,
             group_name=doc.get("group_name") or "Individual",
             reply_to=reply_to,
+            schedule_selection_mode=sched_mode,
+            org_timetable_summary=tt_summary,
         )
 
     return {
@@ -848,6 +958,8 @@ def update_student(username: str, body: UpdateStudentRequest, admin: dict = Depe
         total_questions=body.total_questions,
         difficulty_counts=body.difficulty_counts.model_dump() if body.difficulty_counts is not None else None,
         clear_question_override=body.clear_question_override,
+        question_timer_sec=body.question_timer_sec,
+        clear_timer_override=body.clear_timer_override,
     )
     return {"success": True, "student": updated}
 
@@ -862,6 +974,7 @@ def reset_student_attempts(username: str, admin: dict = Depends(require_admin)):
     )
     if res.matched_count == 0:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Student not found in your organization")
+    consume_student_slot_on_attempt_end(db, tid, username, session_id="admin_reset")
     return {"success": True, "message": f"Reset attempts for {username}"}
 
 
@@ -1083,6 +1196,7 @@ async def _save_and_dispatch_timetable_target(
     conferencing_provider: Optional[str],
     meeting_link: str,
     send_email: bool,
+    meeting_links: Optional[List[str]] = None,
     use_auto_create_room: Optional[bool] = None,
 ) -> dict:
     import asyncio
@@ -1091,15 +1205,16 @@ async def _save_and_dispatch_timetable_target(
     provider = (conferencing_provider or org_settings.get("conferencing_provider") or "web_portal").strip()
 
     explicit_link = (meeting_link or "").strip()
+    has_explicit_pool = bool(explicit_link or any(str(x or "").strip() for x in (meeting_links or [])))
     can_auto = (
         (provider == "zoom" and is_zoom_oauth_configured())
         or (provider == "google_meet" and is_google_meet_api_configured())
         or (provider == "teams" and is_teams_api_configured())
     )
     want_auto = (
-        bool(can_auto and not explicit_link)
+        bool(can_auto and not has_explicit_pool)
         if use_auto_create_room is None
-        else bool(use_auto_create_room and can_auto and not explicit_link)
+        else bool(use_auto_create_room and can_auto and not has_explicit_pool)
     )
 
     doc = save_timetable_record(
@@ -1112,6 +1227,7 @@ async def _save_and_dispatch_timetable_target(
         is_active=is_active,
         conferencing_provider=provider,
         meeting_link=explicit_link,
+        meeting_links=meeting_links,
         auto_create_room=want_auto,
     )
     auto_created_meeting = bool(doc.get("auto_create_room"))
@@ -1182,6 +1298,7 @@ async def save_timetable(body: TimetablePayload, admin: dict = Depends(require_a
         is_active=body.is_active,
         conferencing_provider=body.conferencing_provider,
         meeting_link=body.meeting_link,
+        meeting_links=body.meeting_links,
         send_email=body.send_email,
         use_auto_create_room=body.use_auto_create_room,
     )
@@ -1220,6 +1337,7 @@ async def bulk_set_timetables(body: BulkTimetablePayload, admin: dict = Depends(
                 is_active=body.is_active,
                 conferencing_provider=body.conferencing_provider,
                 meeting_link=body.meeting_link,
+                meeting_links=body.meeting_links,
                 send_email=body.send_email,
                 use_auto_create_room=body.use_auto_create_room,
             )
@@ -1245,7 +1363,6 @@ async def bulk_set_timetables(body: BulkTimetablePayload, admin: dict = Depends(
 
 
 @router.delete("/timetable/{target_id}")
-@router.delete("/timetable/{target_id}")
 def remove_timetable(target_id: str, admin: dict = Depends(require_admin)):
     db = get_db()
     delete_timetable_record(db, admin["tenant_id"], target_id)
@@ -1258,6 +1375,8 @@ def _default_tenant_exam_settings() -> dict:
         "zoom_meeting_link": "",
         "google_meet_link": "",
         "teams_meeting_link": "",
+        "schedule_selection_mode": "admin",
+        "org_timetable": dict(DEFAULT_ORG_TIMETABLE),
         "question_timer_sec": settings.default_question_timer_sec,
         "allow_typing": True,
         "max_attempts_default": 3,
@@ -1269,6 +1388,26 @@ def _default_tenant_exam_settings() -> dict:
     }
 
 
+def _build_org_capabilities(org_settings: dict) -> dict:
+    zoom_auto = is_zoom_oauth_configured()
+    gmeet_auto = is_google_meet_api_configured()
+    teams_auto = is_teams_api_configured()
+    zoom_link = str(org_settings.get("zoom_meeting_link") or "").strip()
+    gmeet_link = str(org_settings.get("google_meet_link") or "").strip()
+    return {
+        "zoom_auto": zoom_auto,
+        "google_meet_auto": gmeet_auto,
+        "teams_auto": teams_auto,
+        "smtp_configured": is_smtp_configured(),
+        "configured_modes": {
+            "web_portal": True,
+            "zoom": bool(zoom_link or zoom_auto),
+            "google_meet": bool(gmeet_link or gmeet_auto),
+            "teams": bool(teams_auto),
+        },
+    }
+
+
 @router.get("/exam-settings")
 def get_tenant_exam_settings(admin: dict = Depends(require_admin)):
     db = get_db()
@@ -1277,15 +1416,13 @@ def get_tenant_exam_settings(admin: dict = Depends(require_admin)):
     doc = db.tenant_settings.find_one({"tenant_id": tid}, {"_id": 0, "tenant_id": 0, "updated_at": 0})
     if doc:
         defaults.update(doc)
+    defaults["teams_meeting_link"] = ""
+    defaults["schedule_selection_mode"] = "student" if defaults.get("schedule_selection_mode") == "student" else "admin"
+    defaults["org_timetable"] = normalize_org_timetable(defaults.get("org_timetable"))
     return {
         "success": True,
         "settings": defaults,
-        "capabilities": {
-            "zoom_auto": is_zoom_oauth_configured(),
-            "google_meet_auto": is_google_meet_api_configured(),
-            "teams_auto": is_teams_api_configured(),
-            "smtp_configured": is_smtp_configured(),
-        },
+        "capabilities": _build_org_capabilities(defaults),
     }
 
 
@@ -1296,15 +1433,28 @@ def save_tenant_exam_settings(body: TenantExamSettingsPayload, admin: dict = Dep
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="Excellent score threshold must be >= Pass score threshold",
         )
+    raw_tt = body.org_timetable.model_dump()
+    if raw_tt.get("end_time", "") <= raw_tt.get("start_time", ""):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Company timetable closing time must be after opening time.",
+        )
     db = get_db()
     tid = admin["tenant_id"]
     data = body.model_dump()
+    data["teams_meeting_link"] = ""
+    data["org_timetable"] = normalize_org_timetable(raw_tt)
     db.tenant_settings.update_one(
         {"tenant_id": tid},
         {"$set": {**data, "tenant_id": tid, "updated_at": datetime.now(timezone.utc).isoformat()}},
         upsert=True,
     )
-    return {"success": True, "settings": data, "message": "Organization exam settings saved."}
+    return {
+        "success": True,
+        "settings": data,
+        "capabilities": _build_org_capabilities(data),
+        "message": "Organization exam settings saved.",
+    }
 
 
 @router.delete("/exam-settings")
@@ -1454,6 +1604,7 @@ async def bulk_import_students(
     smtp_ready = is_smtp_configured()
     if send_email and smtp_ready and created_students:
         org_name, reply_to = await asyncio.to_thread(_resolve_org_email_meta, db, tid, admin)
+        sched_mode, tt_summary = await asyncio.to_thread(_resolve_org_schedule_email_context, db, tid)
         sem = asyncio.Semaphore(10)
 
         async def _send_one(item: dict) -> bool:
@@ -1470,6 +1621,8 @@ async def bulk_import_students(
                     raw_password=item["raw_password"],
                     group_name=doc.get("group_name") or "Individual",
                     reply_to=reply_to,
+                    schedule_selection_mode=sched_mode,
+                    org_timetable_summary=tt_summary,
                 )
 
         results = await asyncio.gather(*[_send_one(item) for item in created_students], return_exceptions=True)

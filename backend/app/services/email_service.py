@@ -177,7 +177,7 @@ async def send_schedule_email_async(
         return False
 
     provider_labels = {
-        "web_portal": "Web Portal Exam",
+        "web_portal": "Chrome (Web Portal) Exam",
         "zoom": "Zoom Video Meeting",
         "google_meet": "Google Meet",
         "teams": "Microsoft Teams",
@@ -188,7 +188,7 @@ async def send_schedule_email_async(
         "google_meet": "#059669",
         "teams": "#4f46e5",
     }
-    mode_label = provider_labels.get(provider, "Web Portal Exam")
+    mode_label = provider_labels.get(provider, "Chrome (Web Portal) Exam")
     accent = provider_colors.get(provider, "#2563eb")
     start_disp = _format_ist_12h(start_time)
     end_disp = _format_ist_12h(end_time)
@@ -267,7 +267,7 @@ async def send_schedule_email_async(
 
     cta_label = "Open Student Exam Portal" if provider == "web_portal" else f"Join {mode_label}"
     how_it_works = (
-        "<li>Click the button above during your scheduled window to pass Face &amp; Mic verification and begin on the Web Portal.</li>"
+        "<li>Click the button above during your scheduled window to pass Face &amp; Mic verification and begin on Chrome (Web Portal).</li>"
         if provider == "web_portal"
         else (
             "<li>Click the Join button above during your scheduled window (verifies Face ID, attempts &amp; timetable"
@@ -413,6 +413,80 @@ async def send_interview_recovery_email_async(
     )
 
 
+async def send_late_slot_blocked_email_async(
+    *,
+    to_email: str,
+    candidate_name: str,
+    org_name: str,
+    tenant_id: str,
+    username: str,
+    provider: str = "zoom",
+    next_slot_start: str = "",
+    reply_to: str = "",
+) -> bool:
+    """Notify a student when >10m late entry collides with another booked exclusive slot."""
+    cfg = _get_smtp_config()
+    if not cfg["configured"] or not (to_email or "").strip():
+        return False
+
+    base_url = get_public_base_url().rstrip("/")
+    portal_url = f"{base_url}/login"
+    mode_label = {
+        "zoom": "Zoom Video Meeting",
+        "google_meet": "Google Meet",
+        "teams": "Microsoft Teams",
+        "web_portal": "Chrome (Web Portal)",
+    }.get(provider, provider.replace("_", " ").title())
+    next_disp = _format_ist_12h(next_slot_start) if next_slot_start else "shortly"
+    contact_note = f" ({reply_to})" if reply_to and "@" in reply_to else ""
+
+    subject = f"Interview Slot Missed — Contact Organization ({org_name or tenant_id})"
+    html_body = f"""<!DOCTYPE html>
+<html>
+<body style="margin:0;padding:0;background:#f1f5f9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#0f172a;">
+  <div style="max-width:600px;margin:24px auto;background:#ffffff;border-radius:12px;overflow:hidden;border:1px solid #e2e8f0;">
+    <div style="background:#dc2626;color:#ffffff;padding:22px 26px;">
+      <div style="font-size:12px;letter-spacing:0.08em;text-transform:uppercase;opacity:0.9;">{html.escape(cfg['app_name'])}</div>
+      <h1 style="margin:6px 0 0;font-size:20px;font-weight:700;">Another Meeting Scheduled Next — Slot Missed</h1>
+    </div>
+    <div style="padding:26px;font-size:14px;color:#334155;line-height:1.6;">
+      <p style="margin:0 0 14px;">Hello <strong>{html.escape(candidate_name or username)}</strong>,</p>
+      <p style="margin:0 0 14px;">
+        Your scheduled <strong>{html.escape(mode_label)}</strong> interview could not start because the 10-minute grace window passed
+        and another candidate has already booked the upcoming slot starting at <strong>{html.escape(next_disp)}</strong>.
+      </p>
+      <div style="background:#fef2f2;border:1px solid #fecaca;border-radius:8px;padding:14px;margin:16px 0;color:#991b1b;">
+        <strong>Action Required:</strong> Please contact <strong>{html.escape(org_name or tenant_id)}</strong>{html.escape(contact_note)}
+        so your administrator can assign a fresh time slot or re-open slot booking for you.
+      </div>
+      <div style="margin-top:20px;text-align:center;">
+        <a href="{html.escape(portal_url)}" style="display:inline-block;background:#2563eb;color:#ffffff !important;padding:11px 22px;border-radius:8px;font-weight:600;text-decoration:none;">
+          Open Student Portal
+        </a>
+      </div>
+    </div>
+  </div>
+</body>
+</html>"""
+
+    plain_body = (
+        f"Hello {candidate_name or username},\n\n"
+        f"Your scheduled {mode_label} interview could not start because your 10-minute start window passed "
+        f"and another candidate has booked the upcoming slot at {next_disp}.\n\n"
+        f"Please contact {org_name or tenant_id}{contact_note} to request a new time slot.\n\n"
+        f"Student Portal: {portal_url}\n"
+    )
+    sender_display = f"{org_name or cfg['app_name']} ({cfg['app_name']})"
+    return await send_email_async(
+        to_email,
+        subject,
+        plain_body,
+        html_body=html_body,
+        sender_display=sender_display,
+        reply_to=reply_to,
+    )
+
+
 async def send_student_credentials_email_async(
     to_email: str,
     candidate_name: str,
@@ -423,6 +497,8 @@ async def send_student_credentials_email_async(
     raw_password: str,
     group_name: str = "Individual",
     reply_to: str = "",
+    schedule_selection_mode: str = "admin",
+    org_timetable_summary: str = "",
 ) -> bool:
     """Send onboarding credentials email with a one-time Face ID registration link."""
     cfg = _get_smtp_config()
@@ -441,7 +517,25 @@ async def send_student_credentials_email_async(
         face_url = f"{base_url}/student"
     portal_url = f"{base_url}/login"
 
-    subject = f"Your Interview Portal Credentials & Face ID Setup ({org_name})"
+    is_student_self = (schedule_selection_mode or "admin").strip().lower() == "student"
+    tt_note = f" ({org_timetable_summary})" if org_timetable_summary else ""
+    step_title = (
+        "📸 Step 1 &amp; 2: Register Face ID &amp; Choose Your Exam Slot"
+        if is_student_self
+        else "📸 Step 1 (Required Once): Register Your Face ID"
+    )
+    step_desc = (
+        f"Complete your one-time Face ID scan first, then immediately select your preferred Exam Mode and available interview slot{html.escape(tt_note)}."
+        if is_student_self
+        else "Please complete your one-time Face ID scan now so you can join your scheduled interview without delay."
+    )
+    step_cta = "Register Face ID &amp; Choose Slot" if is_student_self else "Register Your Face ID"
+
+    subject = (
+        f"Your Interview Portal Credentials, Face ID & Slot Booking ({org_name})"
+        if is_student_self
+        else f"Your Interview Portal Credentials & Face ID Setup ({org_name})"
+    )
     html_body = f"""<!DOCTYPE html>
 <html>
 <body style="margin:0;padding:0;background:#f1f5f9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#0f172a;">
@@ -463,13 +557,13 @@ async def send_student_credentials_email_async(
       </div>
       <div style="background:#fffbeb;border:1px solid #fcd34d;border-radius:10px;padding:16px;margin:18px 0;text-align:center;">
         <div style="font-size:14px;font-weight:700;color:#92400e;margin-bottom:6px;">
-          📸 Step 1 (Required Once): Register Your Face ID
+          {step_title}
         </div>
         <div style="font-size:13px;color:#78350f;margin-bottom:14px;line-height:1.5;">
-          Please complete your one-time Face ID scan now so you can join your scheduled interview without delay.
+          {step_desc}
         </div>
         <a href="{html.escape(face_url)}" style="display:inline-block;background:#f59e0b;color:#ffffff !important;padding:11px 24px;border-radius:8px;font-weight:700;text-decoration:none;font-size:14px;">
-          Register Your Face ID
+          {step_cta}
         </a>
       </div>
       <div style="margin:18px 0 6px;text-align:center;">
@@ -485,6 +579,11 @@ async def send_student_credentials_email_async(
 </body>
 </html>"""
 
+    plain_step = (
+        f"Step 1 & 2: Register Your Face ID and select your Exam Mode & Time Slot{tt_note}:\n{face_url}\n\n"
+        if is_student_self
+        else f"Step 1 (Required Once): Register Your Face ID before your exam:\n{face_url}\n\n"
+    )
     plain_body = (
         f"Hello {candidate_name},\n\n"
         f"Your student account has been created by {org_name}.\n\n"
@@ -492,8 +591,7 @@ async def send_student_credentials_email_async(
         f"Username: {username}\n"
         f"Password: {raw_password}\n"
         f"Group: {group_name or 'Individual'}\n\n"
-        f"Step 1 (Required Once): Register Your Face ID before your exam:\n"
-        f"{face_url}\n\n"
+        f"{plain_step}"
         f"Student Portal Login: {portal_url}\n\n"
         f"Please keep these credentials safe.\n\nBest regards,\n{org_name}"
     )

@@ -1495,3 +1495,135 @@
     color: #10b981;
   }
 }
+
+.settings-panel-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.settings-cards-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.settings-card {
+  background: var(--bg-primary);
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+  overflow: hidden;
+  transition: border-color 0.15s ease;
+
+  &:hover {
+    border-color: rgba(99, 102, 241, 0.35);
+  }
+}
+
+.settings-card-head {
+  width: 100%;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 15px 18px;
+  background: var(--bg-elevated);
+  border: none;
+  border-bottom: 1px solid var(--border-color);
+  cursor: pointer;
+  text-align: left;
+  color: inherit;
+  font-family: inherit;
+}
+
+.settings-card-head-left {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.settings-card-title {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 700;
+  color: var(--accent-text);
+}
+
+.settings-card-sub {
+  margin: 0;
+  font-size: 0.81rem;
+  color: var(--text-secondary);
+}
+
+.settings-card-head-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.settings-card-chevron {
+  font-size: 0.95rem;
+  color: var(--text-secondary);
+  transition: transform 0.18s ease;
+  margin-left: 4px;
+
+  &.open {
+    transform: rotate(180deg);
+  }
+}
+
+.settings-card-body {
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+
+  .form-grid,
+  .api-three-grid {
+    margin-bottom: 0;
+  }
+
+  .field input,
+  .field select {
+    background: var(--bg-secondary);
+  }
+}
+
+.settings-sub-card {
+  padding: 14px 16px;
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  background: var(--bg-secondary);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+
+  .field input,
+  .field select {
+    background: var(--bg-primary);
+  }
+}
+
+.settings-sub-card-title {
+  margin: 0;
+  font-size: 0.88rem;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.settings-action-row-flush {
+  margin-bottom: 0;
+}
+
+.meet-pool-card-flush {
+  margin-bottom: 0;
+  background: var(--bg-secondary);
+}
+
+.settings-save-footer {
+  margin-top: 20px;
+}

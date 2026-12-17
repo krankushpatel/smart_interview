@@ -33,7 +33,17 @@ export interface StudentRow {
   face_photo_path?: string;
   preferred_categories?: string[];
   total_questions?: number | null;
+  question_timer_sec?: number | null;
   difficulty_counts?: DifficultyCounts;
+  schedule_summary?: {
+    has_schedule: boolean;
+    slot_status: string;
+    booked_by?: string;
+    conferencing_provider?: string;
+    start_time?: string;
+    end_time?: string;
+    is_active?: boolean;
+  };
   created_at?: string;
   tenant_id: string;
 }
@@ -49,14 +59,18 @@ export interface StudentProfileResponse {
   success: boolean;
   profile: StudentRow;
   schedule: TimetableRow | null;
+  schedule_state?: string;
+  schedule_selection_mode?: string;
   history: any[];
   available_categories: string[];
   category_options?: CategoryOption[];
   effective_settings?: {
     total_questions: number;
+    question_timer_sec?: number;
     selected_categories: string[];
     difficulty_counts?: DifficultyCounts;
     has_student_question_override?: boolean;
+    has_student_timer_override?: boolean;
     source?: string;
   };
   question_availability?: QuestionAvailability;
@@ -97,6 +111,16 @@ export interface QuestionRow {
   send_text_only_to_ai?: boolean;
 }
 
+export interface OrgTimetable {
+  timezone: string;
+  working_days: number[];
+  start_time: string;
+  end_time: string;
+  advance_booking_days: number;
+  portal_max_duration_minutes: number;
+  slot_gap_minutes: number;
+}
+
 export interface TimetableRow {
   target_id: string;
   start_time: string;
@@ -105,9 +129,14 @@ export interface TimetableRow {
   is_active: boolean;
   conferencing_provider?: 'web_portal' | 'zoom' | 'google_meet' | 'teams';
   meeting_link?: string;
+  meeting_links?: string[];
   use_auto_create_room?: boolean;
   auto_create_room?: boolean;
   send_email?: boolean;
+  booked_by?: string;
+  slot_status?: string;
+  slot_state?: string;
+  source?: string;
 }
 
 @Injectable({ providedIn: 'root' })
@@ -172,6 +201,8 @@ export class AdminService {
       total_questions?: number;
       difficulty_counts?: DifficultyCounts;
       clear_question_override?: boolean;
+      question_timer_sec?: number;
+      clear_timer_override?: boolean;
     }
   ) {
     return lastValueFrom(
@@ -306,6 +337,7 @@ export class AdminService {
     is_active: boolean;
     conferencing_provider: string;
     meeting_link?: string;
+    meeting_links?: string[];
     use_auto_create_room?: boolean;
     send_email?: boolean;
   }) {

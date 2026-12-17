@@ -76,7 +76,8 @@
     canvas.setAttribute("data-ai-bot-display", "true");
     canvas.__isAiInterviewerBot = true;
     canvas.id = "ai-interviewer-display-canvas";
-    ctx = canvas.getContext("2d", { alpha: false });
+    // Use alpha: true (BGRA/RGBA) — { alpha: false } emits BGRX on headless Chromium, which Zoom SDK's WASM sharer drops.
+    ctx = canvas.getContext("2d", { alpha: true });
     startRenderLoop();
     return true;
   }

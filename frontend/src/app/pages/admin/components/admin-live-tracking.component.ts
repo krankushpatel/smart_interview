@@ -159,11 +159,11 @@ export class AdminLiveTrackingComponent implements OnChanges {
 
   formatMode(mode?: string): string {
     const map: Record<string, string> = {
-      web_portal: 'Web Portal',
+      web_portal: 'Chrome (Web Portal)',
       zoom: 'Zoom',
       google_meet: 'Google Meet',
       teams: 'Teams',
     };
-    return map[mode || 'web_portal'] || 'Web Portal';
+    return map[mode || 'web_portal'] || 'Chrome (Web Portal)';
   }
 }

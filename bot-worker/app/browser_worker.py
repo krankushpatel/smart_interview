@@ -7,14 +7,18 @@ import io
 import json
 import logging
 import re
+import shutil
 import sys
+import tempfile
 import threading
 import time
 import uuid
 from collections import deque
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
+from urllib.parse import quote, urlparse, urlunparse
 
+import httpx
 from playwright.async_api import Browser, BrowserContext, Page, Playwright, async_playwright
 
 from .config import BotWorkerSettings, ROOT_DIR, bot_settings
@@ -88,6 +92,90 @@ def _candidate_browser_channels_for(preferred: str = "") -> list[Optional[str]]:
         if fb not in channels:
             channels.append(fb)
     return channels
+
+
+def build_sticky_proxy_config(
+    config: BotWorkerSettings,
+    interview_id: str,
+    *,
+    short_uuid: Optional[str] = None,
+) -> Optional[Dict[str, str]]:
+    """Build per-bot sticky residential proxy config or return None for direct connections."""
+    if not getattr(config, "proxy_enabled", False):
+        return None
+    server = str(getattr(config, "proxy_gateway_url", "") or "").strip()
+    if not server:
+        return None
+    safe_id = re.sub(r"[^a-zA-Z0-9_-]", "", str(interview_id or "exam").strip())[:32] or "exam"
+    uid_part = re.sub(r"[^a-zA-Z0-9]", "", str(short_uuid or uuid.uuid4().hex[:8]))[:12] or uuid.uuid4().hex[:8]
+    base_user = str(getattr(config, "proxy_username", "") or "").strip()
+    sticky_username = (
+        f"{base_user}-session-exam_{safe_id}_{uid_part}"
+        if base_user
+        else f"session-exam_{safe_id}_{uid_part}"
+    )
+    proxy_cfg: Dict[str, str] = {
+        "server": server,
+        "username": sticky_username,
+        "bypass": "localhost,127.0.0.1,host.docker.internal,backend,::1",
+    }
+    raw_pass = str(getattr(config, "proxy_password", "") or "")
+    if raw_pass:
+        proxy_cfg["password"] = raw_pass
+    return proxy_cfg
+
+
+def _format_httpx_proxy_url(proxy_cfg: Dict[str, str]) -> str:
+    server = str(proxy_cfg.get("server") or "").strip()
+    parsed = urlparse(server if "://" in server else f"http://{server}")
+    host_port = parsed.hostname or ""
+    if parsed.port:
+        host_port = f"{host_port}:{parsed.port}"
+    user = quote(str(proxy_cfg.get("username") or ""), safe="")
+    pwd = quote(str(proxy_cfg.get("password") or ""), safe="")
+    creds = f"{user}:{pwd}@" if user and pwd else (f"{user}@" if user else "")
+    return urlunparse((parsed.scheme or "http", f"{creds}{host_port}", parsed.path or "", "", "", ""))
+
+
+async def resolve_and_log_outbound_ip(
+    interview_id: str,
+    proxy_cfg: Optional[Dict[str, str]] = None,
+    *,
+    ttl_minutes: int = 45,
+    probe_url: str = "https://api.ipify.org?format=json",
+) -> Optional[str]:
+    """Resolve the effective outbound public IP before joining Zoom and log it tagged with interviewId."""
+    ip_val: Optional[str] = None
+    client_kw: Dict[str, Any] = {"timeout": 4.0}
+    mode_label = "direct"
+    sess_user = "-"
+    if proxy_cfg and proxy_cfg.get("server"):
+        mode_label = f"sticky_proxy(ttl={ttl_minutes}m)"
+        sess_user = str(proxy_cfg.get("username") or "-")
+        client_kw["proxy"] = _format_httpx_proxy_url(proxy_cfg)
+    try:
+        async with httpx.AsyncClient(**client_kw) as client:
+            resp = await client.get(probe_url)
+        if resp.status_code == 200:
+            data = resp.json() if resp.content else {}
+            ip_val = str(data.get("ip") or "").strip() or None
+    except Exception as exc:
+        log.info(
+            "[Bot:%s] Outbound IP check unavailable (%s, session=%s): %s",
+            interview_id,
+            mode_label,
+            sess_user,
+            exc,
+        )
+        return None
+    log.info(
+        "[Bot:%s] Outbound IP resolved: %s (%s, proxy_user=%s)",
+        interview_id,
+        ip_val or "unknown",
+        mode_label,
+        sess_user,
+    )
+    return ip_val
 
 
 async def test_google_meet_storage_state(storage_state: Dict[str, Any], config: BotWorkerSettings) -> Dict[str, Any]:
@@ -227,6 +315,7 @@ class BrowserWorker:
         *,
         tenant_id: str = "default",
         username: Optional[str] = None,
+        session_id: str = "",
         expected_descriptors: Optional[List[List[float]]] = None,
         on_frame_cb: Optional[Callable[[str, str], Awaitable[None]]] = None,
         on_webrtc_signal_cb: Optional[Callable[[Dict[str, Any]], Awaitable[None]]] = None,
@@ -235,6 +324,7 @@ class BrowserWorker:
         self.config = config or bot_settings
         self.tenant_id = tenant_id
         self.username = username
+        self.session_id = (session_id or "").strip() or uuid.uuid4().hex[:10]
         self._expected_descriptor = expected_descriptors
         self._on_frame_cb = on_frame_cb
         self._on_webrtc_signal_cb = on_webrtc_signal_cb
@@ -244,6 +334,8 @@ class BrowserWorker:
         self._browser: Optional[Browser] = None
         self._context: Optional[BrowserContext] = None
         self.page: Optional[Page] = None
+        self._temp_profile_dir: Optional[Path] = None
+        self._proxy_cfg: Optional[Dict[str, str]] = None
         self._aux_browser: Optional[Browser] = None
         self._aux_context: Optional[BrowserContext] = None
         self._aux_lock: Optional[asyncio.Lock] = None
@@ -275,9 +367,10 @@ class BrowserWorker:
         self._intercom_frame = None
 
     def _build_launch_args(self) -> list[str]:
-        return [
+        args = [
             "--mute-audio",
             "--use-fake-ui-for-media-stream",
+            "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
             "--autoplay-policy=no-user-gesture-required",
             "--disable-blink-features=AutomationControlled",
             "--disable-infobars",
@@ -288,6 +381,22 @@ class BrowserWorker:
             "--disable-backgrounding-occluded-windows",
             "--disable-renderer-backgrounding",
         ]
+        insecure_origins: list[str] = []
+        raw_be = (getattr(self.config, "backend_url", "") or "").strip()
+        if raw_be.startswith("http://"):
+            parsed_be = urlparse(raw_be)
+            if parsed_be.hostname and parsed_be.hostname not in ("localhost", "127.0.0.1"):
+                origin = f"{parsed_be.scheme}://{parsed_be.netloc}"
+                if origin not in insecure_origins:
+                    insecure_origins.append(origin)
+        raw_extra = (getattr(self.config, "insecure_secure_origins", "") or "").strip()
+        for item in raw_extra.split(","):
+            val = item.strip().rstrip("/")
+            if val.startswith("http://") and val not in insecure_origins:
+                insecure_origins.append(val)
+        if insecure_origins:
+            args.append(f"--unsafely-treat-insecure-origin-as-secure={','.join(insecure_origins)}")
+        return args
 
     def _candidate_browser_channels(self) -> list[Optional[str]]:
         return _candidate_browser_channels_for(self.config.browser_channel)
@@ -331,41 +440,81 @@ class BrowserWorker:
         intercom_js = intercom_path.read_text(encoding="utf-8") if intercom_path.exists() else ""
 
         channels = self._candidate_browser_channels()
+        safe_sid = re.sub(r"[^a-zA-Z0-9_-]", "", self.session_id)[:20] or "bot"
+        self._temp_profile_dir = Path(tempfile.mkdtemp(prefix=f"smartbot_profile_{safe_sid}_"))
+        self._proxy_cfg = build_sticky_proxy_config(self.config, self.session_id)
+        if not self._proxy_cfg:
+            log.info("[Bot:%s] Proxy disabled or unconfigured; using direct connection fallback.", self.session_id)
+
+        storage_obj: Optional[Dict[str, Any]] = None
+        inline_state = getattr(self.config, "storage_state", None)
+        if isinstance(inline_state, dict) and isinstance(inline_state.get("cookies"), list):
+            storage_obj = inline_state
+        else:
+            state_raw = (self.config.storage_state_path or "").strip()
+            if state_raw:
+                state_path = Path(state_raw)
+                if state_path.is_file():
+                    try:
+                        parsed_state = json.loads(state_path.read_text(encoding="utf-8"))
+                        if isinstance(parsed_state, dict):
+                            storage_obj = parsed_state
+                    except Exception:
+                        storage_obj = None
 
         last_err: Optional[Exception] = None
         launch_sem = _get_launch_semaphore(self.config.browser_launch_concurrency)
         await asyncio.to_thread(launch_sem.acquire)
+        initial_blank_pages: list[Page] = []
         try:
             ctx_kwargs: Dict[str, Any] = {
                 "viewport": {"width": 1280, "height": 720},
                 "permissions": ["camera", "microphone"],
             }
-            inline_state = getattr(self.config, "storage_state", None)
-            if isinstance(inline_state, dict) and isinstance(inline_state.get("cookies"), list):
-                ctx_kwargs["storage_state"] = inline_state
-            else:
-                state_raw = (self.config.storage_state_path or "").strip()
-                if state_raw:
-                    state_path = Path(state_raw)
-                    if state_path.is_file():
-                        ctx_kwargs["storage_state"] = str(state_path)
+            if storage_obj is not None:
+                ctx_kwargs["storage_state"] = storage_obj
 
+            use_persistent = hasattr(self._pw.chromium, "launch_persistent_context")
             for ch in channels:
                 try:
-                    kw: Dict[str, Any] = {
-                        "headless": self.config.headless,
-                        "args": args,
-                        "ignore_default_args": ["--enable-automation"],
-                    }
-                    if ch:
-                        kw["channel"] = ch
-                    self._browser = await self._pw.chromium.launch(**kw)
-                    run_ctx_kwargs = dict(ctx_kwargs)
-                    run_ctx_kwargs["user_agent"] = await resolve_runtime_user_agent(
-                        self._browser,
-                        headless=bool(self.config.headless),
-                    )
-                    self._context = await self._browser.new_context(**run_ctx_kwargs)
+                    if use_persistent:
+                        persist_kw: Dict[str, Any] = {
+                            "user_data_dir": str(self._temp_profile_dir),
+                            "headless": self.config.headless,
+                            "args": args,
+                            "ignore_default_args": ["--enable-automation"],
+                            "viewport": {"width": 1280, "height": 720},
+                            "permissions": ["camera", "microphone"],
+                            "user_agent": _fallback_native_user_agent(),
+                        }
+                        if self._proxy_cfg:
+                            persist_kw["proxy"] = self._proxy_cfg
+                        if ch:
+                            persist_kw["channel"] = ch
+                        self._context = await self._pw.chromium.launch_persistent_context(**persist_kw)
+                        initial_blank_pages = list(getattr(self._context, "pages", []) or [])
+                        if isinstance(storage_obj, dict) and isinstance(storage_obj.get("cookies"), list) and storage_obj["cookies"]:
+                            try:
+                                await self._context.add_cookies(storage_obj["cookies"])
+                            except Exception as ck_exc:
+                                log.debug("[BrowserWorker] Failed applying cookies to persistent profile: %s", ck_exc)
+                    else:
+                        kw: Dict[str, Any] = {
+                            "headless": self.config.headless,
+                            "args": args,
+                            "ignore_default_args": ["--enable-automation"],
+                        }
+                        if self._proxy_cfg:
+                            kw["proxy"] = self._proxy_cfg
+                        if ch:
+                            kw["channel"] = ch
+                        self._browser = await self._pw.chromium.launch(**kw)
+                        run_ctx_kwargs = dict(ctx_kwargs)
+                        run_ctx_kwargs["user_agent"] = await resolve_runtime_user_agent(
+                            self._browser,
+                            headless=bool(self.config.headless),
+                        )
+                        self._context = await self._browser.new_context(**run_ctx_kwargs)
                     break
                 except Exception as exc:
                     last_err = exc
@@ -432,6 +581,12 @@ class BrowserWorker:
             await self._context.add_init_script(intercom_js)
 
         self.page = await self._context.new_page()
+        for stale_pg in initial_blank_pages:
+            if stale_pg is not self.page:
+                try:
+                    await stale_pg.close()
+                except Exception:
+                    pass
         await self._register_callbacks()
         return self.page
 
@@ -1464,6 +1619,7 @@ class BrowserWorker:
         ctx = self._context
         browser = self._browser
         pw = self._pw
+        temp_profile = self._temp_profile_dir
 
         self._screen_rec_active = False
         self._verify_page_ready = False
@@ -1476,29 +1632,37 @@ class BrowserWorker:
         self._context = None
         self._browser = None
         self._pw = None
+        self._temp_profile_dir = None
 
-        if page is not None:
-            try:
-                for frame in page.frames:
+        try:
+            if page is not None:
+                try:
+                    for frame in page.frames:
+                        try:
+                            await frame.evaluate("() => window.__AI_BOT_INTERCOM__?.close?.()")
+                        except Exception:
+                            pass
+                except Exception:
+                    pass
+            await self.stop_screencast_stream()
+            for obj, method in (
+                (screen_rec_page, "close"),
+                (verify_page, "close"),
+                (aux_ctx, "close"),
+                (aux_browser, "close"),
+                (page, "close"),
+                (ctx, "close"),
+                (browser, "close"),
+                (pw, "stop"),
+            ):
+                if obj is not None:
                     try:
-                        await frame.evaluate("() => window.__AI_BOT_INTERCOM__?.close?.()")
+                        await getattr(obj, method)()
                     except Exception:
                         pass
-            except Exception:
-                pass
-        await self.stop_screencast_stream()
-        for obj, method in (
-            (screen_rec_page, "close"),
-            (verify_page, "close"),
-            (aux_ctx, "close"),
-            (aux_browser, "close"),
-            (page, "close"),
-            (ctx, "close"),
-            (browser, "close"),
-            (pw, "stop"),
-        ):
-            if obj is not None:
+        finally:
+            if temp_profile is not None:
                 try:
-                    await getattr(obj, method)()
+                    shutil.rmtree(temp_profile, ignore_errors=True)
                 except Exception:
                     pass

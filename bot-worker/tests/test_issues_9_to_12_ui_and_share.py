@@ -115,11 +115,12 @@ class TestIssues9To12UiAndShare(unittest.IsolatedAsyncioTestCase):
         }
 
         const ctx2d = makeFakeCtx();
+        let capturedCtxOpts = null;
         const fakeCanvas = {
           width: 1280,
           height: 720,
           setAttribute() {},
-          getContext() { return ctx2d; },
+          getContext(_type, opts) { capturedCtxOpts = opts || {}; return ctx2d; },
           captureStream() { return new FakeMediaStream([makeTrack('video')]); },
           toDataURL() { return 'data:image/png;base64,abc'; }
         };
@@ -194,7 +195,8 @@ class TestIssues9To12UiAndShare(unittest.IsolatedAsyncioTestCase):
             displaySurface: settings.displaySurface,
             width: settings.width,
             height: settings.height,
-            fps: settings.frameRate
+            fps: settings.frameRate,
+            canvasAlpha: Boolean(capturedCtxOpts && capturedCtxOpts.alpha)
           }));
         })();
         """
@@ -215,6 +217,7 @@ class TestIssues9To12UiAndShare(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(res["contentHintCamera"], "detail")
         self.assertEqual(res["displaySurface"], "monitor")
         self.assertEqual((res["width"], res["height"], res["fps"]), (1280, 720, 10))
+        self.assertTrue(res["canvasAlpha"], "Canvas must keep alpha: true (BGRA) so Zoom SDK WASM sharer does not reject BGRX")
 
     async def test_issue_10_screen_share_verification_across_adapters(self) -> None:
         # Teams: share tray click actually activates getDisplayMedia -> True

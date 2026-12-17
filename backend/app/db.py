@@ -76,6 +76,11 @@ def ensure_indexes() -> None:
         db.categories.create_index([("tenant_id", ASCENDING), ("name", ASCENDING)], unique=True)
         db.classes.create_index([("tenant_id", ASCENDING), ("name", ASCENDING)], unique=True)
         db.timetables.create_index([("tenant_id", ASCENDING), ("target_id", ASCENDING)], unique=True)
+        db.timetable_slot_locks.create_index(
+            [("tenant_id", ASCENDING), ("provider", ASCENDING), ("slot_start", ASCENDING)],
+            unique=True,
+        )
+        db.timetable_slot_locks.create_index([("tenant_id", ASCENDING), ("username", ASCENDING)])
         db.tenant_settings.create_index([("tenant_id", ASCENDING)], unique=True)
         db.batches.create_index([("tenant_id", ASCENDING), ("group_id", ASCENDING)], unique=True)
         db.batches.create_index([("tenant_id", ASCENDING), ("name", ASCENDING)], unique=True)
@@ -92,5 +97,17 @@ def ensure_indexes() -> None:
         )
         db.proctoring_logs.create_index([("tenant_id", ASCENDING), ("session_id", ASCENDING)])
         db.proctoring_logs.create_index([("tenant_id", ASCENDING), ("event_id", ASCENDING)])
+
+        # On-demand Zoom Basic host pool & atomic sequence counters
+        db.zoom_hosts.create_index([("email", ASCENDING)], unique=True)
+        db.zoom_hosts.create_index(
+            [("zoom_user_id", ASCENDING)],
+            unique=True,
+            partialFilterExpression={"zoom_user_id": {"$type": "string"}},
+        )
+        db.zoom_hosts.create_index(
+            [("is_active", ASCENDING), ("is_in_use", ASCENDING), ("daily_meetings_created", ASCENDING)]
+        )
+        db.zoom_hosts.create_index([("locked_at", ASCENDING)])
     except PyMongoError as exc:
         log.warning("MongoDB index setup skipped (is MongoDB running?): %s", exc)

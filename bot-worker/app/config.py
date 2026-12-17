@@ -31,6 +31,21 @@ def _get_float(key: str, default: float) -> float:
         return default
 
 
+def _default_browser_channel() -> str:
+    if "BOT_CHANNEL" in os.environ:
+        return os.getenv("BOT_CHANNEL", "").strip()
+    if Path("/.dockerenv").exists() or _get_bool("BOT_CONTAINERIZED", False):
+        return ""
+    return "chrome"
+
+
+def _default_uploads_dir() -> Path:
+    raw = os.getenv("BOT_UPLOADS_DIR", "").strip()
+    if raw:
+        return Path(raw).resolve()
+    return ROOT_DIR / "backend" / "uploads"
+
+
 @dataclass
 class BotWorkerSettings:
     port: int = _get_int("BOT_WORKER_PORT", 7501)
@@ -43,7 +58,7 @@ class BotWorkerSettings:
     storage_state_path: str = os.getenv("BOT_STORAGE_STATE_PATH", "").strip()
     storage_state: Optional[Dict[str, Any]] = None
     headless: bool = _get_bool("BOT_HEADLESS", True)
-    browser_channel: str = os.getenv("BOT_CHANNEL", "chrome")
+    browser_channel: str = _default_browser_channel()
     canvas_width: int = 1280
     canvas_height: int = 720
     canvas_fps: int = 15
@@ -63,9 +78,44 @@ class BotWorkerSettings:
     face_match_threshold_arrival: float = _get_float("FACE_MATCH_THRESHOLD_ARRIVAL", 0.42)
     face_match_threshold_continuous: float = _get_float("FACE_MATCH_THRESHOLD_CONTINUOUS", 0.44)
     whisper_model: str = os.getenv("WHISPER_MODEL", "base").strip() or "base"
-    uploads_dir: Path = ROOT_DIR / "backend" / "uploads"
-    audio_dir: Path = ROOT_DIR / "backend" / "uploads" / "bot_audio"
+    uploads_dir: Optional[Path] = None
+    audio_dir: Optional[Path] = None
     brand_title: str = os.getenv("APP_NAME", "AI Interview Platform")
+    execution_mode: str = os.getenv("BOT_EXECUTION_MODE", "local").strip().lower() or "local"
+    container_image: str = os.getenv("BOT_CONTAINER_IMAGE", "smart-interview-bot-worker:latest").strip()
+    container_cpus: str = os.getenv("BOT_CONTAINER_CPUS", "1.5").strip() or "1.5"
+    container_memory: str = os.getenv("BOT_CONTAINER_MEMORY", "2g").strip() or "2g"
+    container_shm_size: str = os.getenv("BOT_CONTAINER_SHM_SIZE", "512m").strip() or "512m"
+    container_network: str = os.getenv("BOT_CONTAINER_NETWORK", "").strip()
+    container_backend_host: str = os.getenv("BOT_CONTAINER_BACKEND_HOST", "host.docker.internal").strip() or "host.docker.internal"
+    container_uploads_host_path: str = os.getenv("BOT_UPLOADS_HOST_PATH", "").strip()
+    container_uploads_volume: str = os.getenv("BOT_UPLOADS_VOLUME", "").strip()
+    insecure_secure_origins: str = os.getenv(
+        "BOT_INSECURE_SECURE_ORIGINS",
+        "http://host.docker.internal:7500,http://backend:7500",
+    ).strip()
+    proxy_enabled: bool = _get_bool("PROXY_ENABLED", False)
+    proxy_gateway_url: str = os.getenv("PROXY_GATEWAY_URL", "").strip()
+    proxy_username: str = os.getenv("PROXY_USERNAME", "").strip()
+    proxy_password: str = os.getenv("PROXY_PASSWORD", "").strip()
+    proxy_session_ttl_minutes: int = max(5, _get_int("PROXY_SESSION_TTL_MINUTES", 45))
+    join_jitter_min_sec: float = max(0.0, _get_float("BOT_JOIN_JITTER_MIN_SEC", 2.0))
+    join_jitter_max_sec: float = max(0.0, _get_float("BOT_JOIN_JITTER_MAX_SEC", 12.0))
+    zoom_session_warn_minutes: int = max(1, _get_int("ZOOM_SESSION_WARN_MINUTES", 32))
+    zoom_session_hard_end_minutes: int = max(2, _get_int("ZOOM_SESSION_HARD_END_MINUTES", 35))
+    meet_session_warn_minutes: int = max(1, _get_int("MEET_SESSION_WARN_MINUTES", 52))
+    meet_session_hard_end_minutes: int = max(2, _get_int("MEET_SESSION_HARD_END_MINUTES", 55))
+
+    def __post_init__(self) -> None:
+        if self.uploads_dir is None:
+            self.uploads_dir = _default_uploads_dir()
+        else:
+            self.uploads_dir = Path(self.uploads_dir)
+        if self.audio_dir is None:
+            raw_aud = os.getenv("BOT_AUDIO_DIR", "").strip()
+            self.audio_dir = Path(raw_aud).resolve() if raw_aud else (self.uploads_dir / "bot_audio")
+        else:
+            self.audio_dir = Path(self.audio_dir)
 
 
 bot_settings = BotWorkerSettings()

@@ -17,7 +17,11 @@ from app.services.question_service import (
 )
 from app.services.settings_resolver import resolve_effective_student_settings
 from app.services.spreadsheet_utils import parse_spreadsheet_rows
-from app.services.timetable_service import resolve_student_timetable
+from app.services.timetable_service import (
+    consume_student_slot_on_attempt_end,
+    release_slot_locks_for_target,
+    resolve_student_timetable,
+)
 
 USERNAME_CLEAN_RE = re.compile(r"[^a-zA-Z0-9_.-]")
 
@@ -149,6 +153,8 @@ def update_student_record(
     total_questions: Optional[int] = None,
     difficulty_counts: Optional[Dict[str, Any]] = None,
     clear_question_override: bool = False,
+    question_timer_sec: Optional[int] = None,
+    clear_timer_override: bool = False,
 ) -> Dict[str, Any]:
     """Update a student's profile, group assignment, attempts, or Face ID state in MongoDB."""
     existing = db.users.find_one({"tenant_id": tenant_id, "username": username, "role": "student"}, {"_id": 0})
@@ -190,6 +196,24 @@ def update_student_record(
         set_fields["is_terminated"] = False
         set_fields["termination_reason"] = ""
         set_fields["terminated_at"] = ""
+        consume_student_slot_on_attempt_end(db, tenant_id, username, session_id="admin_reset")
+    elif max_attempts is not None and int(max_attempts) > int(existing.get("max_attempts") or 0):
+        # If previous student slot was missed/expired and admin grants another attempt, allow fresh slot booking.
+        tt_col = getattr(db, "timetables", None)
+        cur_tt = tt_col.find_one({"tenant_id": tenant_id, "target_id": username}, {"_id": 0, "booked_by": 1, "slot_status": 1, "end_time": 1}) if tt_col is not None else None
+        if cur_tt and str(cur_tt.get("booked_by") or "") == "student":
+            st = str(cur_tt.get("slot_status") or "active").lower()
+            is_expired = False
+            if cur_tt.get("end_time"):
+                try:
+                    dt_e = datetime.fromisoformat(str(cur_tt["end_time"]).replace("Z", "+00:00"))
+                    if dt_e.tzinfo is None:
+                        dt_e = dt_e.replace(tzinfo=timezone.utc)
+                    is_expired = datetime.now(timezone.utc) > dt_e.astimezone(timezone.utc)
+                except Exception:
+                    pass
+            if st == "missed" or (st == "active" and is_expired):
+                consume_student_slot_on_attempt_end(db, tenant_id, username, session_id="admin_attempt_increase")
     if reset_face_id:
         if existing.get("face_photo_path"):
             _remove_student_upload_file(existing["face_photo_path"])
@@ -206,6 +230,16 @@ def update_student_record(
         unset_fields["voice_pass_nonce"] = ""
     if preferred_categories is not None:
         set_fields["preferred_categories"] = [c.strip() for c in preferred_categories if c.strip()]
+
+    if clear_timer_override:
+        unset_fields["question_timer_sec"] = ""
+    elif question_timer_sec is not None:
+        if int(question_timer_sec) < 30 or int(question_timer_sec) > 3600:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Question timer must be between 30 and 3600 seconds.",
+            )
+        set_fields["question_timer_sec"] = int(question_timer_sec)
 
     if clear_question_override:
         unset_fields["total_questions"] = ""
@@ -312,6 +346,7 @@ def delete_student_record(db: Any, tenant_id: str, username: str) -> None:
     # Wipe all MongoDB records for this student within the organization
     db.users.delete_one({"tenant_id": tenant_id, "username": username, "role": "student"})
     db.batches.update_many({"tenant_id": tenant_id, "students": username}, {"$pull": {"students": username}})
+    release_slot_locks_for_target(db, tenant_id, username)
     db.timetables.delete_many({"tenant_id": tenant_id, "target_id": username})
     db.sessions.delete_many({"tenant_id": tenant_id, "username": username})
     db.exam_sessions.delete_many({"tenant_id": tenant_id, "username": username})
@@ -336,8 +371,13 @@ def get_student_full_profile(db: Any, tenant_id: str, username: str) -> Dict[str
 
     resolved_tt = resolve_student_timetable(db, tenant_id, student)
     schedule = resolved_tt.get("schedule")
-    if schedule and resolved_tt.get("source"):
-        schedule = {**schedule, "source": resolved_tt["source"]}
+    if schedule:
+        schedule = {
+            **schedule,
+            "source": resolved_tt.get("source") or schedule.get("source"),
+            "slot_state": resolved_tt.get("slot_state") or schedule.get("slot_status") or "active",
+            "booked_by": resolved_tt.get("booked_by") or schedule.get("booked_by") or "admin",
+        }
 
     raw_subs = list(
         db.submissions.find({"tenant_id": tenant_id, "username": username}, {"_id": 0}).sort("submitted_at", -1)
@@ -435,6 +475,8 @@ def get_student_full_profile(db: Any, tenant_id: str, username: str) -> Dict[str
     return {
         "profile": student,
         "schedule": schedule,
+        "schedule_state": resolved_tt.get("slot_state", "no_timetable"),
+        "schedule_selection_mode": resolved_tt.get("schedule_selection_mode", "admin"),
         "history": history,
         "available_categories": categories,
         "category_options": category_options,

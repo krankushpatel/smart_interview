@@ -4,6 +4,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import re
 import threading
 import uuid
 from datetime import datetime, timezone
@@ -52,6 +53,23 @@ class PlatformSettingsPayload(BaseModel):
         le=1800,
     )
     zoom_bot_join_as_host: bool = False
+    zoom_max_concurrent_per_host: int = Field(default=1, ge=1, le=50)
+    zoom_host_pool: str = Field(default="", max_length=1500)
+    zoom_host_email_domain: str = Field(default="", max_length=160)
+    zoom_host_email_prefix: str = Field(default="interview-host", max_length=60)
+    zoom_user_create_action: Literal["autoCreate", "custCreate", "create"] = "autoCreate"
+    zoom_max_auto_hosts: int = Field(default=500, ge=1, le=5000)
+    zoom_session_warn_minutes: int = Field(default=32, ge=5, le=180)
+    zoom_session_hard_end_minutes: int = Field(default=35, ge=6, le=200)
+    meet_session_warn_minutes: int = Field(default=52, ge=5, le=180)
+    meet_session_hard_end_minutes: int = Field(default=55, ge=6, le=200)
+
+    # Per-Bot Sticky Proxy Settings (optional; forwarded to bot-worker)
+    proxy_enabled: bool = False
+    proxy_gateway_url: str = Field(default="", max_length=300)
+    proxy_username: str = Field(default="", max_length=160)
+    proxy_password: str = Field(default="", max_length=250)
+    proxy_session_ttl_minutes: int = Field(default=45, ge=5, le=240)
 
     # Security & Demo
     single_session_per_user: bool = Field(default=settings.single_session_per_user)
@@ -76,6 +94,8 @@ class PlatformSettingsPayload(BaseModel):
     zoom_account_id: str = Field(default="", max_length=120)
     zoom_client_id: str = Field(default="", max_length=120)
     zoom_client_secret: str = Field(default="", max_length=200)
+    zoom_meeting_sdk_client_id: str = Field(default="", max_length=120)
+    zoom_meeting_sdk_client_secret: str = Field(default="", max_length=200)
     zoom_video_sdk_key: str = Field(default="", max_length=120)
     zoom_video_sdk_secret: str = Field(default="", max_length=200)
     google_meet_client_id: str = Field(default="", max_length=200)
@@ -98,10 +118,12 @@ SECRET_SETTINGS_KEYS = frozenset({
     "smtp_password",
     "ngrok_authtoken",
     "zoom_client_secret",
+    "zoom_meeting_sdk_client_secret",
     "zoom_video_sdk_secret",
     "google_meet_client_secret",
     "google_meet_refresh_token",
     "teams_client_secret",
+    "proxy_password",
 })
 _MASKED_SENTINELS = frozenset({"***", "********", "••••••••", "__MASKED__"})
 GOOGLE_AUTH_COOKIE_NAMES = frozenset({
@@ -120,6 +142,13 @@ _gmeet_rr_idx = 0
 def _is_masked_or_blank(val: Any) -> bool:
     s = str(val or "").strip()
     return (not s) or (s in _MASKED_SENTINELS) or (set(s) <= {"*", "•"})
+
+
+def resolve_secret_override(submitted: Any, stored: Any) -> str:
+    """Use submitted secret when edited cleanly; otherwise fall back to stored secret."""
+    if _is_masked_or_blank(submitted):
+        return str(stored or "").strip()
+    return str(submitted or "").strip()
 
 
 def validate_google_meet_storage_state(raw_obj: Any, *, label: str = "") -> Dict[str, Any]:
@@ -349,6 +378,7 @@ def build_secrets_status(eff: Dict[str, Any]) -> Dict[str, Any]:
         "smtp_password": bool(eff.get("smtp_password")),
         "ngrok_authtoken": bool(eff.get("ngrok_authtoken")),
         "zoom_client_secret": bool(eff.get("zoom_client_secret")),
+        "zoom_meeting_sdk_client_secret": bool(eff.get("zoom_meeting_sdk_client_secret")),
         "zoom_video_sdk_secret": bool(eff.get("zoom_video_sdk_secret")),
         "google_meet_client_secret": bool(eff.get("google_meet_client_secret")),
         "google_meet_refresh_token": bool(eff.get("google_meet_refresh_token")),
@@ -357,6 +387,19 @@ def build_secrets_status(eff: Dict[str, Any]) -> Dict[str, Any]:
         "teams_client_secret": bool(eff.get("teams_client_secret")),
         "smtp_configured": bool(eff.get("smtp_user") and eff.get("smtp_password")),
         "zoom_configured": bool(eff.get("zoom_account_id") and eff.get("zoom_client_id") and eff.get("zoom_client_secret")),
+        "zoom_meeting_sdk_configured": bool(
+            eff.get("zoom_meeting_sdk_client_id") and eff.get("zoom_meeting_sdk_client_secret")
+        ),
+        "zoom_auto_provision_configured": bool(
+            eff.get("zoom_account_id")
+            and eff.get("zoom_client_id")
+            and eff.get("zoom_client_secret")
+            and eff.get("zoom_host_email_domain")
+        ),
+        "proxy_password": bool(eff.get("proxy_password")),
+        "proxy_configured": bool(
+            eff.get("proxy_enabled") and eff.get("proxy_gateway_url") and eff.get("proxy_username")
+        ),
         "zoom_video_sdk_configured": bool(
             (eff.get("zoom_video_sdk_key") and eff.get("zoom_video_sdk_secret"))
             or (eff.get("zoom_client_id") and eff.get("zoom_client_secret"))
@@ -396,6 +439,15 @@ API_KEY_ENV_MAP = {
     "zoom_account_id": "ZOOM_ACCOUNT_ID",
     "zoom_client_id": "ZOOM_CLIENT_ID",
     "zoom_client_secret": "ZOOM_CLIENT_SECRET",
+    "zoom_meeting_sdk_client_id": "ZOOM_MEETING_SDK_CLIENT_ID",
+    "zoom_meeting_sdk_client_secret": "ZOOM_MEETING_SDK_CLIENT_SECRET",
+    "zoom_host_pool": "ZOOM_HOST_POOL",
+    "zoom_host_email_domain": "ZOOM_HOST_EMAIL_DOMAIN",
+    "zoom_host_email_prefix": "ZOOM_HOST_EMAIL_PREFIX",
+    "zoom_user_create_action": "ZOOM_USER_CREATE_ACTION",
+    "proxy_gateway_url": "PROXY_GATEWAY_URL",
+    "proxy_username": "PROXY_USERNAME",
+    "proxy_password": "PROXY_PASSWORD",
     "zoom_video_sdk_key": "ZOOM_VIDEO_SDK_KEY",
     "zoom_video_sdk_secret": "ZOOM_VIDEO_SDK_SECRET",
     "google_meet_client_id": "GOOGLE_MEET_CLIENT_ID",
@@ -422,6 +474,10 @@ def _read_env_keys() -> Dict[str, str]:
         dom = out["ngrok_domain"].replace("https://", "").replace("http://", "").strip("/")
         if dom:
             out["public_base_url"] = f"https://{dom}"
+    if not out.get("zoom_host_email_prefix"):
+        out["zoom_host_email_prefix"] = "interview-host"
+    if out.get("zoom_user_create_action") not in ("autoCreate", "custCreate", "create"):
+        out["zoom_user_create_action"] = "autoCreate"
     return out
 
 
@@ -482,11 +538,23 @@ def _env_bool(key: str, default: bool) -> bool:
 
 
 def get_env_defaults() -> Dict[str, Any]:
+    warn_m = _env_int("ZOOM_SESSION_WARN_MINUTES", 32, 5, 180)
+    hard_end_m = max(warn_m + 1, _env_int("ZOOM_SESSION_HARD_END_MINUTES", 35, 6, 200))
+    meet_warn_m = _env_int("MEET_SESSION_WARN_MINUTES", 52, 5, 180)
+    meet_hard_end_m = max(meet_warn_m + 1, _env_int("MEET_SESSION_HARD_END_MINUTES", 55, 6, 200))
     return PlatformSettingsPayload(
         stt_provider="whisper" if settings.stt_provider == "whisper" else "deepgram",
         deepgram_model="nova-2" if settings.deepgram_model == "nova-2" else "nova-3",
         bot_max_concurrent=_env_int("BOT_MAX_CONCURRENT", 5, 1, 50),
         zoom_bot_join_as_host=_env_bool("ZOOM_BOT_JOIN_AS_HOST", False),
+        zoom_max_concurrent_per_host=_env_int("ZOOM_MAX_CONCURRENT_PER_HOST", 1, 1, 50),
+        zoom_max_auto_hosts=_env_int("ZOOM_MAX_AUTO_HOSTS", 500, 1, 5000),
+        zoom_session_warn_minutes=warn_m,
+        zoom_session_hard_end_minutes=hard_end_m,
+        meet_session_warn_minutes=meet_warn_m,
+        meet_session_hard_end_minutes=meet_hard_end_m,
+        proxy_enabled=_env_bool("PROXY_ENABLED", False),
+        proxy_session_ttl_minutes=_env_int("PROXY_SESSION_TTL_MINUTES", 45, 5, 240),
         **_read_env_keys(),
     ).model_dump()
 
@@ -517,6 +585,28 @@ def get_public_base_url() -> str:
     if dom:
         return f"https://{dom}"
     return (settings.frontend_url or "http://localhost:1903").rstrip("/")
+
+
+def reveal_platform_secret(secret_key: str) -> Dict[str, Any]:
+    """Return one saved platform secret value and origin ('env' | 'db' | 'unset') for Super Admin inspection."""
+    key = (secret_key or "").strip()
+    eff = get_effective_settings()
+    if key in SECRET_SETTINGS_KEYS:
+        val = str(eff.get(key) or "")
+        env_name = API_KEY_ENV_MAP.get(key, "")
+        in_env = bool(env_name and os.getenv(env_name, "").strip())
+        source = "env" if in_env else ("db" if val.strip() else "unset")
+        return {"key": key, "value": val, "is_set": bool(val.strip()), "source": source}
+
+    if key.startswith("custom:"):
+        cp_id = key.split(":", 1)[1].strip()
+        for cp in (eff.get("custom_providers") or []):
+            if isinstance(cp, dict) and str(cp.get("id") or "").strip() == cp_id:
+                val = str(cp.get("api_key") or "")
+                return {"key": key, "value": val, "is_set": bool(val.strip()), "source": "db" if val.strip() else "unset"}
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Custom provider '{cp_id}' not found.")
+
+    raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Unsupported secret field requested.")
 
 
 def save_platform_settings(payload: PlatformSettingsPayload, updated_by: str) -> Dict[str, Any]:
@@ -564,12 +654,36 @@ def save_platform_settings(payload: PlatformSettingsPayload, updated_by: str) ->
         resolved_custom.append(cp)
     data["custom_providers"] = resolved_custom
 
+    data["zoom_host_email_domain"] = (
+        str(data.get("zoom_host_email_domain") or "").strip().lstrip("@").lower()
+    )
+    data["zoom_host_email_prefix"] = (
+        re.sub(r"[^a-zA-Z0-9._-]", "", str(data.get("zoom_host_email_prefix") or "interview-host").strip())
+        or "interview-host"
+    )
+    warn_m = max(5, int(data.get("zoom_session_warn_minutes") or 32))
+    hard_m = max(warn_m + 1, int(data.get("zoom_session_hard_end_minutes") or 35))
+    data["zoom_session_warn_minutes"] = warn_m
+    data["zoom_session_hard_end_minutes"] = hard_m
+    meet_warn_m = max(5, int(data.get("meet_session_warn_minutes") or 52))
+    meet_hard_m = max(meet_warn_m + 1, int(data.get("meet_session_hard_end_minutes") or 55))
+    data["meet_session_warn_minutes"] = meet_warn_m
+    data["meet_session_hard_end_minutes"] = meet_hard_m
+
     api_updates = {k: str(data.pop(k, "") or "") for k in list(API_KEY_ENV_MAP.keys())}
     _write_env_keys(api_updates)
     _write_raw_env(
         {
             "BOT_MAX_CONCURRENT": str(int(data.get("bot_max_concurrent") or 5)),
             "ZOOM_BOT_JOIN_AS_HOST": "true" if data.get("zoom_bot_join_as_host") else "false",
+            "ZOOM_MAX_CONCURRENT_PER_HOST": str(int(data.get("zoom_max_concurrent_per_host") or 1)),
+            "ZOOM_MAX_AUTO_HOSTS": str(int(data.get("zoom_max_auto_hosts") or 500)),
+            "ZOOM_SESSION_WARN_MINUTES": str(warn_m),
+            "ZOOM_SESSION_HARD_END_MINUTES": str(hard_m),
+            "MEET_SESSION_WARN_MINUTES": str(meet_warn_m),
+            "MEET_SESSION_HARD_END_MINUTES": str(meet_hard_m),
+            "PROXY_ENABLED": "true" if data.get("proxy_enabled") else "false",
+            "PROXY_SESSION_TTL_MINUTES": str(int(data.get("proxy_session_ttl_minutes") or 45)),
         }
     )
 

@@ -225,6 +225,38 @@ def _collect_attempt_inputs(
                 }
             )
 
+    sess_col = getattr(db, "exam_sessions", None)
+    sess_doc = (
+        sess_col.find_one(
+            {"tenant_id": tenant_id, "username": username, "session_id": session_id},
+            {"_id": 0, "ended_reason": 1, "assigned_questions": 1, "total_questions": 1},
+        )
+        if sess_col is not None
+        else None
+    ) or {}
+    ended_reason = str(sess_doc.get("ended_reason") or "").strip()
+    is_time_limit_cutoff = ended_reason == "time_limit_cutoff"
+    assigned = sess_doc.get("assigned_questions") or []
+    # Keep empty answers -> 404 when nothing was answered; for non-cutoff exits with >=1 entry, score full assigned set.
+    if answers and not is_time_limit_cutoff and assigned:
+        for aq_idx, aq in enumerate(assigned):
+            if not isinstance(aq, dict):
+                continue
+            qid = _coerce_qid(aq.get("question_id", aq_idx + 1), aq_idx + 1)
+            if str(qid) in seen:
+                continue
+            seen.add(str(qid))
+            q_order = aq.get("question_order") or (aq_idx + 1)
+            answers.append(
+                {
+                    "question_id": qid,
+                    "question_order": int(q_order),
+                    "question_text": str(aq.get("question_text") or aq.get("question") or ""),
+                    "category": str(aq.get("category") or "General"),
+                    "answer": "",
+                }
+            )
+
     return answers, existing_eval
 
 
@@ -392,12 +424,30 @@ async def _evaluate_session_core(
     )
     behavior = compute_behavior_analysis(proctor_logs)
 
+    sess_col = getattr(db, "exam_sessions", None)
+    sess_meta = (
+        await asyncio.to_thread(
+            sess_col.find_one,
+            {"tenant_id": tenant_id, "username": username, "session_id": session_id},
+            {"_id": 0, "ended_reason": 1, "total_questions": 1},
+        )
+        if sess_col is not None
+        else None
+    ) or {}
+    ended_reason = str(sess_meta.get("ended_reason") or "").strip()
+    is_time_limit_cutoff = ended_reason == "time_limit_cutoff"
+    try:
+        declared_total = int(sess_meta.get("total_questions") or 0) if not is_time_limit_cutoff else 0
+    except (TypeError, ValueError):
+        declared_total = 0
+
     scored = [q for q in question_results if q.get("ai_used") or q.get("skipped")]
     ai_scored_count = sum(1 for q in question_results if q.get("ai_used"))
     failed = [q for q in question_results if not q.get("ai_used") and not q.get("skipped")]
 
     total = sum(float(q.get("average_score", 0.0)) for q in scored)
-    raw_score = _round_half_up((total / len(scored)) * 10) if scored else 0
+    denom = len(scored) if is_time_limit_cutoff else max(len(scored), declared_total)
+    raw_score = _round_half_up((total / denom) * 10) if scored and denom > 0 else 0
     penalty = behavior["penalty_percentage"]
     adjusted_score = max(0, _round_half_up(raw_score - penalty))
 
@@ -451,6 +501,9 @@ async def _evaluate_session_core(
             "grade": grade,
             "pass_threshold": pass_threshold,
             "excellent_threshold": excellent_threshold,
+            "scoring_scope": "displayed_only" if is_time_limit_cutoff else "full_assigned",
+            "ended_reason": ended_reason or "completed",
+            "displayed_questions_count": len(question_results),
             "summary": ai_summary,
         },
         "needs_human_review": bool(review_reasons),

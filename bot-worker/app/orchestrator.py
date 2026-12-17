@@ -3,13 +3,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import random
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, List, Optional
 
 from .adapters import BasePlatformAdapter, ChatMessage, create_adapter_for_url
-from .browser_worker import BrowserWorker
+from .browser_worker import BrowserWorker, resolve_and_log_outbound_ip
 from .config import BotWorkerSettings
 from .transcriber import AudioTranscriber, TranscriptionResult
 
@@ -85,6 +86,7 @@ class InterviewOrchestrator:
         session_id: str,
         candidate_name: str,
         meeting_url: str,
+        sdk_bot_url: str = "",
         provider: str,
         questions: List[Dict[str, Any]],
         config: BotWorkerSettings,
@@ -99,6 +101,7 @@ class InterviewOrchestrator:
         self.session_id = session_id
         self.candidate_name = candidate_name or username
         self.meeting_url = meeting_url
+        self.sdk_bot_url = (sdk_bot_url or "").strip()
         self.provider = provider
         self.config = config
         self.on_event_cb = on_event_cb
@@ -125,6 +128,7 @@ class InterviewOrchestrator:
             config,
             tenant_id=tenant_id,
             username=username,
+            session_id=session_id,
             expected_descriptors=expected_descriptors,
             on_frame_cb=on_frame_cb,
             on_webrtc_signal_cb=on_webrtc_cb,
@@ -132,6 +136,9 @@ class InterviewOrchestrator:
         )
         self.adapter: Optional[BasePlatformAdapter] = None
         self._abort_requested = False
+        self._session_mono_start = time.monotonic()
+        self._duration_warned = False
+        self._duration_limit_ended = False
         self._last_identity_seq = 0
         self._last_identity_warn_ts = 0.0
         self._last_multi_face_warn_ts = 0.0
@@ -147,6 +154,31 @@ class InterviewOrchestrator:
 
     def request_abort(self) -> None:
         self._abort_requested = True
+
+    async def _apply_join_jitter(self) -> float:
+        """Apply randomized 2-to-12s anti-burst jitter before Zoom join requests."""
+        lo = max(0.0, float(getattr(self.config, "join_jitter_min_sec", 2.0) or 0.0))
+        hi = max(lo, float(getattr(self.config, "join_jitter_max_sec", 12.0) or lo))
+        if hi <= 0.0:
+            return 0.0
+        delay = random.uniform(lo, hi)
+        log.info("[Bot:%s] Applying startup join jitter delay=%.2fs before Zoom join.", self.session_id, delay)
+        deadline = time.monotonic() + delay
+        while time.monotonic() < deadline:
+            if self._abort_requested:
+                break
+            await asyncio.sleep(min(0.25, max(0.0, deadline - time.monotonic())))
+        return delay
+
+    def _zoom_guard_thresholds_sec(self) -> tuple[float, float]:
+        warn_min = max(1, int(getattr(self.config, "zoom_session_warn_minutes", 32) or 32))
+        end_min = max(warn_min + 1, int(getattr(self.config, "zoom_session_hard_end_minutes", 35) or 35))
+        return float(warn_min * 60), float(end_min * 60)
+
+    def _meet_guard_thresholds_sec(self) -> tuple[float, float]:
+        warn_min = max(1, int(getattr(self.config, "meet_session_warn_minutes", 52) or 52))
+        end_min = max(warn_min + 1, int(getattr(self.config, "meet_session_hard_end_minutes", 55) or 55))
+        return float(warn_min * 60), float(end_min * 60)
 
     async def force_abort_now(self) -> None:
         """Signal abort first so run() unwinds, flushes saved answers/recordings, and closes cleanly."""
@@ -288,16 +320,37 @@ class InterviewOrchestrator:
 
         try:
             self.status = "joining"
+            self._session_mono_start = time.monotonic()
             await self._emit({"event": "status", "status": "joining"})
             await self.worker.start()
+
+            await resolve_and_log_outbound_ip(
+                self.session_id,
+                getattr(self.worker, "_proxy_cfg", None),
+                ttl_minutes=int(getattr(self.config, "proxy_session_ttl_minutes", 45) or 45),
+            )
+            if self.provider == "zoom" and not self._abort_requested:
+                await self._apply_join_jitter()
+
+            if self._abort_requested:
+                self.status = "aborted"
+                await self._emit({
+                    "event": "completed",
+                    "status": "aborted",
+                    "failure_code": "aborted",
+                    "reason": "Interview aborted before joining meeting.",
+                    "answers": [],
+                })
+                return InterviewResult(self.tenant_id, self.username, self.session_id, self.candidate_name, self.provider, "aborted", error="Interview aborted before joining meeting.", started_at=started_at, finished_at=time.time())
 
             self.adapter = create_adapter_for_url(self.meeting_url, self.worker, provider_hint=self.provider)
             self.adapter.set_abort_check(lambda: self._abort_requested)
             first_topic = self.questions[0].category
             await self.worker.show_welcome(self.candidate_name, len(self.questions), topic=first_topic)
 
+            join_target_url = self.sdk_bot_url or self.meeting_url
             joined = await self.adapter.join(
-                self.meeting_url,
+                join_target_url,
                 bot_name=self.config.bot_name,
                 lobby_timeout_sec=self.config.lobby_wait_timeout_sec,
             )
@@ -469,7 +522,8 @@ class InterviewOrchestrator:
                     await self.worker.show_transition(f"Question {idx + 1} Recorded", "Loading next question...")
                     await asyncio.sleep(2.0)
 
-            self._pad_remaining_questions(records)
+            if not self._duration_limit_ended:
+                self._pad_remaining_questions(records)
 
             if not self._abort_requested and self.worker.page is not None and await self.adapter.is_in_call():
                 await self.worker.show_completed(self.candidate_name)
@@ -504,7 +558,7 @@ class InterviewOrchestrator:
             if pending_answer_tasks:
                 await asyncio.gather(*pending_answer_tasks, return_exceptions=True)
 
-            if self._abort_requested:
+            if self._abort_requested and not self._duration_limit_ended:
                 final_status = "aborted"
             self.status = final_status
             result = InterviewResult(
@@ -523,6 +577,7 @@ class InterviewOrchestrator:
             await self._emit({
                 "event": "completed",
                 "status": final_status,
+                **({"duration_limit_ended": True} if self._duration_limit_ended else {}),
                 **({"failure_code": "aborted", "reason": "Interview aborted by system."} if final_status == "aborted" else {}),
                 "video_file": saved_vid_rel,
                 "audio_file": saved_audio_rel,
@@ -541,7 +596,8 @@ class InterviewOrchestrator:
                     pass
             has_prior_records = any(bool((r.answer or "").strip()) or r.status in ("submitted", "auto_submitted", "ended") for r in records)
             if has_prior_records:
-                self._pad_remaining_questions(records)
+                if not self._duration_limit_ended:
+                    self._pad_remaining_questions(records)
                 serialized_partial = self._serialize_records(records)
             else:
                 serialized_partial = []
@@ -551,6 +607,7 @@ class InterviewOrchestrator:
                 await self._emit({
                     "event": "completed",
                     "status": "aborted",
+                    **({"duration_limit_ended": True} if self._duration_limit_ended else {}),
                     "failure_code": "aborted",
                     "reason": "Interview session stopped.",
                     "answers": serialized_partial,
@@ -681,6 +738,26 @@ class InterviewOrchestrator:
                 if ms_sil is None or ms_sil >= self.config.silence_timeout_sec * 1000:
                     nudged = True
                     await self.adapter.send_chat(f"Still thinking? {_fmt_mmss(rem)} left. Speak your answer or type /skip.")
+
+            if self.provider in ("zoom", "google_meet"):
+                warn_cap_sec, end_cap_sec = (
+                    self._zoom_guard_thresholds_sec()
+                    if self.provider == "zoom"
+                    else self._meet_guard_thresholds_sec()
+                )
+                sess_elapsed = time.monotonic() - self._session_mono_start
+                if not self._duration_warned and sess_elapsed >= warn_cap_sec:
+                    self._duration_warned = True
+                    await self.adapter.send_chat("⏳ 3 minutes remaining before this interview session concludes automatically.")
+                if sess_elapsed >= end_cap_sec:
+                    self._duration_limit_ended = True
+                    log.warning(
+                        "[Orchestrator:%s] Reached %.0fs %s session limit; concluding interview gracefully.",
+                        self.session_id,
+                        end_cap_sec,
+                        self.provider,
+                    )
+                    return "ended"
 
             if now - last_alive >= 3.0:
                 last_alive = now

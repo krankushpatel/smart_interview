@@ -103,8 +103,21 @@ import { UiSelectComponent, UiSelectOption } from '../../../components/ui-select
                 <strong>{{ s.name }} <small>({{ s.username }})</small></strong>
                 <span class="pill" [class.ok]="s.face_registered">{{ s.face_registered ? 'Face ID Registered' : 'Face ID Pending' }}</span>
                 <span class="pill danger" *ngIf="s.is_terminated">Terminated</span>
+                <span
+                  class="pill"
+                  [class.ok]="s.schedule_summary?.has_schedule && s.schedule_summary?.slot_status === 'active'"
+                  [class.danger]="s.schedule_summary?.slot_status === 'missed'"
+                  *ngIf="s.schedule_summary as ss"
+                >
+                  {{ formatStudentScheduleBadge(ss) }}
+                </span>
               </div>
-              <span class="sub-line">{{ s.email }} &middot; Group: None &middot; Attempts: {{ s.attempts_taken }}/{{ s.max_attempts }}</span>
+              <span class="sub-line">
+                {{ s.email }} &middot; Group: None &middot; Attempts: {{ s.attempts_taken }}/{{ s.max_attempts }}
+                <ng-container *ngIf="s.schedule_summary?.has_schedule && s.schedule_summary?.start_time as st">
+                  &middot; Slot: {{ st | date:'d MMM, h:mm a':'+0530' }} IST
+                </ng-container>
+              </span>
             </div>
             <div class="item-actions" (click)="$event.stopPropagation()">
               <button type="button" class="btn-sm" (click)="openEditStudent(s)">Edit</button>
@@ -225,8 +238,21 @@ import { UiSelectComponent, UiSelectOption } from '../../../components/ui-select
                     <strong>{{ s.name }} <small>({{ s.username }})</small></strong>
                     <span class="pill" [class.ok]="s.face_registered">{{ s.face_registered ? 'Face ID Registered' : 'Face ID Pending' }}</span>
                     <span class="pill danger" *ngIf="s.is_terminated">Terminated</span>
+                    <span
+                      class="pill"
+                      [class.ok]="s.schedule_summary?.has_schedule && s.schedule_summary?.slot_status === 'active'"
+                      [class.danger]="s.schedule_summary?.slot_status === 'missed'"
+                      *ngIf="s.schedule_summary as ss"
+                    >
+                      {{ formatStudentScheduleBadge(ss) }}
+                    </span>
                   </div>
-                  <span class="sub-line">{{ s.email }} &middot; Attempts: {{ s.attempts_taken }}/{{ s.max_attempts }}</span>
+                  <span class="sub-line">
+                    {{ s.email }} &middot; Attempts: {{ s.attempts_taken }}/{{ s.max_attempts }}
+                    <ng-container *ngIf="s.schedule_summary?.has_schedule && s.schedule_summary?.start_time as st">
+                      &middot; Slot: {{ st | date:'d MMM, h:mm a':'+0530' }} IST
+                    </ng-container>
+                  </span>
                 </div>
                 <div class="item-actions" (click)="$event.stopPropagation()">
                   <button type="button" class="btn-sm" (click)="openEditStudent(s)">Edit</button>
@@ -274,6 +300,7 @@ import { UiSelectComponent, UiSelectOption } from '../../../components/ui-select
       (closed)="showProfileModal = false"
       (updated)="reloadAll()"
       (editRequested)="showProfileModal = false; openEditStudent($event)"
+      (scheduleRequested)="showProfileModal = false; openSchedule($event.username, $event.name, 'student')"
     ></app-student-profile-modal>
 
     <app-create-group-modal
@@ -565,6 +592,20 @@ export class AdminStudentsComponent implements OnInit, OnChanges {
   openEditStudent(student: StudentRow): void {
     this.editingStudent = student;
     this.showEditModal = true;
+  }
+
+  formatStudentScheduleBadge(ss?: StudentRow['schedule_summary']): string {
+    if (!ss || ss.slot_status === 'no_timetable' || ss.slot_status === 'consumed') return 'No Slot';
+    const modeMap: Record<string, string> = {
+      web_portal: 'Chrome',
+      zoom: 'Zoom',
+      google_meet: 'Meet',
+      teams: 'Teams',
+    };
+    const m = modeMap[ss.conferencing_provider || 'web_portal'] || 'Chrome';
+    if (ss.slot_status === 'missed') return `${m} · Missed`;
+    if (ss.slot_status === 'inactive') return `${m} · Inactive`;
+    return `${m} · ${ss.booked_by === 'student' ? 'Self-Booked' : 'Scheduled'}`;
   }
 
   openProfile(username: string): void {

@@ -526,6 +526,49 @@ class TestSuperAdminPortal(unittest.TestCase):
             self.assertTrue(r_tm.json()["success"])
             mock_tm.assert_awaited_once_with("t-id", "c-id", "saved-teams-sec")
 
+            # Masked dot placeholder sent from UI must safely resolve to saved stored secret
+            r_gm_masked = self.client.post(
+                "/api/super-admin/google-meet/test",
+                json={
+                    "google_meet_client_id": "gm-client-id",
+                    "google_meet_client_secret": "••••••••••••",
+                    "google_meet_refresh_token": "••••••••••••",
+                },
+                headers=sa_hdr,
+            )
+            self.assertEqual(r_gm_masked.status_code, 200)
+            mock_gm.assert_awaited_with("gm-client-id", "saved-gm-sec", "saved-gm-ref")
+
+    def test_secret_reveal_endpoint_auth_and_safe_scope(self) -> None:
+        with (
+            patch.object(auth_deps, "get_db", return_value=self.db),
+            patch.object(auth_routes, "get_db", return_value=self.db),
+            patch.object(super_admin_routes, "get_db", return_value=self.db),
+            patch.object(
+                platform_settings,
+                "get_effective_settings",
+                return_value={
+                    "zoom_client_secret": "real-zoom-env-secret",
+                    "custom_providers": [{"id": "c1", "display_name": "Custom", "api_key": "ck-1234", "model_name": "m1"}],
+                },
+            ),
+            patch.dict("os.environ", {"ZOOM_CLIENT_SECRET": "real-zoom-env-secret"}, clear=False),
+        ):
+            # Unauthenticated request must fail
+            r_unauth = self.client.get("/api/super-admin/settings/secret-reveal/zoom_client_secret")
+            self.assertIn(r_unauth.status_code, (401, 403))
+
+            sa_tok = self._login("superadmin", "superpass123").json()["access_token"]
+            sa_hdr = {"Authorization": f"Bearer {sa_tok}", "user-agent": "test-agent"}
+
+            r_ok = self.client.get("/api/super-admin/settings/secret-reveal/zoom_client_secret", headers=sa_hdr)
+            self.assertEqual(r_ok.status_code, 200)
+            self.assertEqual(r_ok.json()["value"], "real-zoom-env-secret")
+            self.assertEqual(r_ok.json()["source"], "env")
+
+            r_bad = self.client.get("/api/super-admin/settings/secret-reveal/google_meet_bot_sessions", headers=sa_hdr)
+            self.assertEqual(r_bad.status_code, 400)
+
     def test_google_meet_bot_session_upload_masking_test_delete_and_zoom_isolation(self) -> None:
         import asyncio as _asyncio
         future_exp = int(datetime.now(timezone.utc).timestamp()) + 86400 * 30

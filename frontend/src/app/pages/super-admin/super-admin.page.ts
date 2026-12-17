@@ -87,6 +87,15 @@ export class SuperAdminPage implements OnInit, OnDestroy {
     { value: false, label: 'Guest - Join via guest link (Default)' },
     { value: true, label: 'Host - Join as meeting host' },
   ];
+  readonly zoomUserCreateActionOptions: UiSelectOption[] = [
+    { value: 'autoCreate', label: 'autoCreate (Default — Managed Domain)' },
+    { value: 'custCreate', label: 'custCreate (API-Only Non-Login Host)' },
+    { value: 'create', label: 'create (Email Verification Invite)' },
+  ];
+  readonly proxyModeOptions: UiSelectOption[] = [
+    { value: false, label: 'Disabled - Direct connection (Default)' },
+    { value: true, label: 'Enabled - Sticky IP per bot session' },
+  ];
   readonly orgTypeOptions: UiSelectOption[] = [
     { value: 'company', label: 'Company' },
     { value: 'college', label: 'College' },
@@ -134,6 +143,21 @@ export class SuperAdminPage implements OnInit, OnDestroy {
     bot_warn_before_sec: 60,
     bot_candidate_wait_timeout_sec: 300,
     zoom_bot_join_as_host: false,
+    zoom_max_concurrent_per_host: 1,
+    zoom_host_pool: '',
+    zoom_host_email_domain: '',
+    zoom_host_email_prefix: 'interview-host',
+    zoom_user_create_action: 'autoCreate',
+    zoom_max_auto_hosts: 500,
+    zoom_session_warn_minutes: 32,
+    zoom_session_hard_end_minutes: 35,
+    meet_session_warn_minutes: 52,
+    meet_session_hard_end_minutes: 55,
+    proxy_enabled: false,
+    proxy_gateway_url: '',
+    proxy_username: '',
+    proxy_password: '',
+    proxy_session_ttl_minutes: 45,
     single_session_per_user: false,
     demo_notify_email: '',
     gemini_api_key: '',
@@ -150,6 +174,8 @@ export class SuperAdminPage implements OnInit, OnDestroy {
     zoom_account_id: '',
     zoom_client_id: '',
     zoom_client_secret: '',
+    zoom_meeting_sdk_client_id: '',
+    zoom_meeting_sdk_client_secret: '',
     zoom_video_sdk_key: '',
     zoom_video_sdk_secret: '',
     google_meet_client_id: '',
@@ -164,11 +190,42 @@ export class SuperAdminPage implements OnInit, OnDestroy {
   };
   showKeys: Record<string, boolean> = {};
   clearSecrets: Record<string, boolean> = {};
+  dirtySecrets: Record<string, boolean> = {};
+  focusedSecrets: Record<string, boolean> = {};
+  revealedSecrets: Record<string, string> = {};
+  secretSources: Record<string, 'env' | 'db' | 'unset'> = {};
+  revealingSecrets: Record<string, boolean> = {};
+  settingsCardOpen: Record<string, boolean> = {
+    branding: true,
+    tunnel: true,
+    ai: true,
+    zoom: true,
+    meet: true,
+    teams: true,
+    bot: true,
+  };
+  private readonly SECRET_FIELDS = [
+    'smtp_password',
+    'ngrok_authtoken',
+    'gemini_api_key',
+    'deepgram_api_key',
+    'openrouter_api_key',
+    'zoom_client_secret',
+    'zoom_meeting_sdk_client_secret',
+    'zoom_video_sdk_secret',
+    'google_meet_client_secret',
+    'google_meet_refresh_token',
+    'teams_client_secret',
+    'proxy_password',
+  ] as const;
   secretsStatus: any = {};
   secretsLoaded = false;
   savingSettings = false;
   zoomTesting = false;
   zoomTestResult: { success: boolean; message: string } | null = null;
+  zoomSyncing = false;
+  zoomSyncResult: { success: boolean; message: string } | null = null;
+  zoomHostsPoolSummary: { total: number; free: number; in_use: number } = { total: 0, free: 0, in_use: 0 };
   googleMeetTesting = false;
   googleMeetTestResult: { success: boolean; message: string } | null = null;
   uploadingMeetSession = false;
@@ -376,14 +433,22 @@ export class SuperAdminPage implements OnInit, OnDestroy {
     this.loading = true;
     this.refreshService.setRefreshing(true);
     try {
-      const [demosRes, tenantsRes, cfgRes, botRes, saSettingsRes, statsRes] = await Promise.all([
+      const [demosRes, tenantsRes, cfgRes, botRes, saSettingsRes, statsRes, zoomHostsRes] = await Promise.all([
         lastValueFrom(this.http.get<{ requests: DemoRequestRow[] }>(`${environment.apiUrl}/api/super-admin/demo-requests`)),
         lastValueFrom(this.http.get<{ tenants: TenantRow[] }>(`${environment.apiUrl}/api/super-admin/tenants`)),
         lastValueFrom(this.http.get<any>(`${environment.apiUrl}/config/public`)).catch(() => null),
         lastValueFrom(this.http.get<BotSummary & { success: boolean }>(`${environment.apiUrl}/api/super-admin/bots/summary`)).catch(() => null),
         lastValueFrom(this.http.get<any>(`${environment.apiUrl}/api/super-admin/settings`)).catch(() => null),
         lastValueFrom(this.http.get<{ active_users?: number }>(`${environment.apiUrl}/api/super-admin/stats`)).catch(() => null),
+        lastValueFrom(this.http.get<any>(`${environment.apiUrl}/api/super-admin/zoom/hosts`)).catch(() => null),
       ]);
+      if (zoomHostsRes?.success) {
+        this.zoomHostsPoolSummary = {
+          total: Number(zoomHostsRes.total || 0),
+          free: Number(zoomHostsRes.free || 0),
+          in_use: Number(zoomHostsRes.in_use || 0),
+        };
+      }
       this.demoRequests = (demosRes.requests || []).map((r) => ({
         ...r,
         status: this.normalizeDemoStatus(r.status),
@@ -411,7 +476,7 @@ export class SuperAdminPage implements OnInit, OnDestroy {
       }
       if (saSettingsRes?.settings) {
         this.platformSettings = { ...this.platformSettings, ...saSettingsRes.settings };
-        this.clearSecrets = {};
+        this.resetSecretUiState();
         if (this.platformSettings.app_name) {
           this.brand.updateAppName(this.platformSettings.app_name);
         }
@@ -1030,15 +1095,139 @@ export class SuperAdminPage implements OnInit, OnDestroy {
     }
   }
 
+  private resetSecretUiState(): void {
+    this.clearSecrets = {};
+    this.dirtySecrets = {};
+    this.focusedSecrets = {};
+    this.revealedSecrets = {};
+    this.secretSources = {};
+    this.revealingSecrets = {};
+    this.showKeys = {};
+  }
+
+  toggleSettingsCard(cardId: string): void {
+    this.settingsCardOpen[cardId] = !this.settingsCardOpen[cardId];
+  }
+
   toggleKey(field: string): void {
     this.showKeys[field] = !this.showKeys[field];
+  }
+
+  isSecretSaved(field: string): boolean {
+    if (field.startsWith('custom:')) {
+      const id = field.slice(7);
+      const cp = (this.platformSettings.custom_providers || []).find((p: any) => p.id === id);
+      return Boolean(cp?.has_api_key || this.secretsStatus?.custom_provider_keys?.[id]);
+    }
+    return Boolean(this.secretsStatus?.[field]);
+  }
+
+  getSecretInputValue(field: string): string {
+    if (this.clearSecrets[field]) {
+      return '';
+    }
+    if (this.dirtySecrets[field]) {
+      if (field.startsWith('custom:')) {
+        const id = field.slice(7);
+        const cp = (this.platformSettings.custom_providers || []).find((p: any) => p.id === id);
+        return String(cp?.api_key ?? '');
+      }
+      return String(this.platformSettings[field] ?? '');
+    }
+    if (this.showKeys[field]) {
+      return this.revealedSecrets[field] ?? '';
+    }
+    if (this.focusedSecrets[field]) {
+      return '';
+    }
+    return this.isSecretSaved(field) ? '••••••••••••' : '';
+  }
+
+  getSecretPlaceholder(field: string, emptyPlaceholder: string): string {
+    if (this.clearSecrets[field]) {
+      return 'Will clear on save';
+    }
+    if (this.focusedSecrets[field] && this.isSecretSaved(field) && !this.dirtySecrets[field]) {
+      return 'Type new value or click outside to keep saved secret';
+    }
+    return emptyPlaceholder;
+  }
+
+  onSecretFocus(field: string): void {
+    this.focusedSecrets[field] = true;
+  }
+
+  onSecretBlur(field: string): void {
+    this.focusedSecrets[field] = false;
+  }
+
+  onSecretInputChange(field: string, value: string): void {
+    const raw = String(value ?? '');
+    if (!this.dirtySecrets[field] && !this.showKeys[field] && /^•{12}$/.test(raw)) {
+      return;
+    }
+    this.dirtySecrets[field] = true;
+    this.clearSecrets[field] = false;
+    if (field.startsWith('custom:')) {
+      const id = field.slice(7);
+      const cp = (this.platformSettings.custom_providers || []).find((p: any) => p.id === id);
+      if (cp) {
+        cp.api_key = raw;
+      }
+      return;
+    }
+    this.platformSettings[field] = raw;
+  }
+
+  async toggleSecretReveal(field: string): Promise<void> {
+    if (this.showKeys[field]) {
+      this.showKeys[field] = false;
+      if (!this.dirtySecrets[field]) {
+        delete this.revealedSecrets[field];
+      }
+      return;
+    }
+
+    if (!this.dirtySecrets[field] && this.isSecretSaved(field) && !this.clearSecrets[field]) {
+      if (this.revealedSecrets[field] === undefined) {
+        this.revealingSecrets[field] = true;
+        this.settingsErr = '';
+        try {
+          const res = await lastValueFrom(
+            this.http.get<{ success: boolean; value: string; source?: 'env' | 'db' | 'unset' }>(
+              `${environment.apiUrl}/api/super-admin/settings/secret-reveal/${encodeURIComponent(field)}`
+            )
+          );
+          this.revealedSecrets[field] = String(res?.value ?? '');
+          if (res?.source) {
+            this.secretSources[field] = res.source;
+          }
+        } catch (err: any) {
+          this.settingsErr = err?.error?.detail || 'Could not reveal saved secret.';
+          return;
+        } finally {
+          this.revealingSecrets[field] = false;
+        }
+      }
+    }
+    this.showKeys[field] = true;
   }
 
   toggleClearSecret(field: string): void {
     const next = !this.clearSecrets[field];
     this.clearSecrets[field] = next;
-    if (next && field in this.platformSettings) {
-      this.platformSettings[field] = '';
+    if (next) {
+      delete this.dirtySecrets[field];
+      delete this.revealedSecrets[field];
+      delete this.secretSources[field];
+      this.showKeys[field] = false;
+      if (field.startsWith('custom:')) {
+        const id = field.slice(7);
+        const cp = (this.platformSettings.custom_providers || []).find((p: any) => p.id === id);
+        if (cp) cp.api_key = '';
+      } else if (field in this.platformSettings) {
+        this.platformSettings[field] = '';
+      }
     }
   }
 
@@ -1050,7 +1239,7 @@ export class SuperAdminPage implements OnInit, OnDestroy {
         this.http.post<{ success: boolean; message: string }>(`${environment.apiUrl}/api/super-admin/zoom/test`, {
           zoom_account_id: this.platformSettings.zoom_account_id,
           zoom_client_id: this.platformSettings.zoom_client_id,
-          zoom_client_secret: this.platformSettings.zoom_client_secret,
+          zoom_client_secret: this.dirtySecrets['zoom_client_secret'] ? this.platformSettings.zoom_client_secret : '',
         })
       );
       this.zoomTestResult = { success: true, message: res.message || 'Connected!' };
@@ -1061,6 +1250,37 @@ export class SuperAdminPage implements OnInit, OnDestroy {
     }
   }
 
+  async syncZoomHosts(): Promise<void> {
+    this.zoomSyncing = true;
+    this.zoomSyncResult = null;
+    try {
+      const res = await lastValueFrom(
+        this.http.post<any>(`${environment.apiUrl}/api/super-admin/zoom/sync-hosts`, {})
+      );
+      this.zoomSyncResult = {
+        success: true,
+        message: res?.message || `Synced ${res?.synced ?? 0} Zoom host(s).`,
+      };
+      const hostsRes = await lastValueFrom(
+        this.http.get<any>(`${environment.apiUrl}/api/super-admin/zoom/hosts`)
+      ).catch(() => null);
+      if (hostsRes?.success) {
+        this.zoomHostsPoolSummary = {
+          total: Number(hostsRes.total || 0),
+          free: Number(hostsRes.free || 0),
+          in_use: Number(hostsRes.in_use || 0),
+        };
+      }
+    } catch (err: any) {
+      this.zoomSyncResult = {
+        success: false,
+        message: err?.error?.detail || 'Failed to sync existing Zoom users.',
+      };
+    } finally {
+      this.zoomSyncing = false;
+    }
+  }
+
   async testGoogleMeetConnection(): Promise<void> {
     this.googleMeetTesting = true;
     this.googleMeetTestResult = null;
@@ -1068,8 +1288,12 @@ export class SuperAdminPage implements OnInit, OnDestroy {
       const res = await lastValueFrom(
         this.http.post<{ success: boolean; message: string }>(`${environment.apiUrl}/api/super-admin/google-meet/test`, {
           google_meet_client_id: this.platformSettings.google_meet_client_id,
-          google_meet_client_secret: this.platformSettings.google_meet_client_secret,
-          google_meet_refresh_token: this.platformSettings.google_meet_refresh_token,
+          google_meet_client_secret: this.dirtySecrets['google_meet_client_secret']
+            ? this.platformSettings.google_meet_client_secret
+            : '',
+          google_meet_refresh_token: this.dirtySecrets['google_meet_refresh_token']
+            ? this.platformSettings.google_meet_refresh_token
+            : '',
         })
       );
       this.googleMeetTestResult = { success: true, message: res.message || 'Connected!' };
@@ -1160,7 +1384,7 @@ export class SuperAdminPage implements OnInit, OnDestroy {
         this.http.post<{ success: boolean; message: string }>(`${environment.apiUrl}/api/super-admin/teams/test`, {
           teams_tenant_id: this.platformSettings.teams_tenant_id,
           teams_client_id: this.platformSettings.teams_client_id,
-          teams_client_secret: this.platformSettings.teams_client_secret,
+          teams_client_secret: this.dirtySecrets['teams_client_secret'] ? this.platformSettings.teams_client_secret : '',
           teams_organizer_user_id: this.platformSettings.teams_organizer_user_id,
         })
       );
@@ -1181,7 +1405,7 @@ export class SuperAdminPage implements OnInit, OnDestroy {
           smtp_host: this.platformSettings.smtp_host || 'smtp.gmail.com',
           smtp_port: Number(this.platformSettings.smtp_port || 587),
           smtp_user: this.platformSettings.smtp_user,
-          smtp_password: this.platformSettings.smtp_password,
+          smtp_password: this.dirtySecrets['smtp_password'] ? this.platformSettings.smtp_password : '',
           from_email: this.platformSettings.from_email,
           test_to_email: this.platformSettings.demo_notify_email || this.platformSettings.smtp_user,
         })
@@ -1245,6 +1469,7 @@ export class SuperAdminPage implements OnInit, OnDestroy {
       base_url: '',
     };
     this.platformSettings.custom_providers = [...(this.platformSettings.custom_providers || []), item];
+    this.dirtySecrets[`custom:${item.id}`] = true;
     this.showAddApiModal = false;
     await this.saveSettings();
   }
@@ -1289,7 +1514,7 @@ export class SuperAdminPage implements OnInit, OnDestroy {
     try {
       const clearList = Object.keys(this.clearSecrets).filter((k) => this.clearSecrets[k]);
       const { google_meet_bot_sessions: _gmSessions, ...restSettings } = this.platformSettings;
-      const payload = {
+      const payload: any = {
         ...restSettings,
         gemini_model: String(this.platformSettings.gemini_model ?? '').trim(),
         gemini_model_fallback: String(this.platformSettings.gemini_model_fallback ?? '').trim(),
@@ -1297,11 +1522,46 @@ export class SuperAdminPage implements OnInit, OnDestroy {
         zoom_bot_join_as_host:
           this.platformSettings.zoom_bot_join_as_host === true ||
           this.platformSettings.zoom_bot_join_as_host === 'true',
+        zoom_max_concurrent_per_host: Math.max(
+          1,
+          Math.min(50, Number(this.platformSettings.zoom_max_concurrent_per_host || 1))
+        ),
+        zoom_host_pool: String(this.platformSettings.zoom_host_pool ?? '').trim(),
+        zoom_host_email_domain: String(this.platformSettings.zoom_host_email_domain ?? '').trim(),
+        zoom_host_email_prefix: String(this.platformSettings.zoom_host_email_prefix ?? 'interview-host').trim() || 'interview-host',
+        zoom_user_create_action: String(this.platformSettings.zoom_user_create_action ?? 'autoCreate').trim() || 'autoCreate',
+        zoom_max_auto_hosts: Math.max(1, Math.min(5000, Number(this.platformSettings.zoom_max_auto_hosts || 500))),
+        zoom_session_warn_minutes: Math.max(5, Math.min(180, Number(this.platformSettings.zoom_session_warn_minutes || 32))),
+        zoom_session_hard_end_minutes: Math.max(6, Math.min(200, Number(this.platformSettings.zoom_session_hard_end_minutes || 35))),
+        meet_session_warn_minutes: Math.max(5, Math.min(180, Number(this.platformSettings.meet_session_warn_minutes || 52))),
+        meet_session_hard_end_minutes: Math.max(6, Math.min(200, Number(this.platformSettings.meet_session_hard_end_minutes || 55))),
+        proxy_enabled:
+          this.platformSettings.proxy_enabled === true ||
+          this.platformSettings.proxy_enabled === 'true',
+        proxy_gateway_url: String(this.platformSettings.proxy_gateway_url ?? '').trim(),
+        proxy_username: String(this.platformSettings.proxy_username ?? '').trim(),
+        proxy_session_ttl_minutes: Math.max(5, Math.min(240, Number(this.platformSettings.proxy_session_ttl_minutes || 45))),
         single_session_per_user:
           this.platformSettings.single_session_per_user === true ||
           this.platformSettings.single_session_per_user === 'true',
         clear_secrets: clearList,
       };
+      for (const sk of this.SECRET_FIELDS) {
+        payload[sk] = this.clearSecrets[sk]
+          ? ''
+          : (this.dirtySecrets[sk] ? String(this.platformSettings[sk] ?? '').trim() : '');
+      }
+      if (Array.isArray(this.platformSettings.custom_providers)) {
+        payload.custom_providers = this.platformSettings.custom_providers.map((cp: any) => {
+          const keyId = `custom:${cp.id}`;
+          return {
+            ...cp,
+            api_key: this.clearSecrets[keyId]
+              ? ''
+              : (this.dirtySecrets[keyId] ? String(cp.api_key ?? '').trim() : ''),
+          };
+        });
+      }
       const res = await lastValueFrom(
         this.http.put<any>(`${environment.apiUrl}/api/super-admin/settings`, payload)
       );
@@ -1312,7 +1572,7 @@ export class SuperAdminPage implements OnInit, OnDestroy {
         this.secretsStatus = res.secrets_status;
       }
       this.brand.updateAppName(this.platformSettings.app_name);
-      this.clearSecrets = {};
+      this.resetSecretUiState();
       this.settingsMsg = res?.message || 'Platform settings saved successfully.';
     } catch (err: any) {
       this.settingsErr = err?.error?.detail?.[0]?.msg || err?.error?.detail || 'Failed to save settings.';

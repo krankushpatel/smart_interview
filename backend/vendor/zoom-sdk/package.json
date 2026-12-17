@@ -1,0 +1,9 @@
+{
+  "name": "smart-interview-zoom-sdk-vendor",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Local self-hosted @zoom/meetingsdk assets served by FastAPI /zoom-sdk-lib for bot-worker",
+  "dependencies": {
+    "@zoom/meetingsdk": "^6.10.5"
+  }
+}

@@ -52,7 +52,7 @@ type ConfMode = 'web_portal' | 'zoom' | 'google_meet' | 'teams';
         <div class="field">
           <label>Interview Platform / Mode</label>
           <div class="mode-grid">
-            <button type="button" class="mode-btn" [class.active]="mode === 'web_portal'" (click)="selectMode('web_portal')">Web Portal</button>
+            <button type="button" class="mode-btn" [class.active]="mode === 'web_portal'" (click)="selectMode('web_portal')">Chrome (Web Portal)</button>
             <button type="button" class="mode-btn" [class.active]="mode === 'zoom'" (click)="selectMode('zoom')">Zoom</button>
             <button type="button" class="mode-btn" [class.active]="mode === 'google_meet'" (click)="selectMode('google_meet')">Google Meet</button>
             <button type="button" class="mode-btn" [class.active]="mode === 'teams'" (click)="selectMode('teams')">Teams</button>
@@ -61,7 +61,7 @@ type ConfMode = 'web_portal' | 'zoom' | 'google_meet' | 'teams';
 
         <div class="field" *ngIf="mode !== 'web_portal'">
           <div class="lbl-row">
-            <label style="margin:0">{{ modeLabel }} Link</label>
+            <label style="margin:0">{{ modeLabel }} Link(s)</label>
             <button
               type="button"
               class="btn-link"
@@ -71,11 +71,11 @@ type ConfMode = 'web_portal' | 'zoom' | 'google_meet' | 'teams';
               Use saved company link
             </button>
           </div>
-          <input type="text" [(ngModel)]="meetingLink" [placeholder]="canAutoCreateMode ? ('Leave blank to auto-create private 1-on-1 ' + modeLabel + ' room per student') : ('Paste ' + modeLabel + ' URL (pre-filled from Company Settings if saved)')" />
+          <textarea class="link-textarea" rows="2" [(ngModel)]="meetingLink" [placeholder]="canAutoCreateMode ? ('Leave blank to auto-create private 1-on-1 ' + modeLabel + ' room per student (or paste 1+ URLs, one per line)') : ('Paste 1 or multiple ' + modeLabel + ' URLs (one per line / comma-separated) for concurrent rooms')"></textarea>
           <span class="link-hint">
             {{ canAutoCreateMode
-              ? 'On-Demand 1-on-1 Isolation Active: Leave blank so every candidate automatically receives their own separate private room when joining (safe for groups & bulk). Or paste a manual URL above.'
-              : 'Uses your Company Settings link by default. Note: A single manual link permits 1 live interview at a time to prevent candidate collision.' }}
+              ? 'On-Demand 1-on-1 Isolation Active: Leave blank so every candidate receives their own private room distributed across configured hosts — or paste one or more manual URLs (one per line).'
+              : 'Paste 1 URL or multiple URLs (one per line) for concurrent group interviews. Each live candidate leases 1 free room cleanly.' }}
           </span>
         </div>
 
@@ -123,7 +123,7 @@ type ConfMode = 'web_portal' | 'zoom' | 'google_meet' | 'teams';
     .modal-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; margin-bottom: 14px; h3 { margin: 0 0 2px; } }
     .sub-hint { font-size: 0.78rem; color: var(--text-muted); }
     .pill { font-size: 0.78rem; font-weight: 600; padding: 4px 10px; border-radius: 999px; background: rgba(59,130,246,0.14); color: var(--accent); white-space: nowrap; }
-    .field { margin-bottom: 13px; label { display: block; font-size: 0.84rem; font-weight: 600; color: var(--text-secondary); margin-bottom: 6px; } input, select { padding: 9px 10px; border-radius: 8px; border: 1px solid var(--border-color); background: var(--bg-primary); color: var(--text-primary); box-sizing: border-box; } input[type="text"] { width: 100%; } }
+    .field { margin-bottom: 13px; label { display: block; font-size: 0.84rem; font-weight: 600; color: var(--text-secondary); margin-bottom: 6px; } input, select, textarea { padding: 9px 10px; border-radius: 8px; border: 1px solid var(--border-color); background: var(--bg-primary); color: var(--text-primary); box-sizing: border-box; font-family: inherit; } input[type="text"], textarea.link-textarea { width: 100%; } textarea.link-textarea { resize: vertical; min-height: 54px; line-height: 1.4; } }
     .dt-row { display: grid; grid-template-columns: 1.7fr 1.15fr 0.75fr; gap: 8px; align-items: center; }
     .time-combo { display: flex; align-items: center; justify-content: center; border: 1px solid var(--border-color); border-radius: 8px; background: var(--bg-primary); padding: 0 4px; height: 39px; box-sizing: border-box; }
     .time-combo:focus-within { border-color: var(--focus-border, rgba(59, 130, 246, 0.72)); }
@@ -201,7 +201,7 @@ export class ScheduleModalComponent implements OnChanges {
     if (this.mode === 'zoom') return 'Zoom';
     if (this.mode === 'google_meet') return 'Google Meet';
     if (this.mode === 'teams') return 'Microsoft Teams';
-    return 'Web Portal';
+    return 'Chrome (Web Portal)';
   }
 
   get orgSavedLinkForMode(): string {
@@ -239,7 +239,10 @@ export class ScheduleModalComponent implements OnChanges {
           this.hasExisting = true;
           this.applyExisting(ttRes.timetable.start_time, ttRes.timetable.end_time, ttRes.timetable.topics || []);
           const existingMode: ConfMode = ttRes.timetable.conferencing_provider || defaultMode;
-          this.selectMode(existingMode, ttRes.timetable.meeting_link || '');
+          const poolLinks = Array.isArray(ttRes.timetable.meeting_links) && ttRes.timetable.meeting_links.length > 0
+            ? ttRes.timetable.meeting_links.join('\n')
+            : (ttRes.timetable.meeting_link || '');
+          this.selectMode(existingMode, poolLinks);
         } else {
           this.hasExisting = false;
           this.selectMode(defaultMode);
@@ -378,7 +381,11 @@ export class ScheduleModalComponent implements OnChanges {
     this.saving = true;
     this.infoMsg = '';
     try {
-      const trimmedLink = this.meetingLink.trim();
+      const linksList = this.meetingLink
+        .split(/[\r\n,;]+/)
+        .map((x) => x.trim())
+        .filter(Boolean);
+      const trimmedLink = linksList[0] || '';
       const basePayload = {
         start_time: startDt.toISOString(),
         end_time: endDt.toISOString(),
@@ -386,7 +393,8 @@ export class ScheduleModalComponent implements OnChanges {
         is_active: true,
         conferencing_provider: this.mode,
         meeting_link: trimmedLink,
-        use_auto_create_room: this.canAutoCreateMode && !trimmedLink,
+        meeting_links: linksList,
+        use_auto_create_room: this.canAutoCreateMode && linksList.length === 0,
         send_email: this.sendEmail,
       };
       const res: any = this.isBulkMode

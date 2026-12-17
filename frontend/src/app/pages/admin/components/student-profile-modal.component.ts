@@ -135,6 +135,33 @@ import { UiNumberInputComponent } from '../../../components/ui-number-input/ui-n
               [showTotalInput]="true"
             ></app-question-level-config>
 
+            <div class="timer-override-row">
+              <div class="timer-field">
+                <label>
+                  Question Timer Override (seconds)
+                  <span class="pill info" *ngIf="hasTimerOverride" style="margin-left: 6px;">Custom</span>
+                </label>
+                <app-ui-number-input
+                  [min]="30"
+                  [max]="3600"
+                  [step]="30"
+                  [(ngModel)]="studentQuestionTimerSec"
+                ></app-ui-number-input>
+              </div>
+              <button
+                type="button"
+                class="btn-sm"
+                *ngIf="hasTimerOverride"
+                [disabled]="savingCats"
+                (click)="resetTimerOverride()"
+              >
+                Reset Timer
+              </button>
+            </div>
+            <div class="warn-banner" *ngIf="studentZoomDurationWarning">
+              {{ studentZoomDurationWarning }}
+            </div>
+
             <div class="msg-ok" *ngIf="catSaveMsg" style="margin-top: 8px;">{{ catSaveMsg }}</div>
             <div class="msg-err" *ngIf="catSaveErr" style="margin-top: 8px; margin-bottom: 0;">{{ catSaveErr }}</div>
 
@@ -161,13 +188,37 @@ import { UiNumberInputComponent } from '../../../components/ui-number-input/ui-n
 
           <!-- Exam Schedule -->
           <div class="section-card">
-            <h5>Exam Schedule</h5>
-            <div *ngIf="!data.schedule" class="muted">No schedule assigned yet.</div>
-            <div class="sched-grid" *ngIf="data.schedule">
-              <div><strong>Start:</strong> {{ data.schedule.start_time | date:'medium' }}</div>
-              <div><strong>End:</strong> {{ data.schedule.end_time | date:'medium' }}</div>
+            <div class="sec-head">
+              <h5>Exam Schedule (IST)</h5>
+              <div class="head-actions">
+                <button
+                  type="button"
+                  class="btn-sm"
+                  (click)="scheduleRequested.emit(data.profile)"
+                >
+                  {{ data.schedule ? 'Override Schedule' : 'Assign Schedule' }}
+                </button>
+                <button
+                  type="button"
+                  class="btn-sm danger"
+                  *ngIf="canClearStudentSlot"
+                  [disabled]="!!actionBusy"
+                  (click)="clearStudentSlot()"
+                >
+                  {{ actionBusy === 'clear_slot' ? 'Clearing...' : 'Clear / Re-open Slot' }}
+                </button>
+              </div>
+            </div>
+            <div *ngIf="!data.schedule || data.schedule_state === 'no_timetable'" class="muted">
+              No active slot booked yet.
+            </div>
+            <div class="sched-grid" *ngIf="data.schedule && data.schedule_state !== 'no_timetable'">
+              <div><strong>Mode:</strong> {{ formatProviderLabel(data.schedule.conferencing_provider) }}</div>
+              <div><strong>Date:</strong> {{ data.schedule.start_time | date:'EEE, d MMM yyyy':'+0530' }}</div>
+              <div><strong>Time:</strong> {{ data.schedule.start_time | date:'shortTime':'+0530' }} – {{ data.schedule.end_time | date:'shortTime':'+0530' }} IST</div>
+              <div><strong>Booked By:</strong> {{ data.schedule.booked_by === 'student' ? 'Student (Self-Booked)' : 'Administrator' }}</div>
+              <div><strong>Slot Status:</strong> {{ formatSlotStatus(data.schedule_state || data.schedule.slot_status, data.schedule.is_active) }}</div>
               <div><strong>Topics:</strong> {{ data.schedule.topics.join(', ') || 'All org topics' }}</div>
-              <div><strong>Status:</strong> {{ data.schedule.is_active ? 'Active' : 'Inactive' }}</div>
             </div>
           </div>
 
@@ -248,6 +299,9 @@ import { UiNumberInputComponent } from '../../../components/ui-number-input/ui-n
     .msg-err { padding: 10px 12px; border-radius: 8px; background: rgba(239,68,68,0.14); color: var(--danger); margin-bottom: 12px; }
     .msg-ok { padding: 8px 12px; border-radius: 8px; background: rgba(16,185,129,0.14); color: #10b981; font-size: 0.84rem; }
     .cat-save-bar { display: flex; justify-content: flex-end; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+    .timer-override-row { display: flex; align-items: flex-end; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--border-color); }
+    .timer-field { flex: 1; min-width: 180px; max-width: 260px; label { display: block; font-size: 0.82rem; font-weight: 600; color: var(--text-secondary); margin-bottom: 5px; } }
+    .warn-banner { margin-top: 8px; padding: 9px 11px; border-radius: 8px; background: rgba(245,158,11,0.12); border: 1px solid rgba(245,158,11,0.35); color: #f59e0b; font-size: 0.81rem; line-height: 1.4; }
     .ph-card { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; padding: 16px; border-radius: 12px; background: var(--bg-primary); border: 1px solid var(--border-color); margin-bottom: 14px; }
     .ph-avatar { width: 58px; height: 58px; border-radius: 50%; background: var(--accent); color: #fff; display: flex; align-items: center; justify-content: center; font-size: 1.5rem; font-weight: 800; flex-shrink: 0; overflow: hidden; transition: opacity 0.22s ease, transform 0.22s ease, box-shadow 0.2s ease; img { width: 100%; height: 100%; object-fit: cover; } &.clickable { cursor: zoom-in; &:hover { transform: scale(1.06); box-shadow: 0 0 0 3px rgba(59,130,246,0.45); } } &.faded { opacity: 0.2; transform: scale(0.92); } }
     .wa-photo-backdrop { position: fixed; inset: 0; background: rgba(2,6,23,0.9); backdrop-filter: blur(6px); display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 20px; z-index: 280; animation: waFadeIn 0.18s ease-out; }
@@ -283,6 +337,7 @@ export class StudentProfileModalComponent implements OnChanges {
   @Output() closed = new EventEmitter<void>();
   @Output() updated = new EventEmitter<void>();
   @Output() editRequested = new EventEmitter<StudentRow>();
+  @Output() scheduleRequested = new EventEmitter<StudentRow>();
 
   private adminService = inject(AdminService);
   readonly auth = inject(AuthService);
@@ -292,7 +347,7 @@ export class StudentProfileModalComponent implements OnChanges {
   loading = false;
   updatingAttempts = false;
   maxAttemptsDraft: number | null = 3;
-  actionBusy: '' | 'termination' | 'face' = '';
+  actionBusy: '' | 'termination' | 'face' | 'clear_slot' = '';
   actionErr = '';
   savingCats = false;
   confirmDeleteOpen = false;
@@ -310,13 +365,22 @@ export class StudentProfileModalComponent implements OnChanges {
   categoryOptions: CategoryOption[] = [];
   selectedCatsList: string[] = [];
   studentTotalQuestions = 10;
+  studentQuestionTimerSec = 300;
+  private initialQuestionTimerSec = 300;
   studentDifficultyCounts: DifficultyCounts = { Easy: 0, Medium: 0, Hard: 0 };
   hasQuestionOverride = false;
+  hasTimerOverride = false;
   availability: QuestionAvailability | null = null;
   loadingAvailability = false;
   catSaveMsg = '';
   catSaveErr = '';
   private availSeq = 0;
+
+  get studentZoomDurationWarning(): string {
+    const totalMin = Math.round(((this.studentTotalQuestions || 10) * (this.studentQuestionTimerSec || 300)) / 60);
+    if (totalMin <= 35) return '';
+    return `Estimated max duration (${this.studentTotalQuestions} questions × ${this.studentQuestionTimerSec}s ≈ ${totalMin} min) exceeds Zoom's 35-min limit. Adjust Question Timer above if using Zoom.`;
+  }
 
   get studentDistError(): string {
     return getQuestionDistributionError(this.studentTotalQuestions, this.studentDifficultyCounts, this.availability);
@@ -372,12 +436,15 @@ export class StudentProfileModalComponent implements OnChanges {
       const eff = this.data.effective_settings;
       const dc = eff?.difficulty_counts || this.data.profile.difficulty_counts || { Easy: 0, Medium: 0, Hard: 0 };
       this.studentTotalQuestions = Number(eff?.total_questions || this.data.profile.total_questions || 10);
+      this.studentQuestionTimerSec = Number(eff?.question_timer_sec || this.data.profile.question_timer_sec || 300);
+      this.initialQuestionTimerSec = this.studentQuestionTimerSec;
       this.studentDifficultyCounts = {
         Easy: Number(dc.Easy || 0),
         Medium: Number(dc.Medium || 0),
         Hard: Number(dc.Hard || 0),
       };
       this.hasQuestionOverride = Boolean(eff?.has_student_question_override);
+      this.hasTimerOverride = Boolean(eff?.has_student_timer_override);
       this.availability = this.data.question_availability || null;
     } catch (e: any) {
       this.err = e?.error?.detail || 'Could not load student profile.';
@@ -428,16 +495,40 @@ export class StudentProfileModalComponent implements OnChanges {
     this.catSaveMsg = '';
     this.catSaveErr = '';
     try {
-      await this.adminService.updateStudent(this.data.profile.username, {
+      const nextTimer = Math.max(30, Math.min(3600, Math.round(Number(this.studentQuestionTimerSec || 300))));
+      const payload: any = {
         preferred_categories: this.selectedCatsList,
         total_questions: this.studentTotalQuestions,
         difficulty_counts: this.studentDifficultyCounts,
-      });
+      };
+      if (this.hasTimerOverride || nextTimer !== this.initialQuestionTimerSec) {
+        payload.question_timer_sec = nextTimer;
+      }
+      await this.adminService.updateStudent(this.data.profile.username, payload);
       await this.loadProfile();
-      this.catSaveMsg = 'Question topics and difficulty distribution saved.';
+      this.catSaveMsg = 'Question topics, timer, and difficulty distribution saved.';
       this.updated.emit();
     } catch (e: any) {
       this.catSaveErr = e?.error?.detail?.[0]?.msg || e?.error?.detail || 'Could not save topics & difficulty settings.';
+    } finally {
+      this.savingCats = false;
+    }
+  }
+
+  async resetTimerOverride(): Promise<void> {
+    if (!this.data) return;
+    this.savingCats = true;
+    this.catSaveMsg = '';
+    this.catSaveErr = '';
+    try {
+      await this.adminService.updateStudent(this.data.profile.username, {
+        clear_timer_override: true,
+      });
+      await this.loadProfile();
+      this.catSaveMsg = 'Question timer override reset to group/org default.';
+      this.updated.emit();
+    } catch (e: any) {
+      this.catSaveErr = e?.error?.detail || 'Could not reset question timer override.';
     } finally {
       this.savingCats = false;
     }
@@ -514,6 +605,47 @@ export class StudentProfileModalComponent implements OnChanges {
       this.updated.emit();
     } catch (e: any) {
       this.actionErr = this.extractError(e, 'Could not reset termination status.');
+    } finally {
+      this.actionBusy = '';
+    }
+  }
+
+  get canClearStudentSlot(): boolean {
+    const sc = this.data?.schedule;
+    if (!sc) return false;
+    return sc.source === 'student' || sc.booked_by === 'student';
+  }
+
+  formatProviderLabel(p?: string): string {
+    const m: Record<string, string> = {
+      web_portal: 'Chrome (Web Portal)',
+      zoom: 'Zoom Meeting',
+      google_meet: 'Google Meet',
+      teams: 'Microsoft Teams',
+    };
+    return m[p || 'web_portal'] || 'Chrome (Web Portal)';
+  }
+
+  formatSlotStatus(st?: string, isActive?: boolean): string {
+    const clean = String(st || '').toLowerCase();
+    if (clean === 'missed') return 'Missed';
+    if (clean === 'consumed') return 'Completed / Consumed';
+    if (clean === 'upcoming') return 'Upcoming';
+    if (clean === 'ended') return 'Window Ended';
+    if (clean === 'inactive' || isActive === false) return 'Inactive';
+    return 'Active';
+  }
+
+  async clearStudentSlot(): Promise<void> {
+    if (!this.data || this.actionBusy) return;
+    this.actionBusy = 'clear_slot';
+    this.actionErr = '';
+    try {
+      await this.adminService.deleteTimetable(this.data.profile.username);
+      await this.loadProfile();
+      this.updated.emit();
+    } catch (e: any) {
+      this.actionErr = this.extractError(e, 'Could not clear student timetable slot.');
     } finally {
       this.actionBusy = '';
     }
