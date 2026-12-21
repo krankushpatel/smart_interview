@@ -474,6 +474,90 @@ class TestBotWorkerIssues2To7(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([m.text for m in t_msgs], ["/skip", "/submit"])
         self.assertEqual(await tm_chat.read_new_messages(), [])
 
+    async def test_persistent_context_preserves_native_ua_when_non_headless_and_probes_headless(self) -> None:
+        from app import browser_worker as bw_mod
+        from app.browser_worker import BrowserWorker
+
+        seen_persist_kwargs: list[dict] = []
+
+        class _StubPage:
+            async def close(self):
+                pass
+
+        class _StubContext:
+            def __init__(self):
+                self.pages = [_StubPage()]
+
+            async def add_init_script(self, _s):
+                pass
+
+            async def route(self, _p, _h):
+                pass
+
+            async def expose_function(self, _n, _f):
+                pass
+
+            async def new_page(self):
+                return _StubPage()
+
+            async def close(self):
+                pass
+
+        class _ProbePage:
+            async def evaluate(self, _js):
+                return "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/161.0.8219.4 Safari/537.36"
+
+        class _ProbeCtx:
+            async def new_page(self):
+                return _ProbePage()
+
+            async def close(self):
+                pass
+
+        class _ProbeBrowser:
+            version = "161.0.8219.4"
+
+            async def new_context(self):
+                return _ProbeCtx()
+
+            async def close(self):
+                pass
+
+        class _FakeChromium:
+            async def launch_persistent_context(self, **kwargs):
+                seen_persist_kwargs.append(dict(kwargs))
+                return _StubContext()
+
+            async def launch(self, **_kwargs):
+                return _ProbeBrowser()
+
+        class _FakePW:
+            def __init__(self):
+                self.chromium = _FakeChromium()
+
+            async def stop(self):
+                pass
+
+        class _FakeAsyncPW:
+            async def start(self):
+                return _FakePW()
+
+        bw_mod._UA_CACHE.clear()
+        with patch.object(bw_mod, "async_playwright", return_value=_FakeAsyncPW()):
+            # 1) Non-headless (live Xvfb / visible browser) must NOT pass stale hardcoded user_agent
+            w_vis = BrowserWorker(BotWorkerSettings(headless=False, browser_channel=""), session_id="ua_vis")
+            await w_vis.start()
+            await w_vis.stop()
+            self.assertNotIn("user_agent", seen_persist_kwargs[0])
+
+            # 2) Headless persistent mode must probe runtime Chromium UA (e.g. Chrome/161, NOT stale Chrome/136)
+            w_hl = BrowserWorker(BotWorkerSettings(headless=True, browser_channel=""), session_id="ua_hl")
+            await w_hl.start()
+            await w_hl.stop()
+            self.assertIn("Chrome/161.", seen_persist_kwargs[1].get("user_agent", ""))
+            self.assertNotIn("Chrome/136.", seen_persist_kwargs[1].get("user_agent", ""))
+            self.assertNotIn("HeadlessChrome", seen_persist_kwargs[1].get("user_agent", ""))
+
 
 if __name__ == "__main__":
     unittest.main()

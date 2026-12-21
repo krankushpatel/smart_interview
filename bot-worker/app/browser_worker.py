@@ -404,6 +404,35 @@ class BrowserWorker:
     def _candidate_browser_channels(self) -> list[Optional[str]]:
         return _candidate_browser_channels_for(self.config.browser_channel)
 
+    async def _resolve_persistent_headless_ua(self, channel: Optional[str]) -> str:
+        """Resolve real Chromium UA (without HeadlessChrome) once per channel when persistent mode runs headless."""
+        cache_key = (f"persistent:{channel or 'default'}", True)
+        with _UA_CACHE_LOCK:
+            cached = _UA_CACHE.get(cache_key)
+        if cached:
+            return cached
+        if self._pw is not None and hasattr(self._pw.chromium, "launch"):
+            probe_browser: Optional[Browser] = None
+            try:
+                kw: Dict[str, Any] = {"headless": True, "args": ["--no-sandbox", "--disable-dev-shm-usage"]}
+                if channel:
+                    kw["channel"] = channel
+                probe_browser = await self._pw.chromium.launch(**kw)
+                ua = await resolve_runtime_user_agent(probe_browser, headless=True)
+                if ua:
+                    with _UA_CACHE_LOCK:
+                        _UA_CACHE[cache_key] = ua
+                    return ua
+            except Exception:
+                pass
+            finally:
+                if probe_browser is not None:
+                    try:
+                        await probe_browser.close()
+                    except Exception:
+                        pass
+        return _fallback_native_user_agent()
+
     async def _ensure_aux_context(self) -> Optional[BrowserContext]:
         """Lazily launch a headless helper context for internal canvas/face-api work so no about:blank tabs appear in the visible window."""
         if self._aux_context is not None:
@@ -488,8 +517,9 @@ class BrowserWorker:
                             "ignore_default_args": ["--enable-automation"],
                             "viewport": {"width": 1280, "height": 720},
                             "permissions": ["camera", "microphone"],
-                            "user_agent": _fallback_native_user_agent(),
                         }
+                        if self.config.headless:
+                            persist_kw["user_agent"] = await self._resolve_persistent_headless_ua(ch)
                         if self._proxy_cfg:
                             persist_kw["proxy"] = self._proxy_cfg
                         if ch:
@@ -513,10 +543,11 @@ class BrowserWorker:
                             kw["channel"] = ch
                         self._browser = await self._pw.chromium.launch(**kw)
                         run_ctx_kwargs = dict(ctx_kwargs)
-                        run_ctx_kwargs["user_agent"] = await resolve_runtime_user_agent(
-                            self._browser,
-                            headless=bool(self.config.headless),
-                        )
+                        if self.config.headless:
+                            run_ctx_kwargs["user_agent"] = await resolve_runtime_user_agent(
+                                self._browser,
+                                headless=True,
+                            )
                         self._context = await self._browser.new_context(**run_ctx_kwargs)
                     break
                 except Exception as exc:
