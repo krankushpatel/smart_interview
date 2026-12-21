@@ -119,8 +119,11 @@ class ZoomWebAdapter(BasePlatformAdapter):
 
     async def _get_sdk_state(self) -> Optional[Dict[str, Any]]:
         try:
-            state = await self.page.evaluate(
-                "() => (typeof window !== 'undefined' && window.__AI_ZOOM_SDK_BRIDGE__) ? window.__AI_ZOOM_SDK_BRIDGE__.getState() : null"
+            state = await asyncio.wait_for(
+                self.page.evaluate(
+                    "() => (typeof window !== 'undefined' && window.__AI_ZOOM_SDK_BRIDGE__) ? window.__AI_ZOOM_SDK_BRIDGE__.getState() : null"
+                ),
+                timeout=4.0,
             )
             return state if isinstance(state, dict) else None
         except Exception:
@@ -375,8 +378,11 @@ class ZoomWebAdapter(BasePlatformAdapter):
             if not await self._wait_for_sdk_call_entry(timeout_sec=lobby_timeout_sec):
                 return False
             try:
-                await self.page.evaluate(
-                    "() => window.__AI_ZOOM_SDK_BRIDGE__ && window.__AI_ZOOM_SDK_BRIDGE__.ensureMediaJoined()"
+                await asyncio.wait_for(
+                    self.page.evaluate(
+                        "() => window.__AI_ZOOM_SDK_BRIDGE__ && window.__AI_ZOOM_SDK_BRIDGE__.ensureMediaJoined()"
+                    ),
+                    timeout=4.0,
                 )
             except Exception:
                 pass
@@ -387,6 +393,7 @@ class ZoomWebAdapter(BasePlatformAdapter):
                     frame=frame,
                     timeout_ms=1200,
                 ):
+                    await asyncio.sleep(0.4)
                     break
             await self.set_mic_muted(True)
             await self.open_chat()
@@ -561,12 +568,19 @@ class ZoomWebAdapter(BasePlatformAdapter):
         sdk_state = await self._get_sdk_state()
         if sdk_state is not None and sdk_state.get("joined"):
             try:
-                res = await self.page.evaluate(
-                    "(m) => window.__AI_ZOOM_SDK_BRIDGE__ && window.__AI_ZOOM_SDK_BRIDGE__.setMuted ? window.__AI_ZOOM_SDK_BRIDGE__.setMuted(m) : null",
-                    bool(muted),
+                res = await asyncio.wait_for(
+                    self.page.evaluate(
+                        "(m) => window.__AI_ZOOM_SDK_BRIDGE__ && window.__AI_ZOOM_SDK_BRIDGE__.setMuted ? window.__AI_ZOOM_SDK_BRIDGE__.setMuted(m) : null",
+                        bool(muted),
+                    ),
+                    timeout=4.0,
                 )
                 if isinstance(res, dict) and res.get("ok"):
                     return True
+                if isinstance(res, dict):
+                    log.debug("[zoom] SDK setMuted(%s) returned %s; falling back to DOM toggle.", muted, res)
+            except asyncio.TimeoutError:
+                log.warning("[zoom] SDK setMuted(%s) timed out; falling back to DOM toggle.", muted)
             except Exception:
                 pass
         try:
@@ -579,8 +593,11 @@ class ZoomWebAdapter(BasePlatformAdapter):
         sdk_state = await self._get_sdk_state()
         if sdk_state is not None:
             try:
-                sdk_items = await self.page.evaluate(
-                    "() => window.__AI_ZOOM_SDK_BRIDGE__ ? window.__AI_ZOOM_SDK_BRIDGE__.drainIncomingChats() : []"
+                sdk_items = await asyncio.wait_for(
+                    self.page.evaluate(
+                        "() => window.__AI_ZOOM_SDK_BRIDGE__ ? window.__AI_ZOOM_SDK_BRIDGE__.drainIncomingChats() : []"
+                    ),
+                    timeout=4.0,
                 )
                 if isinstance(sdk_items, list) and sdk_items:
                     raw = [
@@ -829,13 +846,22 @@ class ZoomWebAdapter(BasePlatformAdapter):
         return False
 
     async def leave(self) -> None:
+        try:
+            stop_fn = getattr(self.worker, "stop_screen_share", None)
+            if callable(stop_fn):
+                await stop_fn()
+        except Exception:
+            pass
         sdk_state = await self._get_sdk_state()
         if sdk_state is not None:
             try:
-                await self.page.evaluate(
-                    "() => window.__AI_ZOOM_SDK_BRIDGE__ ? window.__AI_ZOOM_SDK_BRIDGE__.leave() : null"
+                await asyncio.wait_for(
+                    self.page.evaluate(
+                        "() => window.__AI_ZOOM_SDK_BRIDGE__ ? window.__AI_ZOOM_SDK_BRIDGE__.leave() : null"
+                    ),
+                    timeout=2.5,
                 )
-                await asyncio.sleep(0.4)
+                await asyncio.sleep(0.3)
                 return
             except Exception:
                 pass
@@ -844,6 +870,7 @@ class ZoomWebAdapter(BasePlatformAdapter):
         except Exception:
             pass
         for frame in self._candidate_frames():
+            await self._click_first(['button:has-text("Stop Share")', 'button[aria-label*="Stop Share" i]'], frame=frame, timeout_ms=500)
             if await self._click_first(['button[aria-label*="Leave" i]', 'button[aria-label*="End" i]', 'button.footer__leave-btn'], frame=frame, timeout_ms=2000):
                 await asyncio.sleep(0.5)
                 await self._click_first(['button:has-text("End Meeting for All")', 'button:has-text("Leave Meeting")', 'button:has-text("Leave")'], frame=frame, timeout_ms=2000)

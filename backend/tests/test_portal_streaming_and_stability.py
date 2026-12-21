@@ -1446,6 +1446,304 @@ class TestPortalStreamingAndStability(unittest.IsolatedAsyncioTestCase):
             collected, _ = evaluation_service._collect_attempt_inputs(db, "t_ord", "ankush", "s_ord")
             self.assertEqual([c["question_id"] for c in collected], [18, 4, 11, 7])
 
+    def test_meeting_launch_defers_attempt_until_in_progress_and_retry_room_preserves_voice_pass(self) -> None:
+        import io
+        import wave
+        from urllib.parse import parse_qs, urlparse
+        from app.meetings import routes as meetings_routes
+        from app.services import meeting_service
+
+        app = FastAPI()
+        app.include_router(meetings_routes.router, prefix="/meetings")
+        client = TestClient(app)
+
+        db = _FakeDB()
+        db.tenants = _FakeCol()
+        db.zoom_hosts = _FakeCol()
+        db.timetables = _FakeCol()
+        db.timetable_slot_locks = _FakeCol()
+        db.tenants.insert_one({"tenant_id": "t_try", "org_name": "Acme", "is_active": True})
+        db.users.insert_one(
+            {
+                "tenant_id": "t_try",
+                "username": "ninga",
+                "name": "Ningamma",
+                "role": "student",
+                "face_registered": True,
+                "attempts_taken": 2,
+                "max_attempts": 3,
+                "is_terminated": False,
+            }
+        )
+        db.tenant_settings.insert_one(
+            {
+                "tenant_id": "t_try",
+                "conferencing_provider": "zoom",
+                "zoom_meeting_link": "https://zoom.us/j/777666555?pwd=xyz",
+                "max_warnings": 5,
+            }
+        )
+        db.exam_sessions.insert_one(
+            {
+                "tenant_id": "t_try",
+                "username": "ninga",
+                "session_id": "s_old_1",
+                "attempt_number": 1,
+                "status": "completed",
+                "attempt_committed": True,
+            }
+        )
+        db.exam_sessions.insert_one(
+            {
+                "tenant_id": "t_try",
+                "username": "ninga",
+                "session_id": "s_old_2",
+                "attempt_number": 2,
+                "status": "terminated",
+                "attempt_committed": True,
+            }
+        )
+
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(16000)
+            wf.writeframes(b"\x10\x05" * 16000)
+        wav_bytes = buf.getvalue()
+
+        stopped_calls: List[tuple] = []
+        dispatched_sessions: List[str] = []
+
+        async def _fake_stop_bot(tid: str, uname: str) -> bool:
+            stopped_calls.append((tid, uname))
+            return True
+
+        async def _fake_launch_bot(payload: Dict[str, Any]) -> Dict[str, Any]:
+            dispatched_sessions.append(str(payload["session_id"]))
+            return {"dispatched": True, "session_id": payload["session_id"]}
+
+        now_utc = datetime.now(timezone.utc)
+        sched = {
+            "can_take_exam": True,
+            "schedule": {
+                "conferencing_provider": "zoom",
+                "meeting_link": "https://zoom.us/j/777666555?pwd=xyz",
+                "start_time": (now_utc - timedelta(minutes=2)).isoformat(),
+                "end_time": (now_utc + timedelta(minutes=38)).isoformat(),
+            },
+        }
+        eff = {"max_attempts": 3, "question_timer_sec": 300}
+
+        with (
+            patch.object(meetings_routes, "get_db", return_value=db),
+            patch.object(exam_session_service, "resolve_effective_student_settings", return_value=eff),
+            patch.object(exam_session_service, "resolve_student_timetable", return_value=sched),
+            patch.object(meetings_routes, "resolve_effective_student_settings", return_value=eff),
+            patch.object(meetings_routes, "resolve_student_timetable", return_value=sched),
+            patch.object(meetings_routes, "select_interview_questions_for_student", return_value={"questions": [{"question_id": 1, "question": "Explain Python", "category": "Tech"}]}),
+            patch.object(meetings_routes, "is_tenant_active", return_value=True),
+            patch.object(exam_session_service, "is_tenant_active", return_value=True),
+            patch.object(meetings_routes, "launch_bot_worker_session", side_effect=_fake_launch_bot),
+            patch.object(meetings_routes, "stop_bot_worker_session", side_effect=_fake_stop_bot),
+            patch.object(meetings_routes, "schedule_zoom_duration_guard", lambda *a, **kw: None),
+            patch.object(meetings_routes.admin_ws_manager, "schedule_broadcast", lambda *a, **kw: None),
+            patch.object(exam_session_service.admin_ws_manager, "schedule_broadcast", lambda *a, **kw: None),
+            patch("app.services.platform_settings.get_effective_settings", return_value={"stt_provider": "web_speech", "bot_max_concurrent": 10}),
+            patch.object(meetings_routes, "get_effective_settings", return_value={"stt_provider": "web_speech", "bot_max_concurrent": 10}),
+            patch("app.services.speaker_monitor_service.enroll_student_voice", return_value={"enrolled": True, "duration_sec": 2.0, "reason": "ok"}),
+        ):
+            # 1. Email launch -> voice page (attempts_taken still 2)
+            r1 = client.get("/meetings/launch?tenant_id=t_try&username=ninga", follow_redirects=False)
+            self.assertEqual(r1.status_code, 302)
+            v_loc = r1.headers["location"]
+            self.assertIn("/meetings/voice-register-page", v_loc)
+            v_tok = parse_qs(urlparse(v_loc).query)["token"][0]
+            self.assertEqual(db.users.find_one({"username": "ninga"})["attempts_taken"], 2)
+
+            # 2. Voice verify + click Start Interview -> lands in session-room; attempts_taken MUST still be 2!
+            enroll = client.post(
+                "/meetings/enroll-voice",
+                data={"tenant_id": "t_try", "username": "ninga", "token": v_tok, "spoken_transcript": "My name is Ningamma and I am ready for the test"},
+                files={"audio": ("voice.wav", wav_bytes, "audio/wav")},
+            )
+            self.assertEqual(enroll.status_code, 200)
+            r_join = client.get(enroll.json()["join_url"], follow_redirects=False)
+            self.assertEqual(r_join.status_code, 302)
+            room1_url = r_join.headers["location"]
+            self.assertIn("/meetings/session-room", room1_url)
+            q1 = parse_qs(urlparse(room1_url).query)
+            sid1 = q1["session_id"][0]
+            tok1 = q1["token"][0]
+            self.assertEqual(db.users.find_one({"username": "ninga"})["attempts_taken"], 2)
+
+            room1_html = client.get(room1_url).text
+            self.assertIn("/meetings/retry-room", room1_html)
+
+            # 3. Click "Taking too long? Click here to try again" -> aborts old bot & relaunches cleanly without repeat voice check or burning attempt
+            retry_url = f"/meetings/retry-room?tenant_id=t_try&username=ninga&session_id={sid1}&token={tok1}"
+            r_retry = client.get(retry_url, follow_redirects=False)
+            self.assertEqual(r_retry.status_code, 302)
+            retry_launch_loc = r_retry.headers["location"]
+            self.assertIn("/meetings/launch", retry_launch_loc)
+            self.assertIn("voice_pass=", retry_launch_loc)
+            self.assertEqual(len(stopped_calls), 1)
+            self.assertEqual(db.exam_sessions.find_one({"session_id": sid1})["status"], "abandoned")
+            self.assertTrue(db.exam_sessions.find_one({"session_id": sid1})["attempt_refunded"])
+
+            r_join2 = client.get(retry_launch_loc, follow_redirects=False)
+            self.assertEqual(r_join2.status_code, 302)
+            room2_url = r_join2.headers["location"]
+            self.assertIn("/meetings/session-room", room2_url)
+            sid2 = parse_qs(urlparse(room2_url).query)["session_id"][0]
+            self.assertNotEqual(sid1, sid2)
+            self.assertEqual(db.exam_sessions.find_one({"session_id": sid2})["attempt_number"], 3)
+            self.assertEqual(db.users.find_one({"username": "ninga"})["attempts_taken"], 2)
+
+            # 4. Replaying old retry-room URL must NOT bypass voice check a second time
+            r_replay = client.get(retry_url, follow_redirects=False)
+            self.assertEqual(r_replay.status_code, 302)
+            self.assertNotIn("voice_pass=", r_replay.headers["location"])
+
+            # 5. Live interview entry (in_progress) commits attempts_taken 2 -> 3 once
+            sec_hdr = {"X-Bot-Secret": meeting_service.bot_internal_secret()}
+            cb_live = client.post(
+                "/meetings/bot-callback",
+                headers=sec_hdr,
+                json={"event": "status", "tenant_id": "t_try", "username": "ninga", "session_id": sid2, "status": "in_progress"},
+            )
+            self.assertEqual(cb_live.status_code, 200)
+            self.assertEqual(db.users.find_one({"username": "ninga"})["attempts_taken"], 3)
+
+            cb_prog = client.post(
+                "/meetings/bot-callback",
+                headers=sec_hdr,
+                json={"event": "progress", "tenant_id": "t_try", "username": "ninga", "session_id": sid2, "question_index": 0, "question_text": "Explain Python"},
+            )
+            self.assertEqual(cb_prog.status_code, 200)
+            self.assertEqual(db.users.find_one({"username": "ninga"})["attempts_taken"], 3)
+
+    async def test_multi_speaker_no_single_chunk_trigger_no_double_count_and_no_cascade(self) -> None:
+        from app.services.speaker_monitor_service import SAMPLE_RATE, SessionAudioMonitor
+
+        db = _FakeDB()
+        cand = _norm_np(0, 20)
+        other = _norm_np(5, 20)
+        monitor = SessionAudioMonitor("t1", "stu1", "sess_ms", max_warnings=5)
+        monitor.set_baseline_embedding(cand, source="enrolled")
+
+        clock = [100.0]
+        next_emb = [cand]
+        recorded: List[Tuple[str, str]] = []
+
+        def _fake_prepare(_d: Any, _pcm: bytes, _sr: int):
+            return (False, b"voiced_pcm")
+
+        def _fake_record(_d: Any, ev_type: str, detail: str):
+            recorded.append((ev_type, detail))
+            return {"event": ev_type, "detail": detail, "warnings": len(recorded), "should_terminate": False}
+
+        async def _send(vec: np.ndarray, ts: float):
+            clock[0] = ts
+            next_emb[0] = vec
+            return await monitor.process_pcm_chunk(db, b"\x01\x00" * 640, source_sr=SAMPLE_RATE)
+
+        with (
+            patch("app.services.speaker_monitor_service.time.monotonic", side_effect=lambda: clock[0]),
+            patch.object(monitor, "_prepare_pcm_chunk_sync", side_effect=_fake_prepare),
+            patch.object(monitor, "_embed_pcm_sync", side_effect=lambda _chunk: next_emb[0]),
+            patch.object(monitor, "_record_event", side_effect=_fake_record),
+        ):
+            # 1) Candidate speaks 3 chunks cleanly -> 0 alerts
+            for ts in (100.0, 102.5, 105.0):
+                self.assertEqual(await _send(cand, ts), [])
+
+            # 2) Single 1-chunk outlier must NOT trigger "Second distinct speaker"
+            self.assertEqual(await _send(other, 107.5), [])
+            self.assertEqual(await _send(cand, 110.0), [])
+            self.assertEqual(recorded, [])
+
+            # 3) Confirmed 2nd speaker emits at most 1 strike (never both voice_mismatch + multiple_speakers_detected)
+            #    Since `other` reached count=2 across 107.5 & 112.0, exactly 1 alert fires and secondary cluster resets.
+            ev = await _send(other, 112.0)
+            self.assertEqual(len(ev), 1)
+            self.assertEqual(ev[0]["event"], "multiple_speakers_detected")
+            self.assertEqual(len(recorded), 1)
+            self.assertEqual(len(monitor._clusters), 1)
+
+            # 4) Even if brief distinct speech occurs during 25s cooldown (t=115, t=117), candidate speaking after cooldown (t=140)
+            #    must NOT get hit by stale cooldown cascade!
+            self.assertEqual(await _send(other, 115.0), [])
+            self.assertEqual(await _send(other, 117.5), [])
+            self.assertEqual(await _send(cand, 140.0), [])
+            self.assertEqual(len(recorded), 1)
+
+            # 5) Genuine fresh 2nd speaker chunk after cooldown expires (t=142) updates active secondary cluster -> counts strike #2
+            ev2 = await _send(other, 142.0)
+            self.assertEqual(len(ev2), 1)
+            self.assertEqual(ev2[0]["event"], "multiple_speakers_detected")
+            self.assertEqual(len(recorded), 2)
+
+    async def test_deepgram_diarize_filtering_and_disjoint_voiced_windows(self) -> None:
+        from app.services.speaker_monitor_service import SAMPLE_RATE, SessionAudioMonitor
+
+        db = _FakeDB()
+        monitor = SessionAudioMonitor("t1", "stu1", "sess_dg", max_warnings=5)
+        clock = [50.0]
+        recorded: List[str] = []
+
+        def _fake_record(_d: Any, ev_type: str, detail: str):
+            recorded.append(ev_type)
+            return {"event": ev_type, "detail": detail, "warnings": len(recorded), "should_terminate": False}
+
+        with (
+            patch("app.services.speaker_monitor_service.time.monotonic", side_effect=lambda: clock[0]),
+            patch.object(monitor, "_record_event", side_effect=_fake_record),
+        ):
+            # 1) Single low-conf / single-word speaker jitter must NOT trigger
+            words_jitter = [
+                {"word": "i", "speaker": 0, "confidence": 0.95},
+                {"word": "think", "speaker": 0, "confidence": 0.94},
+                {"word": "so", "speaker": 0, "confidence": 0.91},
+                {"word": "uh", "speaker": 1, "confidence": 0.90},
+            ]
+            self.assertEqual(await monitor.process_deepgram_words(db, words_jitter), [])
+
+            # 2) Single speaker-ID shift after pause must NOT immediately trigger (requires >= 2 switches)
+            clock[0] = 52.0
+            self.assertEqual(
+                await monitor.process_deepgram_words(
+                    db, [{"word": "yes", "speaker": 0, "confidence": 0.95}, {"word": "okay", "speaker": 0, "confidence": 0.95}]
+                ),
+                [],
+            )
+            clock[0] = 55.0
+            self.assertEqual(
+                await monitor.process_deepgram_words(
+                    db, [{"word": "hello", "speaker": 1, "confidence": 0.95}, {"word": "world", "speaker": 1, "confidence": 0.95}]
+                ),
+                [],
+            )
+
+            # 3) Back-and-forth ping-pong switch triggers cleanly (1 event) & resets window
+            clock[0] = 58.0
+            res = await monitor.process_deepgram_words(
+                db, [{"word": "continue", "speaker": 0, "confidence": 0.95}, {"word": "now", "speaker": 0, "confidence": 0.95}]
+            )
+            self.assertEqual(len(res), 1)
+            self.assertEqual(res[0]["event"], "multiple_speakers_detected")
+
+        # 4) Disjoint 2.2s voiced windows: 2.5s voiced produces 1 chunk & leaves only 0.3s (no 1.0s overlap double-use)
+        t = np.linspace(0, 2.5, int(SAMPLE_RATE * 2.5), endpoint=False)
+        sig = (0.35 * np.sin(2 * np.pi * 180 * t) * 32767).astype(np.int16).tobytes()
+        with patch.object(monitor._vad, "is_speech", return_value=True):
+            _ov1, chunk1 = monitor._analyze_pcm_frames_sync(sig, SAMPLE_RATE)
+            self.assertIsNotNone(chunk1)
+            self.assertEqual(len(chunk1), int(SAMPLE_RATE * 2.2) * 2)
+            # Only ~0.3s remained, so adding 1.0s more is 1.3s < 2.2s -> no second chunk yet!
+            _ov2, chunk2 = monitor._analyze_pcm_frames_sync(sig[: int(SAMPLE_RATE * 1.0) * 2], SAMPLE_RATE)
+            self.assertIsNone(chunk2)
+
 
 if __name__ == "__main__":
     unittest.main()

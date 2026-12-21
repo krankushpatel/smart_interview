@@ -349,6 +349,24 @@ class TestPhase2ZoomPoolAndQueue(unittest.TestCase):
                 self.assertEqual(st_json["state"], "promoted")
                 self.assertIn("/meetings/session-room?", st_json["redirect_url"])
 
+                # Attempt counter stays 0 while candidate waits on "Connecting your interview room",
+                # and increments to 1 only when live interview begins (bot-callback in_progress).
+                self.assertEqual(db.users.find_one({"username": "stu3"})["attempts_taken"], 0)
+                from urllib.parse import parse_qs, urlparse
+                promo_sid = parse_qs(urlparse(st_json["redirect_url"]).query)["session_id"][0]
+                cb_res = client.post(
+                    "/meetings/bot-callback",
+                    headers={"X-Bot-Secret": meeting_service.bot_internal_secret()},
+                    json={
+                        "event": "status",
+                        "tenant_id": "acme",
+                        "username": "stu3",
+                        "session_id": promo_sid,
+                        "status": "in_progress",
+                    },
+                )
+                self.assertEqual(cb_res.status_code, 200)
+
         self.assertEqual(db.users.find_one({"username": "stu3"})["attempts_taken"], 1)
         self.assertEqual(created_calls[-1]["host"], "hostA")
 

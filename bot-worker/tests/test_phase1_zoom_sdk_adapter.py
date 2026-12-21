@@ -390,6 +390,260 @@ class TestPhase1ZoomSdkAdapter(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(pushed_pcm), 1)
         self.assertEqual(page.muted_calls[-2:], [False, True])
 
+    async def test_zoom_sdk_set_mic_muted_timeout_and_false_fallback_to_dom(self) -> None:
+        import asyncio
+
+        class _HangingMutePage(_FakeSdkPage):
+            def __init__(self, *, hang: bool = False) -> None:
+                super().__init__(
+                    sdk_state={
+                        "sdkReady": True,
+                        "joined": True,
+                        "attendees": [{"userId": 1, "userName": "Interviewer"}],
+                    }
+                )
+                self._hang = hang
+
+            async def evaluate(self, script: str, *args):
+                if ".setMuted(" in script:
+                    if self._hang:
+                        await asyncio.sleep(10)
+                    return {"ok": False, "error": "sdk_mute_rejected"}
+                return await super().evaluate(script, *args)
+
+        from app.adapters.base import BasePlatformAdapter
+
+        async def _fake_super_mute(self_adapter, muted: bool) -> bool:
+            return True
+
+        # 1. SDK returns { ok: false } -> falls back cleanly to DOM mute toggle
+        adapter_rej = ZoomWebAdapter(_FakeWorker(_HangingMutePage(hang=False)))
+        with patch.object(BasePlatformAdapter, "set_mic_muted", _fake_super_mute):
+            self.assertTrue(await adapter_rej.set_mic_muted(True))
+
+        # 2. SDK evaluate hangs -> wait_for timeout aborts cleanly & falls back to DOM toggle
+        adapter_hang = ZoomWebAdapter(_FakeWorker(_HangingMutePage(hang=True)))
+        real_wait_for = asyncio.wait_for
+
+        async def _fast_wait_for(coro, timeout=None):
+            return await real_wait_for(coro, timeout=0.05 if (timeout and timeout >= 3.0) else timeout)
+
+        with (
+            patch("app.adapters.zoom_web.asyncio.wait_for", side_effect=_fast_wait_for),
+            patch.object(BasePlatformAdapter, "set_mic_muted", _fake_super_mute),
+        ):
+            self.assertTrue(await adapter_hang.set_mic_muted(True))
+
+    async def test_termination_stops_screen_share_and_leaves_before_slow_cleanup(self) -> None:
+        import asyncio
+        import tempfile
+
+        order: List[str] = []
+
+        class _TermAdapter:
+            last_join_error = ""
+            last_join_error_code = ""
+
+            def set_abort_check(self, cb): pass
+            async def join(self, url, bot_name=None, lobby_timeout_sec=180): return True
+            async def start_screen_share(self): return True
+            async def set_camera_enabled(self, v): pass
+            async def open_chat(self): pass
+            async def is_in_call(self): return True
+            async def has_everyone_else_left(self): return False
+            async def get_participant_count(self): return 2
+            async def read_new_messages(self): return []
+            async def admit_waiting_participants(self): return False
+            async def send_chat(self, txt): order.append("chat")
+            async def set_mic_muted(self, muted): return True
+            async def leave(self): order.append("leave")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = BotWorkerSettings(
+                audio_dir=Path(tmp) / "aud",
+                uploads_dir=Path(tmp) / "upl",
+                join_jitter_min_sec=0.0,
+                join_jitter_max_sec=0.0,
+                ready_buffer_sec=0.0,
+                candidate_wait_timeout_sec=5,
+                record_camera=True,
+                record_screen=True,
+            )
+
+            async def _on_pcm(b64, sr, snap):
+                return {"alerts": [{"event": "multiple_speakers_detected"}], "should_terminate": True}
+
+            emitted: List[Dict[str, Any]] = []
+            async def _on_event(ev):
+                emitted.append(ev)
+
+            orch = InterviewOrchestrator(
+                tenant_id="12345",
+                username="ninga",
+                session_id="sess-term",
+                candidate_name="Ningamma",
+                meeting_url="https://zoom.us/j/123",
+                provider="zoom",
+                questions=[{"question_id": 1, "question": "Q1", "time_limit_sec": 30}],
+                config=cfg,
+                on_event_cb=_on_event,
+                on_audio_pcm_cb=_on_pcm,
+            )
+            adapter = _TermAdapter()
+            orch.adapter = adapter  # type: ignore[assignment]
+
+            async def _noop(*a, **kw): return None
+            async def _ok_dict(*a, **kw): return {"ok": True}
+            async def _stop_scr_share():
+                order.append("stop_screen_share")
+                return 1
+            async def _stop_vid(*a, **kw):
+                order.append("stop_video_rec")
+                return {}
+            async def _stop_scr_rec(*a, **kw):
+                order.append("stop_screen_rec")
+                return {}
+
+            orch.worker.start = _noop  # type: ignore[assignment]
+            orch.worker.stop = _noop  # type: ignore[assignment]
+            orch.worker.show_welcome = _noop  # type: ignore[assignment]
+            orch.worker.show_question = _noop  # type: ignore[assignment]
+            orch.worker.start_screencast_stream = _noop  # type: ignore[assignment]
+            orch.worker.stop_screencast_stream = _noop  # type: ignore[assignment]
+            orch.worker.stop_screen_share = _stop_scr_share  # type: ignore[assignment]
+            orch.worker.start_live_pcm_stream = _ok_dict  # type: ignore[assignment]
+            orch.worker.stop_live_pcm_stream = _noop  # type: ignore[assignment]
+            orch.worker.start_audio_segment = _ok_dict  # type: ignore[assignment]
+            orch.worker.stop_audio_segment = _ok_dict  # type: ignore[assignment]
+            orch.worker.start_candidate_video_recording = _noop  # type: ignore[assignment]
+            orch.worker.stop_candidate_video_recording = _stop_vid  # type: ignore[assignment]
+            orch.worker.start_screen_recording = _noop  # type: ignore[assignment]
+            orch.worker.stop_screen_recording = _stop_scr_rec  # type: ignore[assignment]
+            async def _is_share_active(): return True
+            async def _audio_status(): return {"msSinceSpeech": 0}
+            async def _latest_snap(): return None
+            orch.worker.is_screen_share_active = _is_share_active  # type: ignore[assignment]
+            orch.worker.get_audio_status = _audio_status  # type: ignore[assignment]
+            orch.worker.get_latest_snapshot = _latest_snap  # type: ignore[assignment]
+            orch.worker.pop_identity_events = lambda: []  # type: ignore[assignment]
+
+            # 1. Simulate voice proctoring termination mid-question -> stops share + leaves BEFORE run() finishes recordings
+            orch.status = "in_progress"
+            await orch._on_candidate_audio_pcm("AAAA", 16000)
+            self.assertTrue(orch._abort_requested)
+            self.assertEqual(order, ["chat", "chat", "stop_screen_share", "leave"])
+
+            # 2. Simulate Admin force abort during run() loop -> stops screen share & leaves BEFORE stop_video_rec / stop_screen_rec
+            order.clear()
+            orch._abort_requested = False
+            orch._left_meeting = False
+
+            async def _abort_during_question(*a, **kw):
+                orch.request_abort()
+                return "ended"
+
+            async def _wait_true(*a, **kw):
+                return True
+
+            with (
+                patch("app.orchestrator.create_adapter_for_url", return_value=adapter),
+                patch.object(orch, "_wait_for_candidate", side_effect=_wait_true),
+                patch.object(orch, "_wait_question_outcome", side_effect=_abort_during_question),
+            ):
+                res = await orch.run()
+            self.assertEqual(res.status, "aborted")
+            self.assertIn("stop_screen_share", order)
+            self.assertIn("leave", order)
+            self.assertLess(order.index("leave"), order.index("stop_video_rec"))
+            self.assertLess(order.index("leave"), order.index("stop_screen_rec"))
+
+    async def test_talk_state_retries_zoom_unmute_when_rate_limited(self) -> None:
+        import asyncio
+
+        mute_calls: List[bool] = []
+
+        class _RateLimitedAdapter:
+            async def set_mic_muted(self, muted: bool) -> bool:
+                mute_calls.append(muted)
+                # First unmute hits Zoom 1s rate limit -> False; second succeeds -> True
+                return len(mute_calls) >= 2
+
+        orch = InterviewOrchestrator(
+            tenant_id="12345",
+            username="ninga",
+            session_id="sess-mic",
+            candidate_name="Ningamma",
+            meeting_url="https://zoom.us/j/123",
+            provider="zoom",
+            questions=[{"question_id": 1, "question": "Q1"}],
+            config=BotWorkerSettings(),
+        )
+        orch.adapter = _RateLimitedAdapter()  # type: ignore[assignment]
+        async def _webrtc_ok(sig):
+            return {"ok": True}
+
+        orch.worker.handle_webrtc_signal = _webrtc_ok  # type: ignore[assignment]
+
+        real_sleep = asyncio.sleep
+
+        async def _fast_sleep(delay: float, result=None):
+            return await real_sleep(0 if delay >= 0.5 else delay, result=result)
+
+        with patch("app.orchestrator.asyncio.sleep", side_effect=_fast_sleep):
+            await orch.handle_admin_webrtc_signal({"type": "talk-state", "talking": True})
+            await real_sleep(0.02)
+
+        self.assertEqual(mute_calls, [False, False])
+
+    async def test_audio_proctor_paused_during_admin_talk_and_grace_window(self) -> None:
+        import time
+
+        forwarded: List[str] = []
+
+        async def _on_pcm(b64, sr, snap):
+            forwarded.append(b64)
+            return {"alerts": [], "should_terminate": False}
+
+        async def _webrtc_ok(sig):
+            return {"ok": True}
+
+        async def _no_snap():
+            return None
+
+        orch = InterviewOrchestrator(
+            tenant_id="12345",
+            username="ninga",
+            session_id="sess-echo",
+            candidate_name="Ningamma",
+            meeting_url="https://zoom.us/j/123",
+            provider="zoom",
+            questions=[{"question_id": 1, "question": "Q1"}],
+            config=BotWorkerSettings(),
+            on_audio_pcm_cb=_on_pcm,
+        )
+        orch.status = "in_progress"
+        orch.worker.handle_webrtc_signal = _webrtc_ok  # type: ignore[assignment]
+        orch.worker.get_latest_snapshot = _no_snap  # type: ignore[assignment]
+
+        # Normal speech forwards cleanly
+        await orch._on_candidate_audio_pcm("C1", 16000)
+        self.assertEqual(forwarded, ["C1"])
+
+        # While Admin is talking -> suppressed
+        await orch.handle_admin_webrtc_signal({"type": "talk-state", "talking": True})
+        await orch._on_candidate_audio_pcm("ADMIN_ECHO", 16000)
+        self.assertEqual(forwarded, ["C1"])
+
+        # Immediately after Admin stops talking -> still suppressed during 2.5s trailing echo guard
+        await orch.handle_admin_webrtc_signal({"type": "talk-state", "talking": False})
+        await orch._on_candidate_audio_pcm("TRAIL_ECHO", 16000)
+        self.assertEqual(forwarded, ["C1"])
+
+        # Once trailing grace expires -> resumes normal forwarding
+        orch._admin_talking_until = time.monotonic() - 0.1
+        await orch._on_candidate_audio_pcm("C2", 16000)
+        self.assertEqual(forwarded, ["C1", "C2"])
+
 
 if __name__ == "__main__":
     unittest.main()

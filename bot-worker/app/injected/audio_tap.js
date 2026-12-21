@@ -718,7 +718,11 @@
     },
 
     setIntercomEnabled(enabled) {
-      liveIntercomEnabled = !!enabled;
+      const nextVal = !!enabled;
+      if (liveIntercomEnabled === nextVal && (!nextVal || (pcmEnabled && pcmProc))) {
+        return { ok: true, liveIntercomEnabled };
+      }
+      liveIntercomEnabled = nextVal;
       intercomChunks = [];
       intercomSamples = 0;
       intercomWindowPeak = 0;

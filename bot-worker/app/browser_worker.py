@@ -730,6 +730,25 @@ class BrowserWorker:
                 continue
         return False
 
+    async def stop_screen_share(self) -> int:
+        """Immediately stop active getDisplayMedia display tracks so calls drop screen share right away."""
+        if not self.page:
+            return 0
+        stopped_total = 0
+        for frame in self.page.frames:
+            try:
+                res = await asyncio.wait_for(
+                    frame.evaluate(
+                        "() => window.__AI_INTERVIEWER_DISPLAY__?.stopDisplayShare ? window.__AI_INTERVIEWER_DISPLAY__.stopDisplayShare() : {ok: false, stopped: 0}"
+                    ),
+                    timeout=2.0,
+                )
+                if isinstance(res, dict):
+                    stopped_total += int(res.get("stopped") or 0)
+            except Exception:
+                continue
+        return stopped_total
+
     async def wait_for_screen_share(self, timeout_sec: float = 3.5) -> bool:
         """Poll briefly for Chromium getDisplayMedia capture activation after UI Share clicks."""
         deadline = time.monotonic() + max(0.3, timeout_sec)
@@ -896,9 +915,12 @@ class BrowserWorker:
         if target is None:
             target = self._intercom_frame or self.page.main_frame
         try:
-            res = await target.evaluate(
-                "([b64, sr]) => window.__AI_INTERVIEWER_DISPLAY__?.pushTalkPcm ? window.__AI_INTERVIEWER_DISPLAY__.pushTalkPcm(b64, sr) : {ok: false}",
-                [pcm_b64, int(sample_rate or 16000)],
+            res = await asyncio.wait_for(
+                target.evaluate(
+                    "([b64, sr]) => window.__AI_INTERVIEWER_DISPLAY__?.pushTalkPcm ? window.__AI_INTERVIEWER_DISPLAY__.pushTalkPcm(b64, sr) : {ok: false}",
+                    [pcm_b64, int(sample_rate or 16000)],
+                ),
+                timeout=2.0,
             )
             if isinstance(res, dict) and res.get("ok"):
                 return True
@@ -1698,6 +1720,11 @@ class BrowserWorker:
                 except Exception:
                     pass
             await self.stop_screencast_stream()
+            try:
+                for obj_stop in (self.stop_screen_share(),):
+                    await obj_stop
+            except Exception:
+                pass
             for obj, method in (
                 (screen_rec_page, "close"),
                 (verify_page, "close"),

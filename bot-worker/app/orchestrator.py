@@ -119,6 +119,7 @@ class InterviewOrchestrator:
         self._start_control_cb = start_control_cb
         self._stop_control_cb = stop_control_cb
         self._admin_talking = False
+        self._admin_talking_until = 0.0
         self._intercom_listeners_active = False
 
         self.questions: List[InterviewQuestion] = [
@@ -163,11 +164,41 @@ class InterviewOrchestrator:
         self._face_missing_streak = 0
         self._last_face_warn_ts = 0.0
         self._screen_share_active = False
+        self._left_meeting = False
+        self._unmute_retry_task: Optional[asyncio.Task[None]] = None
         self.status = "created"
         self.current_index = -1
 
     def request_abort(self) -> None:
         self._abort_requested = True
+        if self._unmute_retry_task is not None and not self._unmute_retry_task.done():
+            self._unmute_retry_task.cancel()
+
+    async def _leave_meeting_immediately(self) -> None:
+        """Immediately stop screen sharing and leave the meeting call so terminated bots drop cleanly."""
+        if self._left_meeting:
+            return
+        self._left_meeting = True
+        self._screen_share_active = False
+        try:
+            stop_sc = getattr(self.worker, "stop_screencast_stream", None)
+            if callable(stop_sc):
+                await stop_sc()
+        except Exception:
+            pass
+        try:
+            stop_share = getattr(self.worker, "stop_screen_share", None)
+            if callable(stop_share):
+                await stop_share()
+        except Exception:
+            pass
+        if self.adapter is not None:
+            leave_fn = getattr(self.adapter, "leave", None)
+            if callable(leave_fn):
+                try:
+                    await asyncio.wait_for(leave_fn(), timeout=4.0)
+                except Exception:
+                    pass
 
     async def _apply_join_jitter(self) -> float:
         """Apply randomized 2-to-12s anti-burst jitter before Zoom join requests."""
@@ -253,8 +284,15 @@ class InterviewOrchestrator:
         """Handle live WebRTC intercom signaling and meeting mic mute/unmute from Admin."""
         sig_type = str(signal.get("type") or "")
         if sig_type == "talk-state":
+            was_talking = self._admin_talking
             self._admin_talking = bool(signal.get("talking"))
+            if self._admin_talking:
+                self._admin_talking_until = time.monotonic() + 2.5
+            elif was_talking:
+                self._admin_talking_until = time.monotonic() + 2.5
         elif sig_type == "admin-left":
+            if self._admin_talking:
+                self._admin_talking_until = time.monotonic() + 2.5
             self._admin_talking = False
         res = await self.worker.handle_webrtc_signal(signal)
         if sig_type == "admin-joined" and self._intercom_listeners_active:
@@ -265,8 +303,26 @@ class InterviewOrchestrator:
         if self.adapter:
             try:
                 if sig_type == "talk-state":
-                    await self.adapter.set_mic_muted(not self._admin_talking)
+                    if self._unmute_retry_task is not None and not self._unmute_retry_task.done():
+                        self._unmute_retry_task.cancel()
+                        self._unmute_retry_task = None
+                    unmuted_ok = bool(await self.adapter.set_mic_muted(not self._admin_talking))
+                    if self._admin_talking and not unmuted_ok:
+                        async def _retry_unmute() -> None:
+                            try:
+                                await asyncio.sleep(1.1)
+                                if self._admin_talking and not self._abort_requested and self.adapter:
+                                    await self.adapter.set_mic_muted(False)
+                            except asyncio.CancelledError:
+                                pass
+                            except Exception:
+                                pass
+
+                        self._unmute_retry_task = asyncio.create_task(_retry_unmute())
                 elif sig_type == "admin-left":
+                    if self._unmute_retry_task is not None and not self._unmute_retry_task.done():
+                        self._unmute_retry_task.cancel()
+                        self._unmute_retry_task = None
                     await self.adapter.set_mic_muted(True)
             except Exception:
                 pass
@@ -303,8 +359,12 @@ class InterviewOrchestrator:
         """Forward live meeting audio PCM to backend voice monitor and surface warnings/termination."""
         if self.status != "in_progress" or self._abort_requested or not self.on_audio_pcm_cb:
             return
+        if self._admin_talking or time.monotonic() < self._admin_talking_until:
+            return
         async with self._pcm_upload_lock:
             if self.status != "in_progress" or self._abort_requested:
+                return
+            if self._admin_talking or time.monotonic() < self._admin_talking_until:
                 return
             try:
                 snap = await self.worker.get_latest_snapshot()
@@ -340,6 +400,7 @@ class InterviewOrchestrator:
                         "⛔ Interview terminated: maximum voice/speaker proctoring warnings exceeded."
                     )
                 self.request_abort()
+                await self._leave_meeting_immediately()
 
     async def run(self) -> InterviewResult:
         started_at = time.time()
@@ -566,7 +627,8 @@ class InterviewOrchestrator:
                     pending_answer_tasks.append(asyncio.create_task(_finalize_and_emit_question()))
 
                 if outcome == "ended":
-                    await self.adapter.send_chat("Interview ended. Generating evaluation...")
+                    if not self._abort_requested:
+                        await self.adapter.send_chat("Interview ended. Generating evaluation...")
                     break
                 if outcome == "disconnected":
                     break
@@ -585,7 +647,10 @@ class InterviewOrchestrator:
             if not self._duration_limit_ended:
                 self._pad_remaining_questions(records)
 
-            if not self._abort_requested and self.worker.page is not None and await self.adapter.is_in_call():
+            if self._abort_requested:
+                await self._leave_meeting_immediately()
+
+            if not self._abort_requested and not self._left_meeting and self.worker.page is not None and await self.adapter.is_in_call():
                 await self.worker.show_completed(self.candidate_name)
                 await self.adapter.send_chat("All questions completed! Generating your evaluation report.")
                 await asyncio.sleep(2.0)
@@ -612,8 +677,7 @@ class InterviewOrchestrator:
                     saved_screen_rel = screen_rel
                     screen_size_mb = round(float(scr_info.get("sizeBytes") or 0) / (1024 * 1024), 2)
 
-            if not self._abort_requested and self.worker.page is not None and await self.adapter.is_in_call():
-                await self.adapter.leave()
+            await self._leave_meeting_immediately()
 
             if pending_answer_tasks:
                 await asyncio.gather(*pending_answer_tasks, return_exceptions=True)
@@ -686,7 +750,10 @@ class InterviewOrchestrator:
             })
             return InterviewResult(self.tenant_id, self.username, self.session_id, self.candidate_name, self.provider, "failed", answers=records if has_prior_records else [], error=err_msg, started_at=started_at, finished_at=time.time())
         finally:
+            if self._unmute_retry_task is not None and not self._unmute_retry_task.done():
+                self._unmute_retry_task.cancel()
             await self.worker.stop_live_pcm_stream()
+            await self._leave_meeting_immediately()
             await self._emit_webrtc({"type": "peer-status", "role": "bot", "status": "offline", "username": self.username})
             if self._stop_control_cb:
                 try:

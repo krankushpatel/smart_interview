@@ -406,6 +406,103 @@ class TestIssues9To12UiAndShare(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(worker._aux_context)
         self.assertIsNone(worker._aux_browser)
 
+    def test_intercom_bridge_preserves_talk_active_on_renegotiation_and_stops_display_share(self) -> None:
+        import subprocess
+
+        canvas_js_path = Path(__file__).resolve().parents[1] / "app" / "injected" / "canvas_renderer.js"
+        bridge_js_path = Path(__file__).resolve().parents[1] / "app" / "injected" / "intercom_bridge.js"
+
+        probe = r"""
+        const fs = require('fs');
+        const vm = require('vm');
+        const canvasCode = fs.readFileSync(process.argv[1], 'utf8');
+        const bridgeCode = fs.readFileSync(process.argv[2], 'utf8');
+
+        const makeTrack = () => ({
+          readyState: 'live',
+          contentHint: '',
+          stop() { this.readyState = 'ended'; },
+          getSettings() { return {}; },
+          applyConstraints: async () => {},
+          addEventListener() {},
+          removeEventListener() {},
+          clone() { return makeTrack(); },
+        });
+        const appended = [];
+        const createdCanvas = { width: 0, height: 0, id: '', setAttribute() {}, getContext() {
+          return {
+            fillStyle: '', strokeStyle: '', font: '', textAlign: '', textBaseline: '', lineWidth: 1, globalAlpha: 1,
+            createLinearGradient() { return { addColorStop() {} }; },
+            createRadialGradient() { return { addColorStop() {} }; },
+            fillRect() {}, strokeRect() {}, beginPath() {}, moveTo() {}, lineTo() {}, quadraticCurveTo() {}, arcTo() {}, arc() {}, clip() {}, closePath() {},
+            fill() {}, stroke() {}, save() {}, restore() {},
+            measureText(t) { return { width: (t || '').length * 10 }; },
+            fillText() {},
+          };
+        }, captureStream() { return { getVideoTracks() { return [makeTrack()]; }, getTracks() { return []; } }; }, toDataURL() { return 'data:image/png;base64,a'; } };
+        const createdAudio = { muted: false, autoplay: false, playsInline: false, style: {}, srcObject: null, isConnected: false, play: async () => {} };
+        const sandbox = {
+          console, Math, Date, Array, Set, Map, Uint8Array, Float32Array, DataView, atob: (s) => Buffer.from(s, 'base64').toString('binary'),
+          JSON, Promise, String, Boolean, Number, Object,
+          setTimeout, clearTimeout, setInterval: () => 1, clearInterval: () => {},
+          MediaStream: function(tracks) { this._tracks = tracks || []; this.id = 'ms_1'; this.getTracks = () => this._tracks; this.getVideoTracks = () => this._tracks; this.getAudioTracks = () => []; },
+          HTMLMediaElement: function() {},
+          RTCPeerConnection: function() {
+            this.onicecandidate = null; this.ontrack = null; this.onconnectionstatechange = null;
+            this.addTrack = () => {}; this.addTransceiver = () => {};
+            this.createOffer = async () => ({ type: 'offer', sdp: 'v=0' });
+            this.setLocalDescription = async () => {};
+            this.close = () => {};
+          },
+          RTCSessionDescription: function(x) { return x; },
+          RTCIceCandidate: function(x) { return x; },
+          window: null,
+          location: { hostname: 'localhost', pathname: '/meetings/zoom-sdk-bot', href: 'http://localhost/meetings/zoom-sdk-bot' },
+          navigator: { mediaDevices: { getUserMedia: async () => ({}), getDisplayMedia: async () => ({}), enumerateDevices: async () => [] } },
+          document: {
+            body: { appendChild(el) { el.isConnected = true; appended.push(el); } },
+            createElement(tag) { return tag === 'canvas' ? createdCanvas : Object.assign({}, createdAudio); },
+          },
+          AudioContext: function() {
+            this.state = 'running'; this.currentTime = 0; this.resume = async () => {};
+            this.createMediaStreamDestination = () => ({ stream: { id: 'mic', getAudioTracks: () => [{ clone: () => ({}) }] } });
+            this.createMediaStreamSource = () => ({ connect() {}, disconnect() {} });
+            this.createOscillator = () => ({ connect() {}, start() {} });
+            this.createGain = () => ({ gain: { value: 0, setValueAtTime() {} }, connect() {} });
+          },
+          __onBotWebRtcSignal: () => {},
+        };
+        sandbox.window = sandbox;
+        sandbox.HTMLMediaElement.prototype = {};
+        vm.runInNewContext(canvasCode, sandbox);
+        vm.runInNewContext(bridgeCode, sandbox);
+
+        (async () => {
+          const disp = await sandbox.navigator.mediaDevices.getDisplayMedia({ video: true });
+          const activeBeforeStop = sandbox.window.__AI_INTERVIEWER_DISPLAY__.getState().displayShareActive;
+          const stoppedInfo = sandbox.window.__AI_INTERVIEWER_DISPLAY__.stopDisplayShare();
+          const activeAfterStop = sandbox.window.__AI_INTERVIEWER_DISPLAY__.getState().displayShareActive;
+
+          const attached = sandbox.window.__AI_INTERVIEWER_DISPLAY__.attachTalkAudioStream({ id: 'adm', getAudioTracks: () => [] });
+          sandbox.window.__AI_INTERVIEWER_DISPLAY__.setTalkActive(true);
+          await sandbox.window.__AI_BOT_INTERCOM__.handleSignal({ type: 'request-offer' });
+          const talkAfterReneg = sandbox.window.__AI_INTERVIEWER_DISPLAY__.getState().talkActive;
+          await sandbox.window.__AI_BOT_INTERCOM__.handleSignal({ type: 'admin-left' });
+          const talkAfterLeft = sandbox.window.__AI_INTERVIEWER_DISPLAY__.getState().talkActive;
+
+          console.log(JSON.stringify({ activeBeforeStop, stoppedInfo, activeAfterStop, attached, appendedLen: appended.length, talkAfterReneg, talkAfterLeft }));
+        })();
+        """
+        out = subprocess.check_output(["node", "-e", probe, str(canvas_js_path), str(bridge_js_path)], text=True)
+        res = json.loads(out.strip())
+        self.assertTrue(res["activeBeforeStop"])
+        self.assertEqual(res["stoppedInfo"], {"ok": True, "stopped": 1})
+        self.assertFalse(res["activeAfterStop"])
+        self.assertTrue(res["attached"])
+        self.assertGreaterEqual(res["appendedLen"], 1)
+        self.assertTrue(res["talkAfterReneg"], "request-offer closePeer() must NOT silence active Admin Talk")
+        self.assertFalse(res["talkAfterLeft"])
+
 
 if __name__ == "__main__":
     unittest.main()

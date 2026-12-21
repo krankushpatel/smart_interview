@@ -72,7 +72,17 @@ import { environment } from '../../../../environments/environment';
                 (playing)="onVideoReady('cam')"
                 (resize)="onVideoReady('cam')"
               ></video>
-              <audio #remoteAudio [srcObject]="remoteAudioStream" autoplay playsinline [muted]="!listenAudio" style="display: none;"></audio>
+              <audio
+                #remoteAudio
+                [srcObject]="remoteAudioStream"
+                autoplay
+                playsinline
+                [muted]="!listenAudio"
+                (playing)="syncAudioPlaybackState()"
+                (pause)="syncAudioPlaybackState()"
+                (ended)="syncAudioPlaybackState()"
+                style="display: none;"
+              ></audio>
               <img *ngIf="!(webrtcConnected && camVideoReady) && (wsCamFrame || exam.camera_snapshot)" [src]="wsCamFrame || exam.camera_snapshot" alt="Camera feed" />
               <span *ngIf="!(webrtcConnected && camVideoReady) && !wsCamFrame && !exam.camera_snapshot" class="muted">
                 Waiting for camera / meeting bot frame...
@@ -232,12 +242,30 @@ export class LiveViewModalComponent implements OnChanges, OnDestroy {
     this.webrtc.setListenAudioEnabled(this.listenAudio);
     this.webrtc.unlockAudioPlayback();
     this.syncRemoteAudioElement();
+    this.syncAudioPlaybackState();
+  }
+
+  syncAudioPlaybackState(): void {
+    const el = this.remoteAudioRef?.nativeElement;
+    const playing = Boolean(
+      el &&
+      this.listenAudio &&
+      this.webrtcConnected &&
+      el.srcObject &&
+      !el.paused &&
+      !el.muted &&
+      el.readyState >= 2
+    );
+    this.webrtc.setRemoteAudioElementPlaying(playing);
   }
 
   private syncRemoteAudioElement(): void {
     setTimeout(() => {
       const el = this.remoteAudioRef?.nativeElement;
-      if (!el) return;
+      if (!el) {
+        this.webrtc.setRemoteAudioElementPlaying(false);
+        return;
+      }
       if (this.remoteAudioStream && el.srcObject !== this.remoteAudioStream) {
         el.srcObject = this.remoteAudioStream;
       }
@@ -245,21 +273,26 @@ export class LiveViewModalComponent implements OnChanges, OnDestroy {
       el.muted = !this.listenAudio;
       if (this.listenAudio && el.srcObject) {
         const p = el.play();
-        if (p && typeof p.catch === 'function') {
-          p.catch(() => {
+        if (p && typeof p.then === 'function') {
+          void p.then(() => this.syncAudioPlaybackState()).catch(() => {
             el.muted = true;
+            this.webrtc.setRemoteAudioElementPlaying(false);
             const resume = () => {
               this.webrtc.unlockAudioPlayback();
               if (this.listenAudio && el.srcObject) {
                 el.muted = false;
                 el.volume = 1.0;
-                void el.play().catch(() => {});
+                void el.play().then(() => this.syncAudioPlaybackState()).catch(() => {});
               }
             };
             document.addEventListener('pointerdown', resume, { once: true });
             document.addEventListener('keydown', resume, { once: true });
           });
+        } else {
+          this.syncAudioPlaybackState();
         }
+      } else {
+        this.syncAudioPlaybackState();
       }
     }, 0);
   }
@@ -342,8 +375,10 @@ export class LiveViewModalComponent implements OnChanges, OnDestroy {
     if (!this.webrtcConnected) {
       this.camVideoReady = false;
       this.screenVideoReady = false;
+      this.webrtc.setRemoteAudioElementPlaying(false);
       return;
     }
+    this.syncAudioPlaybackState();
     if (this.cameraStream) {
       const camEl = this.camVideoRef?.nativeElement;
       const camLive = this.cameraStream.getVideoTracks().some((t) => t.readyState === 'live');

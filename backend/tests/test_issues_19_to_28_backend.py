@@ -662,10 +662,14 @@ class TestIssues19To28Backend(unittest.TestCase):
                     self.assertIn("admin-joined", bot_types)
                     self.assertIn("intercom-listeners", bot_types)
 
-                    # Admin Talk state reaches bot over WS
+                    # Admin Talk state reaches bot over WS (via both signaling WS and intercom WS fallback)
                     adm_rtc_ws.send_json({"type": "talk-state", "talking": True})
                     talk_sig = bot_ws.receive_json()
                     self.assertEqual(talk_sig, {"type": "talk-state", "talking": True})
+
+                    adm_ic_ws.send_json({"type": "talk-state", "talking": False})
+                    talk_sig2 = bot_ws.receive_json()
+                    self.assertEqual(talk_sig2, {"type": "talk-state", "talking": False})
 
                     # Student/Zoom audio binary PCM (Bot -> Admin)
                     bot_ws.send_bytes(b"\x01\x02\x03\x04")

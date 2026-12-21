@@ -19,6 +19,18 @@ from app.services.timetable_service import (
 )
 
 
+def _count_session_submissions(db: Any, tenant_id: str, username: str, session_id: str) -> int:
+    """Count submissions for a session using count_documents when present or find() on lightweight test doubles."""
+    col = getattr(db, "submissions", None)
+    if col is None:
+        return 0
+    filt = {"tenant_id": tenant_id, "username": username, "session_id": session_id}
+    cnt_fn = getattr(col, "count_documents", None)
+    if callable(cnt_fn):
+        return int(cnt_fn(filt))
+    return len(list(col.find(filt, {"_id": 1})))
+
+
 def start_exam_session(
     db: Any,
     tenant_id: str,
@@ -31,8 +43,9 @@ def start_exam_session(
     is_auto_created: bool = False,
     zoom_host_user_id: str = "",
     assigned_questions: Optional[list] = None,
+    defer_attempt_count: bool = False,
 ) -> Dict[str, Any]:
-    """Verify eligibility, increment attempts_taken, and register active live_exams + exam_sessions rows."""
+    """Verify eligibility, optionally increment attempts_taken, and register active live_exams + exam_sessions rows."""
     if not is_tenant_active(db, tenant_id):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -69,21 +82,50 @@ def start_exam_session(
         )
 
     now = datetime.now(timezone.utc).isoformat()
-    claimed_user = db.users.find_one_and_update(
-        {
-            "tenant_id": tenant_id,
-            "username": username,
-            "role": "student",
-            "is_terminated": {"$ne": True},
-            "attempts_taken": {"$lt": max_attempts},
-        },
-        {"$inc": {"attempts_taken": 1}, "$set": {"updated_at": now}},
-    )
+    if defer_attempt_count:
+        claimed_user = db.users.find_one(
+            {
+                "tenant_id": tenant_id,
+                "username": username,
+                "role": "student",
+                "is_terminated": {"$ne": True},
+                "attempts_taken": {"$lt": max_attempts},
+            },
+            {"_id": 0},
+        )
+    else:
+        claimed_user = db.users.find_one_and_update(
+            {
+                "tenant_id": tenant_id,
+                "username": username,
+                "role": "student",
+                "is_terminated": {"$ne": True},
+                "attempts_taken": {"$lt": max_attempts},
+            },
+            {"$inc": {"attempts_taken": 1}, "$set": {"updated_at": now}},
+        )
     if not claimed_user:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=f"All exam attempts used ({attempts_taken}/{max_attempts}).",
         )
+    # Mark any uncommitted zero-submission prior sessions refunded before superseding so retries never inflate attempt numbers
+    for prior_started in list(
+        db.exam_sessions.find(
+            {"tenant_id": tenant_id, "username": username, "status": "started"},
+            {"_id": 0, "session_id": 1, "attempt_committed": 1},
+        )
+    ):
+        prior_sid = str(prior_started.get("session_id") or "").strip()
+        if prior_sid and prior_started.get("attempt_committed", True) is False:
+            refund_failed_attempt_if_eligible(
+                db,
+                tenant_id,
+                username,
+                prior_sid,
+                reason="Superseded before interview began.",
+                failure_code="superseded",
+            )
     # Close any prior unfinished portal/meeting sessions so late callbacks or tabs cannot clash
     db.exam_sessions.update_many(
         {"tenant_id": tenant_id, "username": username, "status": "started"},
@@ -108,7 +150,7 @@ def start_exam_session(
                 max_prior_attempt = num
 
     new_attempt = max(
-        int(claimed_user.get("attempts_taken", attempts_taken)) + 1,
+        attempts_taken + 1,
         max_prior_attempt + 1,
     )
     session_id = f"sess_{uuid.uuid4().hex[:12]}"
@@ -136,6 +178,8 @@ def start_exam_session(
         "room_key": room_key,
         "is_auto_created": is_auto_created,
         "zoom_host_user_id": zoom_host_user_id,
+        "attempt_committed": not defer_attempt_count,
+        "deferred_attempt": bool(defer_attempt_count),
         "attempt_refunded": False,
         "voice_embedding": user.get("voice_embedding") or [],
         "started_at": now,
@@ -291,8 +335,16 @@ def end_exam_session(
     now = datetime.now(timezone.utc).isoformat()
     existing = db.exam_sessions.find_one(
         {"tenant_id": tenant_id, "username": username, "session_id": session_id},
-        {"_id": 0, "status": 1, "ended_at": 1, "zoom_host_user_id": 1, "meeting_id": 1},
+        {"_id": 0, "status": 1, "ended_at": 1, "zoom_host_user_id": 1, "meeting_id": 1, "attempt_committed": 1},
     )
+    if completed or termination_reason:
+        commit_session_attempt_if_needed(
+            db,
+            tenant_id,
+            username,
+            session_id,
+            reason="Session completed or terminated.",
+        )
     host_to_release = str((existing or {}).get("zoom_host_user_id") or "").strip()
     if not host_to_release and getattr(db, "live_exams", None) is not None:
         live_ref = db.live_exams.find_one(
@@ -371,7 +423,14 @@ def end_exam_session(
         {"$set": {"is_live": False, "status": final_status, "updated_at": now}},
     )
     release_zoom_host_lock(db, host_user_id=host_to_release, session_id=session_id)
-    consume_student_slot_on_attempt_end(db, tenant_id, username, session_id=session_id)
+    should_consume_slot = bool(
+        completed
+        or termination_reason
+        or (existing.get("attempt_committed", True) if existing else True)
+        or _count_session_submissions(db, tenant_id, username, session_id) > 0
+    )
+    if should_consume_slot:
+        consume_student_slot_on_attempt_end(db, tenant_id, username, session_id=session_id)
     screen_manager.clear_user_frames(tenant_id, username)
     if termination_reason:
         db.users.update_one(
@@ -560,6 +619,56 @@ def cleanup_stale_live_exams(
     return closed
 
 
+def commit_session_attempt_if_needed(
+    db: Any,
+    tenant_id: str,
+    username: str,
+    session_id: str,
+    *,
+    reason: str = "",
+) -> bool:
+    """Atomically increment attempts_taken once when a deferred meeting session actually enters live interview."""
+    sid = (session_id or "").strip()
+    if not sid:
+        return False
+    now = datetime.now(timezone.utc).isoformat()
+    claimed = db.exam_sessions.find_one_and_update(
+        {
+            "tenant_id": tenant_id,
+            "username": username,
+            "session_id": sid,
+            "attempt_committed": False,
+            "attempt_refunded": {"$ne": True},
+        },
+        {
+            "$set": {
+                "attempt_committed": True,
+                "committed_at": now,
+                "updated_at": now,
+            }
+        },
+    )
+    if not claimed:
+        return False
+
+    db.users.find_one_and_update(
+        {"tenant_id": tenant_id, "username": username, "role": "student"},
+        {"$inc": {"attempts_taken": 1}, "$set": {"updated_at": now}},
+    )
+    db.session_logs.insert_one(
+        {
+            "tenant_id": tenant_id,
+            "username": username,
+            "session_id": sid,
+            "action": "attempt_committed",
+            "details": reason.strip() or "Candidate entered live interview; attempt counted.",
+            "timestamp": now,
+        }
+    )
+    admin_ws_manager.schedule_broadcast(db, tenant_id)
+    return True
+
+
 def refund_failed_attempt_if_eligible(
     db: Any,
     tenant_id: str,
@@ -569,11 +678,11 @@ def refund_failed_attempt_if_eligible(
     reason: str = "",
     failure_code: str = "",
 ) -> bool:
-    """Atomically refund attempts_taken at most once when a session fails before any answer is saved."""
+    """Atomically refund attempts_taken (if committed) and restore booked slot when a session fails before any answer is saved."""
     sid = (session_id or "").strip()
     if not sid:
         return False
-    if db.submissions.count_documents({"tenant_id": tenant_id, "username": username, "session_id": sid}) > 0:
+    if _count_session_submissions(db, tenant_id, username, sid) > 0:
         return False
 
     now = datetime.now(timezone.utc).isoformat()
@@ -597,10 +706,11 @@ def refund_failed_attempt_if_eligible(
     if not claimed:
         return False
 
-    db.users.update_one(
-        {"tenant_id": tenant_id, "username": username, "role": "student", "attempts_taken": {"$gt": 0}},
-        {"$inc": {"attempts_taken": -1}},
-    )
+    if claimed.get("attempt_committed", True):
+        db.users.update_one(
+            {"tenant_id": tenant_id, "username": username, "role": "student", "attempts_taken": {"$gt": 0}},
+            {"$inc": {"attempts_taken": -1}},
+        )
     restore_student_slot_on_refund(db, tenant_id, username, session_id=sid)
     db.session_logs.insert_one(
         {

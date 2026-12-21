@@ -36,7 +36,7 @@
     } catch (_) {}
   }
 
-  function closePeer() {
+  function closePeer(resetTalk = false) {
     pendingIce = [];
     if (pc) {
       try {
@@ -47,9 +47,11 @@
       } catch (_) {}
       pc = null;
     }
-    try {
-      window.__AI_INTERVIEWER_DISPLAY__?.setTalkActive?.(false);
-    } catch (_) {}
+    if (resetTalk) {
+      try {
+        window.__AI_INTERVIEWER_DISPLAY__?.setTalkActive?.(false);
+      } catch (_) {}
+    }
   }
 
   async function flushIce() {
@@ -155,14 +157,14 @@
           } catch (_) {}
           return { ok: true };
         case "admin-left":
-          closePeer();
+          closePeer(true);
           return { ok: true };
         default:
           return { ok: false };
       }
     },
     close() {
-      closePeer();
+      closePeer(true);
       return { ok: true };
     },
     getStatus() {

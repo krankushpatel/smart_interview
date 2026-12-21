@@ -147,6 +147,9 @@
         talkSinkEl.__isAiInterviewerBot = true;
         talkSinkEl.style.display = "none";
       }
+      if (typeof document !== "undefined" && document.body && !talkSinkEl.isConnected) {
+        document.body.appendChild(talkSinkEl);
+      }
       talkSinkEl.srcObject = incomingStream;
       talkSinkEl.play().catch(() => {});
 
@@ -923,6 +926,17 @@
     },
     setTalkActive(active) {
       return setTalkActive(active);
+    },
+    stopDisplayShare() {
+      let stopped = 0;
+      for (const track of Array.from(activeDisplayTracks)) {
+        try {
+          if (typeof track.stop === "function") track.stop();
+          stopped += 1;
+        } catch (_) {}
+      }
+      activeDisplayTracks.clear();
+      return { ok: true, stopped };
     },
     getState() {
       const liveDisplay = Array.from(activeDisplayTracks).some((t) => !t.readyState || t.readyState === "live");

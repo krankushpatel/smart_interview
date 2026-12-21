@@ -284,6 +284,17 @@ async def ws_intercom_admin(websocket: WebSocket, tenant_id: str, username: str)
             text_data = msg.get("text")
             if text_data == "ping":
                 await websocket.send_text("pong")
+            elif text_data:
+                try:
+                    ctrl = json.loads(text_data)
+                except Exception:
+                    ctrl = None
+                if isinstance(ctrl, dict) and ctrl.get("type") == "talk-state":
+                    await signaling_manager.deliver_to_bot(
+                        canon_tid,
+                        canon_user,
+                        {"type": "talk-state", "talking": bool(ctrl.get("talking"))},
+                    )
     except WebSocketDisconnect:
         pass
     finally:
@@ -594,16 +605,17 @@ async def relay_deepgram_stt_socket(
                     if not alts:
                         continue
                     alt = alts[0]
+                    is_final = bool(data.get("is_final", False))
                     await websocket.send_json(
                         {
                             "type": "transcript",
                             "transcript": alt.get("transcript", ""),
-                            "is_final": bool(data.get("is_final", False)),
+                            "is_final": is_final,
                             "speech_final": bool(data.get("speech_final", False)),
                             "confidence": float(alt.get("confidence", 0.0) or 0.0),
                         }
                     )
-                    if monitor is not None:
+                    if monitor is not None and is_final:
                         dg_alerts = await monitor.process_deepgram_words(db, alt.get("words") or [])
                         if dg_alerts:
                             await _dispatch_audio_alerts(

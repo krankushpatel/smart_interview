@@ -208,7 +208,15 @@ def build_zoom_sdk_bot_html(
           }}
           state.lastAttendeePollAt = now;
           try {{
-            ZoomMtg.getAttendeeslist({{
+            let done = false;
+            const finish = (items) => {{
+              if (done) return;
+              done = true;
+              clearTimeout(tid);
+              resolve(items);
+            }};
+            const tid = setTimeout(() => finish(state.attendees), 1500);
+            const invoked = ZoomMtg.getAttendeeslist({{
               success: function (res) {{
                 const result = res && res.result;
                 if (result && Array.isArray(result.attendeesList)) {{
@@ -216,12 +224,13 @@ def build_zoom_sdk_bot_html(
                 }} else if (typeof result === "string" && result.toLowerCase().includes("waiting room")) {{
                   state.waitingRoom = true;
                 }}
-                resolve(state.attendees);
+                finish(state.attendees);
               }},
               error: function () {{
-                resolve(state.attendees);
+                finish(state.attendees);
               }},
             }});
+            if (invoked === false) finish(state.attendees);
           }} catch (_) {{
             resolve(state.attendees);
           }}
@@ -235,18 +244,27 @@ def build_zoom_sdk_bot_html(
             return;
           }}
           try {{
-            ZoomMtg.getCurrentUser({{
+            let done = false;
+            const finish = (val) => {{
+              if (done) return;
+              done = true;
+              clearTimeout(tid);
+              resolve(val);
+            }};
+            const tid = setTimeout(() => finish(null), 1500);
+            const invoked = ZoomMtg.getCurrentUser({{
               success: function (res) {{
                 const cu = res && res.result && res.result.currentUser;
                 if (cu && cu.userId) {{
                   state.botUserId = Number(cu.userId) || state.botUserId;
                 }}
-                resolve(cu || null);
+                finish(cu || null);
               }},
               error: function () {{
-                resolve(null);
+                finish(null);
               }},
             }});
+            if (invoked === false) finish(null);
           }} catch (_) {{
             resolve(null);
           }}
@@ -266,11 +284,9 @@ def build_zoom_sdk_bot_html(
             }}
           }}
         }} catch (_) {{}}
-        try {{
-          if (typeof ZoomMtg !== "undefined" && ZoomMtg.mute) {{
-            ZoomMtg.mute({{ mute: false }});
-          }}
-        }} catch (_) {{}}
+        if (!state.botUserId) {{
+          void fetchCurrentUser();
+        }}
         try {{
           const startVideoBtn = document.querySelector(
             'button[aria-label*="Start Video"], button[aria-label*="Start my video"]'
@@ -336,22 +352,31 @@ def build_zoom_sdk_bot_html(
           }}
           rememberSentText(txt);
           return new Promise((resolve) => {{
+            let done = false;
+            const finish = (val) => {{
+              if (done) return;
+              done = true;
+              clearTimeout(tid);
+              resolve(val);
+            }};
+            const tid = setTimeout(() => finish({{ ok: false, error: "send_chat_timeout" }}), 2000);
             try {{
-              ZoomMtg.sendChat({{
+              const invoked = ZoomMtg.sendChat({{
                 message: txt,
                 userId: 0,
                 success: function () {{
-                  resolve({{ ok: true }});
+                  finish({{ ok: true }});
                 }},
                 error: function (err) {{
-                  resolve({{
+                  finish({{
                     ok: false,
                     error: (err && (err.errorMessage || err.reason)) || "send_chat_failed",
                   }});
                 }},
               }});
+              if (invoked === false) finish({{ ok: false, error: "send_chat_rejected" }});
             }} catch (e) {{
-              resolve({{ ok: false, error: String(e) }});
+              finish({{ ok: false, error: String(e) }});
             }}
           }});
         }},
@@ -366,13 +391,22 @@ def build_zoom_sdk_bot_html(
               resolve({{ ok: false }});
               return;
             }}
+            let done = false;
+            const finish = (val) => {{
+              if (done) return;
+              done = true;
+              clearTimeout(tid);
+              resolve(val);
+            }};
+            const tid = setTimeout(() => finish({{ ok: false }}), 1500);
             try {{
-              ZoomMtg.admitAll({{
-                success: function () {{ resolve({{ ok: true }}); }},
-                error: function () {{ resolve({{ ok: false }}); }},
+              const invoked = ZoomMtg.admitAll({{
+                success: function () {{ finish({{ ok: true }}); }},
+                error: function () {{ finish({{ ok: false }}); }},
               }});
+              if (invoked === false) finish({{ ok: false }});
             }} catch (_) {{
-              resolve({{ ok: false }});
+              finish({{ ok: false }});
             }}
           }});
         }},
@@ -382,16 +416,25 @@ def build_zoom_sdk_bot_html(
               resolve({{ ok: false, error: "share_unavailable" }});
               return;
             }}
+            let done = false;
+            const finish = (val) => {{
+              if (done) return;
+              done = true;
+              clearTimeout(tid);
+              resolve(val);
+            }};
+            const tid = setTimeout(() => finish({{ ok: false, error: "share_timeout" }}), 2500);
             try {{
-              ZoomMtg.startScreenShare({{
+              const invoked = ZoomMtg.startScreenShare({{
                 hideShareAudioOption: true,
-                success: function () {{ resolve({{ ok: true }}); }},
+                success: function () {{ finish({{ ok: true }}); }},
                 error: function (err) {{
-                  resolve({{ ok: false, error: (err && (err.errorMessage || err.reason)) || "share_failed" }});
+                  finish({{ ok: false, error: (err && (err.errorMessage || err.reason)) || "share_failed" }});
                 }},
               }});
+              if (invoked === false) finish({{ ok: false, error: "share_rejected" }});
             }} catch (e) {{
-              resolve({{ ok: false, error: String(e) }});
+              finish({{ ok: false, error: String(e) }});
             }}
           }});
         }},
@@ -399,28 +442,50 @@ def build_zoom_sdk_bot_html(
           tryAutoEnableAudioAndVideo();
           return true;
         }},
-        setMuted: function (muted) {{
-          return new Promise((resolve) => {{
-            const wantMute = !!muted;
-            if (typeof ZoomMtg === "undefined" || typeof ZoomMtg.mute !== "function") {{
-              resolve({{ ok: false, error: "sdk_mute_unavailable" }});
-              return;
-            }}
+        setMuted: async function (muted) {{
+          const wantMute = !!muted;
+          if (typeof ZoomMtg === "undefined" || typeof ZoomMtg.mute !== "function") {{
+            return {{ ok: false, error: "sdk_mute_unavailable" }};
+          }}
+          if (!state.botUserId) {{
+            await fetchCurrentUser();
+          }}
+          if (!state.botUserId) {{
+            await refreshAttendees(true);
+          }}
+          const uid = Number(state.botUserId) || 0;
+          if (!uid) {{
+            return {{ ok: false, error: "bot_user_id_unavailable" }};
+          }}
+          return await new Promise((resolve) => {{
+            let done = false;
+            const finish = (val) => {{
+              if (done) return;
+              done = true;
+              clearTimeout(tid);
+              resolve(val);
+            }};
+            const tid = setTimeout(() => finish({{ ok: false, error: "sdk_mute_timeout" }}), 1500);
             try {{
-              ZoomMtg.mute({{
+              // ZoomMtg.mute v6+ requires numeric userId and synchronously returns false (without invoking callbacks) on rate-limit or invalid args.
+              const invoked = ZoomMtg.mute({{
+                userId: uid,
                 mute: wantMute,
                 success: function () {{
-                  resolve({{ ok: true, muted: wantMute }});
+                  finish({{ ok: true, muted: wantMute }});
                 }},
                 error: function (err) {{
-                  resolve({{
+                  finish({{
                     ok: false,
                     error: (err && (err.errorMessage || err.reason)) || "sdk_mute_failed",
                   }});
                 }},
               }});
+              if (invoked === false) {{
+                finish({{ ok: false, error: "sdk_mute_rejected" }});
+              }}
             }} catch (e) {{
-              resolve({{ ok: false, error: String(e) }});
+              finish({{ ok: false, error: String(e) }});
             }}
           }});
         }},
@@ -430,13 +495,22 @@ def build_zoom_sdk_bot_html(
               resolve({{ ok: true }});
               return;
             }}
+            let done = false;
+            const finish = (val) => {{
+              if (done) return;
+              done = true;
+              clearTimeout(tid);
+              resolve(val);
+            }};
+            const tid = setTimeout(() => finish({{ ok: false }}), 1500);
             try {{
-              ZoomMtg.leaveMeeting({{
-                success: function () {{ resolve({{ ok: true }}); }},
-                error: function () {{ resolve({{ ok: false }}); }},
+              const invoked = ZoomMtg.leaveMeeting({{
+                success: function () {{ finish({{ ok: true }}); }},
+                error: function () {{ finish({{ ok: false }}); }},
               }});
+              if (invoked === false) finish({{ ok: false }});
             }} catch (_) {{
-              resolve({{ ok: false }});
+              finish({{ ok: false }});
             }}
           }});
         }},

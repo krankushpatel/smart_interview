@@ -38,6 +38,8 @@ from app.services.email_service import (
     send_late_slot_blocked_email_async,
 )
 from app.services.exam_session_service import (
+    _count_session_submissions,
+    commit_session_attempt_if_needed,
     end_exam_session,
     refund_failed_attempt_if_eligible,
     start_exam_session,
@@ -453,7 +455,19 @@ async def prepare_and_dispatch_meeting(
         }
 
     if active_live and active_live.get("session_id") and (active_live.get("meeting_url") or "").strip():
-        reusable_live = active_live.get("bot_status") not in ("failed", "unavailable", "aborted", "no_show")
+        cur_bot_st = str(active_live.get("bot_status") or "").strip().lower()
+        reusable_live = cur_bot_st not in ("failed", "unavailable", "aborted", "no_show")
+        if reusable_live and cur_bot_st in ("", "launching", "joining"):
+            raw_ts = str(active_live.get("updated_at") or active_live.get("started_at") or "").strip()
+            if raw_ts:
+                try:
+                    dt_ts = datetime.fromisoformat(raw_ts.replace("Z", "+00:00"))
+                    if dt_ts.tzinfo is None:
+                        dt_ts = dt_ts.replace(tzinfo=timezone.utc)
+                    if (datetime.now(timezone.utc) - dt_ts.astimezone(timezone.utc)).total_seconds() >= 60:
+                        reusable_live = False
+                except Exception:
+                    pass
     else:
         reusable_live = False
 
@@ -470,14 +484,26 @@ async def prepare_and_dispatch_meeting(
             join_as_host=zoom_join_as_host,
         )
     else:
-        if active_live and active_live.get("session_id") and active_live.get("bot_status") in ("failed", "unavailable", "aborted", "no_show"):
+        if active_live and active_live.get("session_id"):
+            old_sid = str(active_live["session_id"])
+            old_bot_st = str(active_live.get("bot_status") or "").strip().lower()
+            if old_bot_st in ("", "launching", "joining"):
+                await stop_bot_worker_session(tenant_id, username)
             end_exam_session(
                 db,
                 tenant_id,
                 username,
-                str(active_live["session_id"]),
+                old_sid,
                 completed=False,
                 termination_reason="",
+            )
+            refund_failed_attempt_if_eligible(
+                db,
+                tenant_id,
+                username,
+                old_sid,
+                reason="Replaced stalled or failed pre-join session.",
+                failure_code=old_bot_st or "stalled_replaced",
             )
             active_live = None
         explicit_sched_link = (schedule.get("meeting_link") or "").strip()
@@ -582,6 +608,7 @@ async def prepare_and_dispatch_meeting(
                         is_auto_created=should_auto_create,
                         zoom_host_user_id=allocated_host_id,
                         assigned_questions=questions,
+                        defer_attempt_count=True,
                     )
                     session_id = started["session_id"]
 
@@ -663,6 +690,7 @@ async def prepare_and_dispatch_meeting(
                         is_auto_created=should_auto_create,
                         zoom_host_user_id=allocated_host_id,
                         assigned_questions=questions,
+                        defer_attempt_count=True,
                     )
                     session_id = started["session_id"]
 
@@ -938,7 +966,7 @@ def build_meeting_session_state(db: Any, tenant_id: str, username: str, session_
                 dt = datetime.fromisoformat(raw_started.replace("Z", "+00:00"))
                 if dt.tzinfo is None:
                     dt = dt.replace(tzinfo=timezone.utc)
-                if (datetime.now(timezone.utc) - dt.astimezone(timezone.utc)).total_seconds() >= 75:
+                if (datetime.now(timezone.utc) - dt.astimezone(timezone.utc)).total_seconds() >= 45:
                     stalled = True
             except Exception:
                 pass
@@ -1301,7 +1329,7 @@ _SESSION_ROOM_TEMPLATE = """<!doctype html>
       <a id="retryBtn" href="__RETRY_URL__" class="btn btn-retry">Click here to resume &rarr;</a>
     </div>
     <div id="slowHint" style="display:none;">
-      <a href="__RETRY_URL__" class="btn btn-ghost">Taking too long? Click here to try again</a>
+      <a id="slowRetryLink" href="__RETRY_URL__" class="btn btn-ghost">Taking too long? Click here to try again</a>
     </div>
     <p id="footMsg" class="foot">Keep this tab open so we can alert you immediately if any interruption happens during your interview.</p>
   </div>
@@ -1464,6 +1492,22 @@ _SESSION_ROOM_TEMPLATE = """<!doctype html>
       statusMsg.textContent = 'Opening ' + CFG.providerLabel + '... Keep this tab open so we can alert you if any technical issue happens.';
     });
 
+    const lockRetry = (el) => {
+      if (!el) return;
+      el.addEventListener('click', (ev) => {
+        if (el.dataset.clicked === '1') {
+          ev.preventDefault();
+          return;
+        }
+        el.dataset.clicked = '1';
+        stopped = true;
+        if (pollTimer) clearInterval(pollTimer);
+        el.textContent = 'Restarting room...';
+      });
+    };
+    lockRetry(document.getElementById('retryBtn'));
+    lockRetry(document.getElementById('slowRetryLink'));
+
     document.addEventListener('visibilitychange', () => { if (!document.hidden) void pollStatus(); });
     window.addEventListener('focus', () => { void pollStatus(); });
     void pollStatus();
@@ -1515,7 +1559,12 @@ async def meeting_session_room_page(
 
     disp = (user.get("name") or uname).strip()
     state_info = build_meeting_session_state(db, tid, uname, sid)
-    retry_url = f"/meetings/launch?tenant_id={quote(tid)}&username={quote(uname)}"
+    retry_url = (
+        f"/meetings/retry-room?tenant_id={quote(tid)}"
+        f"&username={quote(uname)}"
+        f"&session_id={quote(sid)}"
+        f"&token={quote(token)}"
+    )
     import json as _json
 
     cfg_json = _json.dumps(
@@ -1541,6 +1590,123 @@ async def meeting_session_room_page(
         content=html_doc,
         headers={"Cache-Control": "no-store, no-cache, must-revalidate, max-age=0"},
     )
+
+
+@router.get("/retry-room")
+async def retry_meeting_room(
+    username: str = Query(...),
+    tenant_id: str = Query(default="default"),
+    session_id: str = Query(...),
+    token: str = Query(...),
+):
+    """Stop any hung/failed pre-join room session and relaunch cleanly without burning an attempt or repeating voice verification."""
+    db = get_db()
+    tid = tenant_id.strip().lower()
+    uname = username.strip()
+    sid = session_id.strip()
+    launch_base = f"/meetings/launch?tenant_id={quote(tid)}&username={quote(uname)}"
+
+    if not is_tenant_active(db, tid):
+        return _render_gate_page(
+            headline="Organization Inactive",
+            message="This organization is currently inactive.",
+            candidate_name=uname,
+            username=uname,
+            tenant_id=tid,
+            badge="Organization Inactive",
+            status_code=status.HTTP_403_FORBIDDEN,
+        )
+    if not verify_session_room_token(tid, uname, sid, token):
+        return _render_gate_page(
+            headline="Session Link Expired",
+            message="This retry link has expired. Please relaunch from your invite link.",
+            candidate_name=uname,
+            username=uname,
+            tenant_id=tid,
+            badge="Session Expired",
+            badge_color="#f59e0b",
+            action_url=launch_base,
+            action_label="Click here to resume",
+            status_code=status.HTTP_403_FORBIDDEN,
+        )
+
+    user = db.users.find_one(
+        {"tenant_id": tid, "username": uname, "role": "student"},
+        {"_id": 0, "password_hash": 0},
+    )
+    if not user:
+        return _render_gate_page(
+            headline="Candidate Not Found",
+            message="No candidate record exists for this link.",
+            candidate_name=uname,
+            username=uname,
+            tenant_id=tid,
+            badge="Not Found",
+            status_code=status.HTTP_404_NOT_FOUND,
+        )
+    if user.get("is_terminated") or not user.get("face_registered"):
+        return RedirectResponse(url=launch_base, status_code=status.HTTP_302_FOUND)
+
+    can_bypass_voice = False
+    if sid.startswith("q_"):
+        q_col = getattr(db, "meeting_queue", None)
+        if q_col is not None:
+            q_col.update_many(
+                {"tenant_id": tid, "username": uname, "queue_id": sid, "status": "queued"},
+                {"$set": {"status": "cancelled", "updated_at": datetime.now(timezone.utc).isoformat()}},
+            )
+        can_bypass_voice = bool(user.get("voice_registered"))
+    else:
+        sub_count = _count_session_submissions(db, tid, uname, sid)
+        retried_sess = db.exam_sessions.find_one_and_update(
+            {
+                "tenant_id": tid,
+                "username": uname,
+                "session_id": sid,
+                "retry_consumed": {"$ne": True},
+            },
+            {"$set": {"retry_consumed": True}},
+        )
+        sess_st = str((retried_sess or {}).get("status") or "").strip().lower()
+        if retried_sess and sess_st not in ("completed", "terminated") and sub_count == 0:
+            await stop_bot_worker_session(tid, uname)
+            release_zoom_host_lock(db, session_id=sid)
+            end_exam_session(
+                db,
+                tid,
+                uname,
+                sid,
+                completed=False,
+                termination_reason="",
+                log_detail="Candidate retried connecting to interview room.",
+                ended_reason="candidate_retry",
+            )
+            refund_failed_attempt_if_eligible(
+                db,
+                tid,
+                uname,
+                sid,
+                reason="Candidate requested room retry before live interview.",
+                failure_code="candidate_retry",
+            )
+            can_bypass_voice = bool(user.get("voice_registered"))
+        elif sub_count == 0:
+            # Ensure no stale bot process stays attached even if session row was already closed.
+            await stop_bot_worker_session(tid, uname)
+            release_zoom_host_lock(db, session_id=sid)
+
+    if can_bypass_voice:
+        nonce = secrets.token_urlsafe(18)
+        db.users.update_one(
+            {"tenant_id": tid, "username": uname, "role": "student"},
+            {"$set": {"voice_pass_nonce": nonce}},
+        )
+        vp = sign_voice_pass_token(tid, uname, nonce)
+        return RedirectResponse(
+            url=f"{launch_base}&voice_pass={quote(vp)}",
+            status_code=status.HTTP_302_FOUND,
+        )
+    return RedirectResponse(url=launch_base, status_code=status.HTTP_302_FOUND)
 
 
 @router.get("/session-status")
@@ -2810,7 +2976,7 @@ async def ingest_bot_audio_chunk(
         pcm_bytes,
         source_sr=sr,
         snapshot_b64=snapshot_b64,
-        match_threshold=0.67,
+        match_threshold=0.58,
     )
     if alerts:
         log.info(
@@ -2907,6 +3073,14 @@ async def handle_bot_callback(
             upd["failure_reason"] = detail_msg
         if failure_code:
             upd["failure_code"] = failure_code
+        if bot_st in ("in_progress", "active") and sid:
+            commit_session_attempt_if_needed(
+                db,
+                tid,
+                uname,
+                sid,
+                reason=f"Candidate entered live interview (bot status: {bot_st}).",
+            )
         if bot_st in ("failed", "aborted", "unavailable"):
             upd["is_live"] = False
             release_bot_session_monitor(tid, uname, sid)
@@ -2935,6 +3109,14 @@ async def handle_bot_callback(
         )
         admin_ws_manager.schedule_broadcast(db, tid)
     elif event == "progress":
+        if sid:
+            commit_session_attempt_if_needed(
+                db,
+                tid,
+                uname,
+                sid,
+                reason="Interview question progression began.",
+            )
         q_idx = int(payload.get("question_index") or 0)
         db.live_exams.update_one(
             {"tenant_id": tid, "username": uname, "session_id": sid},
@@ -2950,6 +3132,14 @@ async def handle_bot_callback(
         )
         admin_ws_manager.schedule_broadcast(db, tid)
     elif event == "question_answer":
+        if sid:
+            commit_session_attempt_if_needed(
+                db,
+                tid,
+                uname,
+                sid,
+                reason="Candidate question answer recorded.",
+            )
         qid = int(payload.get("question_id") or payload.get("question_order") or 1)
         q_order = int(payload.get("question_order") or 1)
         total_q = int(payload.get("total_questions") or q_order)
@@ -3116,6 +3306,14 @@ async def handle_bot_callback(
         )
         resolved_code = failure_code or (bot_status_final if is_technical_exit else "")
         resolved_reason = detail_msg or (f"Bot exited with status: {bot_status_final}" if is_technical_exit else "")
+        if sid and (answers or is_duration_cutoff or was_terminated or bot_status_final in ("completed", "no_show")):
+            commit_session_attempt_if_needed(
+                db,
+                tid,
+                uname,
+                sid,
+                reason=f"Interview completed with status {bot_status_final}.",
+            )
         end_exam_session(
             db=db,
             tenant_id=tid,

@@ -72,6 +72,8 @@ export class WebRtcService {
   private pendingRenegotiate = false;
   private pendingTalkSync = false;
   private listenAudioEnabled = true;
+  private remotePeerSource: 'bot' | 'student' = 'student';
+  private remoteAudioElementPlaying = false;
 
   private intercomPlayCtx: AudioContext | null = null;
   private intercomPlayGain: GainNode | null = null;
@@ -82,6 +84,8 @@ export class WebRtcService {
   private intercomSendGain: GainNode | null = null;
   private intercomSendStream: MediaStream | null = null;
   private intercomPingTimer: any = null;
+  private intercomReconnectAttempts = 0;
+  private intercomReconnectTimer: any = null;
 
   private readonly rtcConfig: RTCConfiguration = {
     iceServers: [
@@ -111,6 +115,9 @@ export class WebRtcService {
     this.disconnect();
     this.manualDisconnect = false;
     this.reconnectAttempts = 0;
+    this.intercomReconnectAttempts = 0;
+    this.remotePeerSource = 'student';
+    this.remoteAudioElementPlaying = false;
     this.listenAudioEnabled = true;
     this.lastStartMeta = { role: 'admin', tenantId, username };
     this.currentRole = 'admin';
@@ -118,6 +125,10 @@ export class WebRtcService {
     this.setupSignalingSocket('admin', tenantId, username);
     this.setupIntercomSocket('admin', tenantId, username);
     this.createPeerConnection();
+  }
+
+  setRemoteAudioElementPlaying(playing: boolean): void {
+    this.remoteAudioElementPlaying = playing;
   }
 
   setListenAudioEnabled(enabled: boolean): void {
@@ -178,11 +189,16 @@ export class WebRtcService {
     if (this.ws?.readyState === WebSocket.OPEN) {
       this.pendingTalkSync = false;
       this.ws.send(JSON.stringify({ type: 'talk-state', talking: enabled }));
-      if (enabled && this.adminMicStream && !this.localSenders.has('admin_mic')) {
+      if (enabled && this.adminMicStream && this.remotePeerSource !== 'bot' && !this.localSenders.has('admin_mic')) {
         this.ws.send(JSON.stringify({ type: 'request-offer' }));
       }
     } else if (enabled) {
       this.pendingTalkSync = true;
+    }
+    if (this.intercomWs?.readyState === WebSocket.OPEN && this.lastStartMeta?.role === 'admin') {
+      try {
+        this.intercomWs.send(JSON.stringify({ type: 'talk-state', talking: enabled }));
+      } catch {}
     }
     return enabled;
   }
@@ -253,6 +269,9 @@ export class WebRtcService {
     this.manualDisconnect = true;
     this.lastStartMeta = null;
     this.reconnectAttempts = 0;
+    this.intercomReconnectAttempts = 0;
+    this.remotePeerSource = 'student';
+    this.remoteAudioElementPlaying = false;
     this.pendingTalkSync = false;
     this.listenAudioEnabled = true;
     if (this.reconnectTimer) {
@@ -331,6 +350,7 @@ export class WebRtcService {
         this.connectionState$.next(effectiveState);
         this.isWebRtcStreaming$.next(effectiveState === 'connected');
         if (this.currentRole === 'admin' && (effectiveState === 'failed' || effectiveState === 'closed')) {
+          this.remoteAudioElementPlaying = false;
           this.cameraStream$.next(null);
           this.screenStream$.next(null);
           this.remoteAudioStream$.next(null);
@@ -511,6 +531,7 @@ export class WebRtcService {
         break;
 
       case 'peer-status':
+        this.remotePeerSource = msg.source === 'bot' ? 'bot' : 'student';
         this.peerOnline$.next(msg.status === 'online');
         if (msg.status === 'online' && this.currentRole === 'student') {
           this.startStudentIntercom();
@@ -538,7 +559,7 @@ export class WebRtcService {
             this.createPeerConnection();
           }
           await this.pc!.setRemoteDescription(new RTCSessionDescription(msg.sdp));
-          if (this.adminMicStream) {
+          if (this.adminMicStream && this.remotePeerSource !== 'bot') {
             const track = this.adminMicStream.getAudioTracks()[0];
             if (track) {
               track.enabled = this.isAdminTalking$.value;
@@ -682,12 +703,18 @@ export class WebRtcService {
       ws.binaryType = 'arraybuffer';
       this.intercomWs = ws;
       ws.onopen = () => {
+        this.intercomReconnectAttempts = 0;
         if (this.intercomPingTimer) clearInterval(this.intercomPingTimer);
         this.intercomPingTimer = setInterval(() => {
           if (this.intercomWs?.readyState === WebSocket.OPEN) {
             try { this.intercomWs.send('ping'); } catch {}
           }
         }, 15000);
+        if (role === 'admin' && this.isAdminTalking$.value) {
+          try {
+            ws.send(JSON.stringify({ type: 'talk-state', talking: true }));
+          } catch {}
+        }
       };
       ws.onmessage = (ev) => {
         if (ev.data instanceof ArrayBuffer) {
@@ -701,6 +728,17 @@ export class WebRtcService {
         }
         if (this.intercomWs === ws) {
           this.intercomWs = null;
+        }
+        const meta = this.lastStartMeta;
+        if (!this.manualDisconnect && meta && meta.role === role && this.intercomReconnectAttempts < 20) {
+          this.intercomReconnectAttempts++;
+          const delayMs = Math.min(6000, this.intercomReconnectAttempts * 1000);
+          if (this.intercomReconnectTimer) clearTimeout(this.intercomReconnectTimer);
+          this.intercomReconnectTimer = setTimeout(() => {
+            if (!this.manualDisconnect && this.lastStartMeta === meta) {
+              this.setupIntercomSocket(meta.role, meta.tenantId, meta.username);
+            }
+          }, delayMs);
         }
       };
     } catch {}
@@ -802,8 +840,12 @@ export class WebRtcService {
   }
 
   private hasLiveUnmutedWebRtcRemoteAudio(): boolean {
-    if (!this.isWebRtcStreaming$.value) return false;
+    if (!this.isWebRtcStreaming$.value || !this.pc) return false;
+    const iceOk = this.pc.iceConnectionState === 'connected' || this.pc.iceConnectionState === 'completed';
+    const pcOk = this.pc.connectionState === 'connected' || iceOk;
+    if (!pcOk) return false;
     if (this.currentRole === 'admin') {
+      if (!this.remoteAudioElementPlaying) return false;
       const tracks = this.remoteAudioStream$.value?.getAudioTracks() || [];
       return tracks.some((t) => t.readyState === 'live' && !t.muted);
     }
@@ -872,6 +914,10 @@ export class WebRtcService {
 
   private teardownIntercom(closePlayback: boolean): void {
     this.stopIntercomMicSender();
+    if (this.intercomReconnectTimer) {
+      clearTimeout(this.intercomReconnectTimer);
+      this.intercomReconnectTimer = null;
+    }
     if (this.intercomPingTimer) {
       clearInterval(this.intercomPingTimer);
       this.intercomPingTimer = null;

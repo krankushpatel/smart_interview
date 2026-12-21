@@ -377,6 +377,19 @@ class TestPhase1ZoomMeetingSDK(unittest.TestCase):
         self.assertEqual(res.headers.get("cross-origin-opener-policy"), "same-origin")
         self.assertEqual(res.headers.get("cross-origin-embedder-policy"), "credentialless")
 
+    def test_zoom_sdk_runner_mute_passes_user_id_and_has_sync_timeout_guards(self) -> None:
+        html_doc = zoom_sdk_runner.build_zoom_sdk_bot_html(
+            meeting_number="87226432420",
+            passcode="abc",
+            signature="sig",
+            sdk_key="sdk-key",
+            bot_name="AI Interviewer",
+        )
+        self.assertIn("userId: uid", html_doc)
+        self.assertIn("sdk_mute_rejected", html_doc)
+        self.assertIn("sdk_mute_timeout", html_doc)
+        self.assertNotIn("ZoomMtg.mute({ mute: false })", html_doc)
+
 
 if __name__ == "__main__":
     unittest.main()
