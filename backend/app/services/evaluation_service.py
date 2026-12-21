@@ -695,6 +695,118 @@ async def run_session_ai_evaluation_task(tenant_id: str, username: str, session_
         logger.warning("[eval-bg] Background evaluation ended with error for %s/%s: %s", username, session_id, exc)
 
 
+def _is_question_attempted(doc: Dict[str, Any]) -> bool:
+    if bool(doc.get("skipped")):
+        return False
+    if str(doc.get("status") or "").strip().lower() == "skipped":
+        return False
+    ans = doc.get("answer_original") if doc.get("answer_original") is not None else doc.get("answer")
+    ans_str = str(ans or "")
+    return not is_empty_answer(ans_str) and not is_skipped_answer(ans_str)
+
+
+def _is_explicit_skip(doc: Dict[str, Any]) -> bool:
+    if str(doc.get("status") or "").strip().lower() == "skipped":
+        return True
+    ans = doc.get("answer_original") if doc.get("answer_original") is not None else doc.get("answer")
+    ans_str = str(ans or "").strip()
+    return bool(ans_str) and (is_skipped_answer(ans_str) or is_empty_answer(ans_str))
+
+
+def summarize_attempt_questions(
+    submissions: List[Dict[str, Any]],
+    result: Optional[Dict[str, Any]] = None,
+    session_doc: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Merge submissions, evaluation results, and assigned questions into canonical counts + overview rows."""
+    sess = session_doc or {}
+    res = result or {}
+    sub_list = list(submissions or [])
+    res_qs = list(res.get("questions") or []) if isinstance(res.get("questions"), list) else []
+    assigned = list(sess.get("assigned_questions") or []) if isinstance(sess.get("assigned_questions"), list) else []
+    ended_reason = str(sess.get("ended_reason") or "").strip()
+    is_cutoff = ended_reason == "time_limit_cutoff"
+
+    # Prefer evaluated result.questions when complete/populated, else build from submissions + assigned_questions.
+    sub_by_qid: Dict[int, Dict[str, Any]] = {}
+    for idx, s in enumerate(sub_list):
+        qid = _coerce_qid(s.get("question_id") if s.get("question_id") is not None else s.get("id"), idx + 1)
+        if qid not in sub_by_qid:
+            sub_by_qid[qid] = s
+
+    overview: List[Dict[str, Any]] = []
+    seen_qids = set()
+
+    source_rows = res_qs if len(res_qs) >= len(sub_list) and len(res_qs) > 0 else sub_list
+    for idx, q in enumerate(source_rows):
+        qid = _coerce_qid(q.get("question_id") if q.get("question_id") is not None else q.get("id"), idx + 1)
+        if qid in seen_qids:
+            continue
+        seen_qids.add(qid)
+        sub_fallback = sub_by_qid.get(qid) or {}
+        ans = q.get("answer") if q.get("answer") is not None else sub_fallback.get("answer", "")
+        ans_orig = q.get("answer_original") if q.get("answer_original") is not None else sub_fallback.get("answer_original", ans)
+        attempted = _is_question_attempted({**q, "answer": ans, "answer_original": ans_orig})
+        overview.append(
+            {
+                **sub_fallback,
+                **q,
+                "id": qid,
+                "question_id": qid,
+                "question": q.get("question_text") or q.get("question") or sub_fallback.get("question_text") or "",
+                "question_text": q.get("question_text") or q.get("question") or sub_fallback.get("question_text") or "",
+                "category": q.get("question_category") or q.get("category") or sub_fallback.get("question_category") or "General",
+                "answer": ans,
+                "answer_original": ans_orig,
+                "skipped": not attempted,
+            }
+        )
+
+    if not is_cutoff and assigned:
+        for aq_idx, aq in enumerate(assigned):
+            if not isinstance(aq, dict):
+                continue
+            qid = _coerce_qid(aq.get("question_id", aq_idx + 1), aq_idx + 1)
+            if qid in seen_qids:
+                continue
+            seen_qids.add(qid)
+            q_order = aq.get("question_order") or (aq_idx + 1)
+            q_text = str(aq.get("question_text") or aq.get("question") or "")
+            q_cat = str(aq.get("category") or "General")
+            overview.append(
+                _skipped_entry(
+                    qid,
+                    q_text,
+                    "",
+                    q_cat,
+                    question_order=int(q_order),
+                )
+            )
+
+    overview = _sort_submissions(overview)
+    try:
+        declared_total = int(sess.get("total_questions") or 0)
+    except (TypeError, ValueError):
+        declared_total = 0
+
+    total_questions = len(overview) if is_cutoff else max(declared_total, len(assigned), len(overview))
+    attempted_count = sum(1 for row in overview if _is_question_attempted(row))
+    explicit_skipped_count = sum(1 for row in overview if not _is_question_attempted(row) and _is_explicit_skip(row))
+    skipped_count = max(0, total_questions - attempted_count)
+    unanswered_count = max(0, skipped_count - explicit_skipped_count)
+
+    return {
+        "questions_overview": overview,
+        "summary": {
+            "total_questions": total_questions,
+            "attempted_count": attempted_count,
+            "skipped_count": skipped_count,
+            "explicit_skipped_count": explicit_skipped_count,
+            "unanswered_count": unanswered_count,
+        },
+    }
+
+
 def get_attempt_full_details(
     db: Any,
     tenant_id: str,
@@ -706,6 +818,15 @@ def get_attempt_full_details(
         {"tenant_id": tenant_id, "username": username, "session_id": session_id},
         {"_id": 0},
     )
+    sess_coll = getattr(db, "exam_sessions", None)
+    session_doc = (
+        sess_coll.find_one(
+            {"tenant_id": tenant_id, "username": username, "session_id": session_id},
+            {"_id": 0, "voice_embedding": 0},
+        )
+        if sess_coll is not None
+        else None
+    ) or {}
     submissions = _sort_submissions(
         list(
             db.submissions.find(
@@ -756,14 +877,19 @@ def get_attempt_full_details(
         ),
         key=lambda d: str(d.get("timestamp") or ""),
     )
-    proctoring = sorted(
-        list(
-            db.proctoring_logs.find(
-                {"tenant_id": tenant_id, "username": username, "session_id": session_id},
-                {"_id": 0},
-            )
-        ),
-        key=lambda d: str(d.get("timestamp") or ""),
+    proctor_coll = getattr(db, "proctoring_logs", None)
+    proctoring = (
+        sorted(
+            list(
+                proctor_coll.find(
+                    {"tenant_id": tenant_id, "username": username, "session_id": session_id},
+                    {"_id": 0},
+                )
+            ),
+            key=lambda d: str(d.get("timestamp") or ""),
+        )
+        if proctor_coll is not None
+        else []
     )
     session_logs = sorted(
         list(
@@ -775,9 +901,27 @@ def get_attempt_full_details(
         key=lambda d: str(d.get("timestamp") or ""),
     )
 
+    overview_pack = summarize_attempt_questions(submissions, result, session_doc)
+    behavior_analysis = (result or {}).get("behavior_analysis") or compute_behavior_analysis(proctoring)
+    session_meta = {
+        "session_id": session_id,
+        "status": str(session_doc.get("status") or "").strip().lower(),
+        "attempt_number": session_doc.get("attempt_number"),
+        "total_questions": overview_pack["summary"]["total_questions"],
+        "mode": str(session_doc.get("mode") or "").strip(),
+        "termination_reason": str(session_doc.get("termination_reason") or "").strip(),
+        "ended_reason": str(session_doc.get("ended_reason") or "").strip(),
+        "started_at": session_doc.get("started_at"),
+        "ended_at": session_doc.get("ended_at"),
+    }
+
     return {
         "result": result,
         "submissions": submissions,
+        "questions_overview": overview_pack["questions_overview"],
+        "attempt_summary": overview_pack["summary"],
+        "session": session_meta,
+        "behavior_analysis": behavior_analysis,
         "recordings": recordings,
         "screen_recordings": screen_recordings,
         "evidence": evidence,

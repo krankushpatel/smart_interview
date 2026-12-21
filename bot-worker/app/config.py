@@ -120,3 +120,50 @@ class BotWorkerSettings:
 
 bot_settings = BotWorkerSettings()
 bot_settings.audio_dir.mkdir(parents=True, exist_ok=True)
+
+
+def enforce_bot_pool_capacity(
+    sessions: Dict[Any, Any],
+    tenant_id: str,
+    payload: Dict[str, Any],
+    settings_obj: BotWorkerSettings,
+    *,
+    pool_label: str = "Bot worker pool",
+) -> None:
+    """Enforce per-organization and global concurrent bot limits before starting a session."""
+    from fastapi import HTTPException, status
+
+    req_max = payload.get("max_concurrent")
+    if req_max is not None:
+        try:
+            settings_obj.max_concurrent = max(1, min(5000, int(req_max)))
+        except (TypeError, ValueError):
+            pass
+
+    req_tenant_max = payload.get("tenant_max_concurrent")
+    if req_tenant_max is not None:
+        try:
+            tenant_limit = max(1, min(5000, int(req_tenant_max)))
+        except (TypeError, ValueError):
+            tenant_limit = None
+        if tenant_limit is not None:
+            canon_tid = (tenant_id or "default").strip().lower()
+            tenant_active = sum(
+                1
+                for k in sessions.keys()
+                if isinstance(k, tuple) and len(k) >= 1 and str(k[0]).strip().lower() == canon_tid
+            )
+            if tenant_active >= tenant_limit:
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail=(
+                        f"Organization bot limit reached for '{canon_tid}' "
+                        f"({tenant_active}/{tenant_limit} concurrent sessions active)."
+                    ),
+                )
+
+    if len(sessions) >= settings_obj.max_concurrent:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"{pool_label} is full ({settings_obj.max_concurrent} concurrent sessions active).",
+        )

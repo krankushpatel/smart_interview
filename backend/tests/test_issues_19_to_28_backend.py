@@ -20,10 +20,11 @@ if str(_BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(_BACKEND_DIR))
 
 from app import main as app_main
+from app.admin import routes as admin_routes
 from app.auth.jwt import create_access_token, create_media_token, decode_access_token
 from app.config import settings
-from app.evaluation import ai_client
-from app.services import evaluation_service, face_service, meeting_service, platform_settings
+from app.evaluation import ai_client, ai_evaluation
+from app.services import evaluation_service, face_service, meeting_service, platform_settings, student_service
 
 
 def _matches(doc: Dict[str, Any], filt: Dict[str, Any]) -> bool:
@@ -102,6 +103,7 @@ class _FakeDb:
         self.live_exams = _FakeCollection()
         self.tenant_settings = _FakeCollection()
         self.platform_settings = _FakeCollection()
+        self.tenants = _FakeCollection()
 
 
 class TestIssues19To28Backend(unittest.TestCase):
@@ -479,6 +481,215 @@ class TestIssues19To28Backend(unittest.TestCase):
             resp = client.get(f"/meetings/face-register-page?tenant_id=org1&username=alice&token={expired_tok}")
             self.assertEqual(resp.status_code, 403)
             self.assertIn("Expired", resp.text)
+
+    def test_26_attempt_preview_counts_proctoring_and_fast_llm_failfast(self) -> None:
+        # 1. Model defaults use active fast lite models
+        self.assertEqual(settings.gemini_model, "gemini-3.5-flash-lite")
+        self.assertEqual(settings.gemini_model_fallback, "gemini-3.1-flash-lite")
+
+        # 2. LLMProviderError skips redundant single-question fanout calls
+        fanout_called = {"count": 0}
+
+        async def _boom(*args, **kwargs):
+            raise ai_client.LLMProviderError("All LLM providers failed: simulated timeout")
+
+        async def _unexpected_fanout(*args, **kwargs):
+            fanout_called["count"] += 1
+            return {}
+
+        with patch.object(ai_evaluation, "_evaluate_chunk_with_summary", side_effect=_boom), \
+             patch.object(ai_evaluation, "_fanout_to_singles", side_effect=_unexpected_fanout):
+            out = asyncio.run(
+                ai_evaluation.evaluate_batch_with_summary(
+                    [
+                        {"id": 1, "question_text": "What is Python?", "answer": "High-level language.", "category": "Python"},
+                        {"id": 2, "question_text": "What is == vs is?", "answer": "Equality vs identity.", "category": "Python"},
+                    ]
+                )
+            )
+        self.assertEqual(fanout_called["count"], 0)
+        self.assertEqual(len(out["results"]), 2)
+        self.assertFalse(out["results"]["1"]["ai_used"])
+        self.assertTrue(out["results"]["1"]["needs_human_review"])
+
+        # 3. Attempt preview, submissions, and student history expose attempted/skipped counts + proctor logs even while eval is processing
+        db = _FakeDb()
+        db.exam_recordings = _FakeCollection()
+        db.screen_recordings = _FakeCollection()
+        db.session_logs = _FakeCollection()
+        db.timetables = _FakeCollection()
+        db.batches = _FakeCollection()
+        db.categories = _FakeCollection()
+        db.users.insert_one({
+            "tenant_id": "t_rep",
+            "username": "ningamma",
+            "name": "Ningamma",
+            "email": "n@example.com",
+            "role": "student",
+            "is_terminated": True,
+            "termination_reason": "Exceeded maximum proctoring warnings (5) - multiple_speakers_detected",
+        })
+        db.exam_sessions.insert_one({
+            "tenant_id": "t_rep",
+            "username": "ningamma",
+            "session_id": "sess_rep1",
+            "attempt_number": 1,
+            "total_questions": 4,
+            "status": "terminated",
+            "termination_reason": "Exceeded maximum proctoring warnings (5) - multiple_speakers_detected",
+            "ended_reason": "terminated",
+            "assigned_questions": [
+                {"question_id": 11, "question_order": 1, "question": "Q1?", "category": "Python"},
+                {"question_id": 12, "question_order": 2, "question": "Q2?", "category": "Python"},
+                {"question_id": 13, "question_order": 3, "question": "Q3?", "category": "Python"},
+                {"question_id": 14, "question_order": 4, "question": "Q4?", "category": "Python"},
+            ],
+        })
+        db.submissions.insert_one({
+            "tenant_id": "t_rep",
+            "username": "ningamma",
+            "session_id": "sess_rep1",
+            "question_id": 11,
+            "question_order": 1,
+            "question_text": "Q1?",
+            "answer": "Answer 1",
+            "submitted_at": "2026-12-18T07:33:00+00:00",
+        })
+        db.submissions.insert_one({
+            "tenant_id": "t_rep",
+            "username": "ningamma",
+            "session_id": "sess_rep1",
+            "question_id": 12,
+            "question_order": 2,
+            "question_text": "Q2?",
+            "answer": "[Skipped by student]",
+            "submitted_at": "2026-12-18T07:34:00+00:00",
+        })
+        db.evaluations.insert_one({
+            "tenant_id": "t_rep",
+            "username": "ningamma",
+            "session_id": "sess_rep1",
+            "status": "processing",
+            "done": False,
+        })
+        db.proctoring_logs.insert_one({
+            "tenant_id": "t_rep",
+            "username": "ningamma",
+            "session_id": "sess_rep1",
+            "event": "voice_mismatch",
+            "detail": "Different speaker",
+            "event_id": "ev1",
+            "timestamp": "2026-12-18T07:33:30+00:00",
+        })
+        db.proctoring_logs.insert_one({
+            "tenant_id": "t_rep",
+            "username": "ningamma",
+            "session_id": "sess_rep1",
+            "event": "multiple_speakers_detected",
+            "detail": "Overlapping voices",
+            "event_id": "ev2",
+            "timestamp": "2026-12-18T07:34:30+00:00",
+        })
+
+        details = evaluation_service.get_attempt_full_details(db, "t_rep", "ningamma", "sess_rep1")
+        self.assertEqual(details["attempt_summary"]["total_questions"], 4)
+        self.assertEqual(details["attempt_summary"]["attempted_count"], 1)
+        self.assertEqual(details["attempt_summary"]["skipped_count"], 3)
+        self.assertEqual(len(details["questions_overview"]), 4)
+        self.assertEqual(len(details["proctoring"]), 2)
+        self.assertEqual(details["behavior_analysis"]["violations"]["voice_mismatch"], 1)
+        self.assertEqual(details["session"]["status"], "terminated")
+
+        grouped = admin_routes._group_submissions_by_attempt(db, "t_rep")
+        self.assertEqual(len(grouped), 1)
+        self.assertEqual(grouped[0]["total_questions"], 4)
+        self.assertEqual(grouped[0]["attempted_count"], 1)
+        self.assertEqual(grouped[0]["skipped_count"], 3)
+        self.assertEqual(grouped[0]["proctoring_count"], 2)
+
+        prof = student_service.get_student_full_profile(db, "t_rep", "ningamma")
+        self.assertEqual(prof["history"][0]["total_questions"], 4)
+        self.assertEqual(prof["history"][0]["questions_attempted"], 1)
+        self.assertEqual(prof["history"][0]["questions_skipped"], 3)
+        self.assertEqual(prof["history"][0]["proctoring_count"], 2)
+
+    def test_bot_control_ws_two_way_pcm_webrtc_and_proctor_chat_relay(self) -> None:
+        from app.auth import dependencies as auth_deps
+        from app.realtime.webrtc_signaling import signaling_manager
+
+        db = _FakeDb()
+        db.users.insert_one({
+            "tenant_id": "t_ws",
+            "username": "adm1",
+            "role": "admin",
+            "is_active": True,
+        })
+        db.sessions.insert_one({
+            "session_id": "sid_ws_1",
+            "tenant_id": "t_ws",
+            "username": "adm1",
+            "is_revoked": False,
+        })
+        db.tenants.insert_one({"tenant_id": "t_ws", "is_active": True})
+        adm_tok = create_access_token({"sub": "adm1", "role": "admin", "tenant_id": "t_ws", "sid": "sid_ws_1"})
+        secret = meeting_service.bot_internal_secret()
+
+        with (
+            patch.object(auth_deps, "get_db", return_value=db),
+            patch("app.realtime.routes.get_db", return_value=db),
+            patch("app.admin.routes.get_db", return_value=db),
+            TestClient(app_main.app) as client,
+        ):
+            # 1. Invalid secret rejected with 4401
+            with self.assertRaises(Exception):
+                with client.websocket_connect("/ws/bot-control/t_ws/ningamma?secret=bad-secret") as bad_ws:
+                    bad_ws.receive_text()
+
+            # 2. Bot control WS + Admin WebRTC & Intercom WSs relay two-way signaling + raw PCM
+            with client.websocket_connect(f"/ws/bot-control/t_ws/ningamma?secret={secret}") as bot_ws:
+                bot_ws.send_json({"type": "peer-status", "role": "bot", "status": "online", "username": "ningamma"})
+                with (
+                    client.websocket_connect(f"/ws/webrtc/admin/t_ws/ningamma?token={adm_tok}") as adm_rtc_ws,
+                    client.websocket_connect(f"/ws/intercom/admin/t_ws/ningamma?token={adm_tok}") as adm_ic_ws,
+                ):
+                    peer_msg = adm_rtc_ws.receive_json()
+                    self.assertEqual(peer_msg["type"], "peer-status")
+                    self.assertEqual(peer_msg["status"], "online")
+
+                    # Drain initial control notifications received by bot
+                    bot_msgs = [bot_ws.receive_json(), bot_ws.receive_json()]
+                    bot_types = {m["type"] for m in bot_msgs}
+                    self.assertIn("admin-joined", bot_types)
+                    self.assertIn("intercom-listeners", bot_types)
+
+                    # Admin Talk state reaches bot over WS
+                    adm_rtc_ws.send_json({"type": "talk-state", "talking": True})
+                    talk_sig = bot_ws.receive_json()
+                    self.assertEqual(talk_sig, {"type": "talk-state", "talking": True})
+
+                    # Student/Zoom audio binary PCM (Bot -> Admin)
+                    bot_ws.send_bytes(b"\x01\x02\x03\x04")
+                    self.assertEqual(adm_ic_ws.receive_bytes(), b"\x01\x02\x03\x04")
+
+                    # Admin mic binary PCM (Admin -> Bot)
+                    adm_ic_ws.send_bytes(b"\x05\x06\x07\x08")
+                    self.assertEqual(bot_ws.receive_bytes(), b"\x05\x06\x07\x08")
+
+                    # Live Proctor notice message routes directly over bot control WS
+                    r_msg = client.post(
+                        "/api/admin/live-exams/ningamma/talk-message",
+                        data={"message": "Please face camera"},
+                        headers={"Authorization": f"Bearer {adm_tok}"},
+                    )
+                    self.assertEqual(r_msg.status_code, 200)
+                    self.assertTrue(r_msg.json()["bot_sent"])
+                    chat_sig = bot_ws.receive_json()
+                    self.assertEqual(chat_sig["type"], "proctor-chat")
+                    self.assertIn("Please face camera", chat_sig["message"])
+
+            # Verify clean socket cleanup after disconnect
+            k = "t_ws::ningamma"
+            self.assertNotIn(k, signaling_manager.bot_control_sockets)
 
 
 if __name__ == "__main__":

@@ -2,14 +2,18 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import hmac
+import json
 import logging
 import os
 import sys
 from typing import Any, Awaitable, Callable, Dict, Optional, Tuple
+from urllib.parse import quote, urlencode, urlparse, urlunparse
 
 import httpx
+import websockets
 
 from app.config import BotWorkerSettings
 from app.orchestrator import InterviewOrchestrator
@@ -153,9 +157,20 @@ def build_orchestrator_for_payload(
             else f"{cfg.backend_url}/meetings/bot-audio-chunk"
         )
     )
-    sec_hdr = {"X-Bot-Secret": str(payload.get("secret") or expected_bot_secret())}
+    sec_val = str(payload.get("secret") or expected_bot_secret())
+    sec_hdr = {"X-Bot-Secret": sec_val}
+    raw_ws_url = str(payload.get("bot_control_ws_url") or "").strip()
+    if not raw_ws_url:
+        parsed_be = urlparse(cfg.backend_url)
+        ws_scheme = "wss" if parsed_be.scheme == "https" else "ws"
+        raw_ws_url = (
+            f"{ws_scheme}://{parsed_be.netloc}/ws/bot-control/{quote(tid)}/{quote(uname)}"
+            if parsed_be.netloc
+            else ""
+        )
     frame_state: Dict[str, Any] = {"cam": "", "scr": "", "sending": False, "client": None}
     audio_state: Dict[str, Any] = {"client": None}
+    control_state: Dict[str, Any] = {"ws": None, "task": None, "stop": False}
 
     async def _flush_frames() -> None:
         try:
@@ -197,6 +212,13 @@ def build_orchestrator_for_payload(
             asyncio.create_task(_flush_frames())
 
     async def _on_webrtc_signal(sig: Dict[str, Any]) -> None:
+        ws = control_state.get("ws")
+        if ws is not None:
+            try:
+                await ws.send(json.dumps(sig))
+                return
+            except Exception:
+                pass
         try:
             async with httpx.AsyncClient(timeout=5.0) as client:
                 await client.post(
@@ -204,6 +226,17 @@ def build_orchestrator_for_payload(
                     json={"tenant_id": tid, "username": uname, "signal": sig},
                     headers=sec_hdr,
                 )
+        except Exception:
+            pass
+
+    async def _on_intercom_pcm(pcm_b64: str, _sample_rate: int = 16000) -> None:
+        ws = control_state.get("ws")
+        if ws is None or not pcm_b64:
+            return
+        try:
+            pcm_bytes = base64.b64decode(pcm_b64)
+            if pcm_bytes:
+                await ws.send(pcm_bytes)
         except Exception:
             pass
 
@@ -235,6 +268,73 @@ def build_orchestrator_for_payload(
             return None
         return resp.json()
 
+    async def _control_ws_loop() -> None:
+        if not raw_ws_url:
+            return
+        sep = "&" if "?" in raw_ws_url else "?"
+        connect_url = f"{raw_ws_url}{sep}{urlencode({'secret': sec_val})}"
+        while not control_state["stop"] and not orch._abort_requested:
+            try:
+                async with websockets.connect(
+                    connect_url,
+                    additional_headers=sec_hdr,
+                    open_timeout=8,
+                    ping_interval=20,
+                    ping_timeout=20,
+                ) as ws:
+                    control_state["ws"] = ws
+                    async for raw_msg in ws:
+                        if isinstance(raw_msg, bytes):
+                            await orch.handle_admin_intercom_pcm(raw_msg)
+                        elif isinstance(raw_msg, str):
+                            if raw_msg == "ping":
+                                await ws.send("pong")
+                                continue
+                            if raw_msg == "pong":
+                                continue
+                            try:
+                                data = json.loads(raw_msg)
+                            except Exception:
+                                continue
+                            if not isinstance(data, dict):
+                                continue
+                            mtype = str(data.get("type") or "")
+                            if mtype == "proctor-chat":
+                                msg_txt = str(data.get("message") or "").strip()
+                                if msg_txt:
+                                    asyncio.create_task(orch.send_proctor_chat(msg_txt))
+                            elif mtype == "intercom-listeners":
+                                await orch.set_intercom_listeners_active(bool(data.get("active")))
+                            elif mtype:
+                                asyncio.create_task(orch.handle_admin_webrtc_signal(data))
+            except asyncio.CancelledError:
+                break
+            except Exception as exc:
+                log.debug("[Worker] bot-control WS reconnect for %s/%s: %s", tid, uname, exc)
+            finally:
+                control_state["ws"] = None
+            if not control_state["stop"] and not orch._abort_requested:
+                await asyncio.sleep(1.5)
+
+    async def _start_control() -> None:
+        control_state["stop"] = False
+        if raw_ws_url and (control_state.get("task") is None or control_state["task"].done()):
+            control_state["task"] = asyncio.create_task(_control_ws_loop())
+
+    async def _stop_control() -> None:
+        control_state["stop"] = True
+        task = control_state.get("task")
+        control_state["task"] = None
+        control_state["ws"] = None
+        if task is not None and not task.done():
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+            except Exception:
+                pass
+
     orch = InterviewOrchestrator(
         tenant_id=tid,
         username=uname,
@@ -250,9 +350,13 @@ def build_orchestrator_for_payload(
         on_frame_cb=_on_frame,
         on_webrtc_cb=_on_webrtc_signal,
         on_audio_pcm_cb=_on_audio_pcm,
+        on_intercom_pcm_cb=_on_intercom_pcm,
+        start_control_cb=_start_control,
+        stop_control_cb=_stop_control,
     )
 
     async def _cleanup() -> None:
+        await _stop_control()
         for st_map in (frame_state, audio_state):
             client = st_map.get("client")
             if client is not None:

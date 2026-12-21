@@ -17,8 +17,59 @@ class WebRtcSignalingManager:
         self.students: Dict[str, WebSocket] = {}
         self.admins: Dict[str, List[WebSocket]] = {}
         self.bots: Dict[str, Tuple[str, str]] = {}
+        self.bot_control_sockets: Dict[str, WebSocket] = {}
+        self.pending_bot_signals: Dict[str, List[Dict[str, Any]]] = {}
         self.intercom_students: Dict[str, WebSocket] = {}
         self.intercom_admins: Dict[str, List[WebSocket]] = {}
+
+    async def register_bot_control(self, tenant_id: str, username: str, websocket: WebSocket) -> None:
+        await websocket.accept()
+        k = _key(tenant_id, username)
+        self.bot_control_sockets[k] = websocket
+        queued = self.pending_bot_signals.pop(k, [])
+        for sig in queued:
+            if not await self._send_to_bot_control(k, sig):
+                break
+        if k in self.bots and self.admins.get(k):
+            await self._send_to_bot_control(k, {"type": "admin-joined"})
+        if self.intercom_admins.get(k):
+            await self._send_to_bot_control(k, {"type": "intercom-listeners", "active": True})
+
+    def unregister_bot_control(self, tenant_id: str, username: str, websocket: WebSocket) -> None:
+        k = _key(tenant_id, username)
+        if self.bot_control_sockets.get(k) == websocket:
+            del self.bot_control_sockets[k]
+
+    async def _send_to_bot_control(self, k: str, payload: Dict[str, Any]) -> bool:
+        ws = self.bot_control_sockets.get(k)
+        if not ws:
+            return False
+        try:
+            await ws.send_json(payload)
+            return True
+        except Exception:
+            if self.bot_control_sockets.get(k) == ws:
+                del self.bot_control_sockets[k]
+            return False
+
+    async def deliver_to_bot(self, tenant_id: str, username: str, payload: Dict[str, Any]) -> bool:
+        """Deliver a signaling/control message to an active bot (WS first, HTTP worker fallback)."""
+        k = _key(tenant_id, username)
+        if await self._send_to_bot_control(k, payload):
+            return True
+        if await send_bot_webrtc_signal(tenant_id, username, payload):
+            return True
+        if payload.get("type") in ("admin-joined", "talk-state", "proctor-chat") and k in self.bots:
+            queue = self.pending_bot_signals.setdefault(k, [])
+            queue.append(payload)
+            if len(queue) > 50:
+                del queue[:-50]
+        return False
+
+    async def deliver_chat_to_bot(self, tenant_id: str, username: str, message: str) -> bool:
+        """Send an instant proctor chat notice over the live bot control WebSocket when connected."""
+        k = _key(tenant_id, username)
+        return await self._send_to_bot_control(k, {"type": "proctor-chat", "message": message})
 
     async def register_intercom_student(self, tenant_id: str, username: str, websocket: WebSocket) -> None:
         await websocket.accept()
@@ -34,8 +85,11 @@ class WebRtcSignalingManager:
         await websocket.accept()
         k = _key(tenant_id, username)
         viewers = self.intercom_admins.setdefault(k, [])
+        was_empty = len(viewers) == 0
         if websocket not in viewers:
             viewers.append(websocket)
+        if was_empty:
+            await self._send_to_bot_control(k, {"type": "intercom-listeners", "active": True})
 
     def unregister_intercom_admin(self, tenant_id: str, username: str, websocket: WebSocket) -> None:
         k = _key(tenant_id, username)
@@ -44,6 +98,10 @@ class WebRtcSignalingManager:
             viewers.remove(websocket)
             if not viewers:
                 del self.intercom_admins[k]
+                try:
+                    asyncio.create_task(self._send_to_bot_control(k, {"type": "intercom-listeners", "active": False}))
+                except Exception:
+                    pass
 
     async def relay_intercom_from_student(self, tenant_id: str, username: str, pcm_bytes: bytes) -> None:
         if not pcm_bytes:
@@ -65,6 +123,13 @@ class WebRtcSignalingManager:
         if not pcm_bytes:
             return
         k = _key(tenant_id, username)
+        bot_ws = self.bot_control_sockets.get(k)
+        if bot_ws is not None:
+            try:
+                await bot_ws.send_bytes(pcm_bytes)
+                return
+            except Exception:
+                self.unregister_bot_control(tenant_id, username, bot_ws)
         st_ws = self.intercom_students.get(k)
         if not st_ws:
             return
@@ -78,10 +143,11 @@ class WebRtcSignalingManager:
         self.bots[k] = (tenant_id, username)
         await self._notify_admins(k, {"type": "peer-status", "role": "student", "status": "online", "source": "bot", "username": username})
         if self.admins.get(k):
-            asyncio.create_task(send_bot_webrtc_signal(tenant_id, username, {"type": "admin-joined"}))
+            asyncio.create_task(self.deliver_to_bot(tenant_id, username, {"type": "admin-joined"}))
 
     async def unregister_bot(self, tenant_id: str, username: str) -> None:
         k = _key(tenant_id, username)
+        self.pending_bot_signals.pop(k, None)
         if k in self.bots:
             del self.bots[k]
             if k not in self.students:
@@ -121,7 +187,7 @@ class WebRtcSignalingManager:
         })
         if is_bot:
             raw_tid, raw_uname = self.bots[k]
-            asyncio.create_task(send_bot_webrtc_signal(raw_tid, raw_uname, {"type": "admin-joined"}))
+            asyncio.create_task(self.deliver_to_bot(raw_tid, raw_uname, {"type": "admin-joined"}))
         elif k in self.students:
             try:
                 await self.students[k].send_json({"type": "admin-joined", "role": "admin", "username": username})
@@ -138,7 +204,8 @@ class WebRtcSignalingManager:
                 if k in self.bots:
                     raw_tid, raw_uname = self.bots[k]
                     try:
-                        asyncio.create_task(send_bot_webrtc_signal(raw_tid, raw_uname, {"type": "admin-left"}))
+                        asyncio.create_task(self.deliver_to_bot(raw_tid, raw_uname, {"type": "talk-state", "talking": False}))
+                        asyncio.create_task(self.deliver_to_bot(raw_tid, raw_uname, {"type": "admin-left"}))
                     except Exception:
                         pass
                 st_ws = self.students.get(k)
@@ -167,7 +234,7 @@ class WebRtcSignalingManager:
         k = _key(tenant_id, username)
         if data.get("type") != "proctor-message" and k in self.bots:
             raw_tid, raw_uname = self.bots[k]
-            asyncio.create_task(send_bot_webrtc_signal(raw_tid, raw_uname, data))
+            asyncio.create_task(self.deliver_to_bot(raw_tid, raw_uname, data))
             return
         st_ws = self.students.get(k)
         if st_ws:

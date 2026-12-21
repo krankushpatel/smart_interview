@@ -86,7 +86,7 @@ class CreateTenantRequest(BaseModel):
     admin_name: str = Field(..., min_length=2, max_length=100)
     admin_email: str = Field(..., min_length=5, max_length=160)
     admin_password: str = Field(..., min_length=6, max_length=128)
-    max_concurrent_bots: int = Field(default=5, ge=1, le=50)
+    max_concurrent_bots: int = Field(default=5, ge=1, le=5000)
 
     @field_validator("tenant_id")
     @classmethod
@@ -119,7 +119,7 @@ class CreateTenantRequest(BaseModel):
 class UpdateTenantRequest(BaseModel):
     org_name: Optional[str] = Field(default=None, min_length=2, max_length=120)
     org_type: Optional[Literal["company", "college", "institute", "other"]] = None
-    max_concurrent_bots: Optional[int] = Field(default=None, ge=1, le=50)
+    max_concurrent_bots: Optional[int] = Field(default=None, ge=1, le=5000)
     is_active: Optional[bool] = None
     admin_username: Optional[str] = Field(default=None, min_length=2, max_length=64)
     admin_name: Optional[str] = Field(default=None, min_length=2, max_length=100)
@@ -217,22 +217,98 @@ async def get_super_admin_stats():
     return {"success": True, "active_users": active_users}
 
 
+def _compute_bot_quota_state(db: Any, exclude_tenant_id: Optional[str] = None) -> Dict[str, Any]:
+    """Compute global pool limit, quota mode, active tenant allotted sum, and remaining bot slots."""
+    eff = get_effective_settings()
+    ps_coll = getattr(db, "platform_settings", None)
+    ps_doc = (
+        ps_coll.find_one({"_id": "global"}, {"_id": 0, "bot_max_concurrent": 1, "bot_quota_mode": 1})
+        if ps_coll is not None
+        else None
+    )
+    raw_pool = (ps_doc or {}).get("bot_max_concurrent")
+    if raw_pool is None:
+        raw_pool = eff.get("bot_max_concurrent")
+    try:
+        pool_max = max(1, int(raw_pool or 5))
+    except (TypeError, ValueError):
+        pool_max = 5
+
+    raw_mode = (ps_doc or {}).get("bot_quota_mode") or eff.get("bot_quota_mode") or "shared"
+    quota_mode = "strict" if str(raw_mode).strip().lower() == "strict" else "shared"
+
+    excl = (exclude_tenant_id or "").strip().lower()
+    active_orgs = 0
+    total_allotted = 0
+    other_allotted = 0
+    tenants_coll = getattr(db, "tenants", None)
+    if tenants_coll is not None:
+        for doc in tenants_coll.find({}, {"_id": 0, "tenant_id": 1, "is_active": 1, "max_concurrent_bots": 1}):
+            if doc.get("is_active", True) is False:
+                continue
+            active_orgs += 1
+            bots = max(0, int(doc.get("max_concurrent_bots") or 0))
+            total_allotted += bots
+            if not excl or str(doc.get("tenant_id") or "").strip().lower() != excl:
+                other_allotted += bots
+
+    return {
+        "pool_max_concurrent": pool_max,
+        "quota_mode": quota_mode,
+        "active_organizations": active_orgs,
+        "total_allotted_bots": total_allotted,
+        "other_allotted_bots": other_allotted,
+        "remaining_bots": max(0, pool_max - other_allotted),
+        "remaining_total_bots": max(0, pool_max - total_allotted),
+        "over_allotted_bots": max(0, total_allotted - pool_max),
+    }
+
+
+def _validate_bot_allotment(
+    db: Any,
+    requested_bots: int,
+    *,
+    is_active: bool = True,
+    exclude_tenant_id: Optional[str] = None,
+) -> None:
+    """Enforce single-org sanity cap and, in strict mode, total allotted <= global pool."""
+    if not is_active:
+        return
+    quota = _compute_bot_quota_state(db, exclude_tenant_id=exclude_tenant_id)
+    pool_max = quota["pool_max_concurrent"]
+    other_allotted = quota["other_allotted_bots"]
+    if requested_bots > pool_max:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"Cannot allot {requested_bots} bot(s) to a single organization because Global Max Concurrent Bots "
+                f"is {pool_max}. Increase Global Max Concurrent Bots in Platform Settings first."
+            ),
+        )
+    if quota["quota_mode"] == "strict" and other_allotted + requested_bots > pool_max:
+        remaining = quota["remaining_bots"]
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"Strict Quota Mode: cannot allot {requested_bots} bot(s); only {remaining} bot(s) remaining in the "
+                f"global pool of {pool_max} ({other_allotted} allotted to other active organization(s)). "
+                f"Switch to Shared Pool mode, increase Global Max Concurrent Bots, or lower the allotment."
+            ),
+        )
+
+
 @router.get("/bots/summary")
 async def get_bots_summary():
     """Return active live bot sessions vs total allotted bots across active organizations."""
     db = get_db()
-    eff = get_effective_settings()
-    pool_max = int(eff.get("bot_max_concurrent") or 5)
-
-    active_orgs = 0
-    total_allotted = 0
-    for doc in db.tenants.find({}, {"_id": 0, "is_active": 1, "max_concurrent_bots": 1}):
-        if doc.get("is_active", True) is not False:
-            active_orgs += 1
-            total_allotted += int(doc.get("max_concurrent_bots") or 0)
+    quota = _compute_bot_quota_state(db)
+    pool_max = quota["pool_max_concurrent"]
+    active_orgs = quota["active_organizations"]
+    total_allotted = quota["total_allotted_bots"]
 
     worker_online = False
     active_bots = 0
+    active_by_tenant: Dict[str, int] = {}
     try:
         async with httpx.AsyncClient(timeout=2.0) as client:
             resp = await client.get(f"{settings.bot_worker_url}/pool/status")
@@ -241,6 +317,11 @@ async def get_bots_summary():
             worker_online = True
             active_bots = int(data.get("active_sessions") or 0)
             pool_max = int(data.get("max_concurrent") or pool_max)
+            for s in (data.get("sessions") or []):
+                if isinstance(s, dict):
+                    stid = str(s.get("tenant_id") or "").strip().lower()
+                    if stid:
+                        active_by_tenant[stid] = active_by_tenant.get(stid, 0) + 1
     except Exception:
         worker_online = False
 
@@ -252,7 +333,11 @@ async def get_bots_summary():
         "active_bots": active_bots,
         "total_allotted_bots": total_allotted,
         "pool_max_concurrent": pool_max,
+        "quota_mode": quota["quota_mode"],
+        "remaining_allotted_bots": max(0, quota["pool_max_concurrent"] - total_allotted),
+        "over_allotted_bots": quota["over_allotted_bots"],
         "active_organizations": active_orgs,
+        "active_by_tenant": active_by_tenant,
         "worker_online": worker_online,
     }
 
@@ -468,6 +553,8 @@ async def create_tenant(body: CreateTenantRequest):
     if db.users.find_one({"tenant_id": body.tenant_id, "username": body.admin_username}):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Admin username already exists in this organization")
 
+    _validate_bot_allotment(db, body.max_concurrent_bots, is_active=True)
+
     tenant_doc = {
         "tenant_id": body.tenant_id,
         "org_name": body.org_name.strip(),
@@ -516,6 +603,16 @@ async def update_tenant(tenant_id: str, body: UpdateTenantRequest):
     db = get_db()
     tid, existing, admin_user, old_admin_username = _find_editable_tenant_and_admin(db, tenant_id)
     now = datetime.now(timezone.utc)
+
+    was_active = existing.get("is_active", True) is not False
+    next_is_active = body.is_active if body.is_active is not None else was_active
+    next_bots = (
+        int(body.max_concurrent_bots)
+        if body.max_concurrent_bots is not None
+        else max(1, int(existing.get("max_concurrent_bots") or 1))
+    )
+    if next_is_active and (body.max_concurrent_bots is not None or (not was_active and next_is_active)):
+        _validate_bot_allotment(db, next_bots, is_active=True, exclude_tenant_id=tid)
 
     tenant_updates: Dict[str, Any] = {"updated_at": now}
     admin_updates: Dict[str, Any] = {"updated_at": now.isoformat()}
@@ -667,6 +764,20 @@ async def update_settings(
 ):
     """Save platform settings to MongoDB and API keys to root .env."""
     from app.services.meeting_service import sync_bot_pool_max_concurrent
+
+    db = get_db()
+    quota = _compute_bot_quota_state(db)
+    requested_pool = int(body.bot_max_concurrent or 5)
+    target_mode = "strict" if str(getattr(body, "bot_quota_mode", "shared") or "shared").strip().lower() == "strict" else "shared"
+    if target_mode == "strict" and requested_pool < quota["total_allotted_bots"]:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"Cannot use Strict Quota Mode with Global Max Concurrent Bots = {requested_pool} because active "
+                f"organizations currently have {quota['total_allotted_bots']} allotted bot(s). "
+                f"Switch to Shared Pool mode, increase Global Max Concurrent Bots, or lower organization bot allotments first."
+            ),
+        )
 
     saved = save_platform_settings(body, updated_by=admin.get("username", "superadmin"))
     await sync_bot_pool_max_concurrent(int(saved.get("bot_max_concurrent") or 5))

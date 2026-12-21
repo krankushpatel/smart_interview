@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import logging
 import random
 import time
@@ -58,7 +59,11 @@ def parse_chat_command(text: str) -> Optional[str]:
     clean = (text or "").strip().lower().rstrip(".,!? ")
     if not clean:
         return None
-    if clean in ("/submit", "/next", "submit", "next") or clean.startswith("/submit"):
+    if clean.startswith("@"):
+        slash_idx = clean.find(" /")
+        if slash_idx != -1:
+            clean = clean[slash_idx + 1:].strip()
+    if clean in ("/submit", "/next", "submit", "next") or clean.startswith("/submit") or clean.startswith("/next"):
         return "/submit"
     if clean in ("/skip", "skip") or clean.startswith("/skip"):
         return "/skip"
@@ -66,7 +71,7 @@ def parse_chat_command(text: str) -> Optional[str]:
         return "/repeat"
     if clean in ("/help", "help") or clean.startswith("/help"):
         return "/help"
-    if clean in ("/end", "/exit", "end") or clean.startswith("/end"):
+    if clean in ("/end", "/exit", "end", "exit") or clean.startswith("/end") or clean.startswith("/exit"):
         return "/end"
     return None
 
@@ -95,6 +100,9 @@ class InterviewOrchestrator:
         on_frame_cb: Optional[Callable[[str, str], Awaitable[None]]] = None,
         on_webrtc_cb: Optional[Callable[[Dict[str, Any]], Awaitable[None]]] = None,
         on_audio_pcm_cb: Optional[Callable[[str, int, Optional[str]], Awaitable[Optional[Dict[str, Any]]]]] = None,
+        on_intercom_pcm_cb: Optional[Callable[[str, int], Awaitable[None]]] = None,
+        start_control_cb: Optional[Callable[[], Awaitable[None]]] = None,
+        stop_control_cb: Optional[Callable[[], Awaitable[None]]] = None,
     ) -> None:
         self.tenant_id = tenant_id
         self.username = username
@@ -107,6 +115,11 @@ class InterviewOrchestrator:
         self.on_event_cb = on_event_cb
         self.on_webrtc_cb = on_webrtc_cb
         self.on_audio_pcm_cb = on_audio_pcm_cb
+        self.on_intercom_pcm_cb = on_intercom_pcm_cb
+        self._start_control_cb = start_control_cb
+        self._stop_control_cb = stop_control_cb
+        self._admin_talking = False
+        self._intercom_listeners_active = False
 
         self.questions: List[InterviewQuestion] = [
             InterviewQuestion(
@@ -133,6 +146,7 @@ class InterviewOrchestrator:
             on_frame_cb=on_frame_cb,
             on_webrtc_signal_cb=on_webrtc_cb,
             on_audio_pcm_cb=self._on_candidate_audio_pcm,
+            on_intercom_pcm_cb=on_intercom_pcm_cb,
         )
         self.adapter: Optional[BasePlatformAdapter] = None
         self._abort_requested = False
@@ -237,14 +251,39 @@ class InterviewOrchestrator:
 
     async def handle_admin_webrtc_signal(self, signal: Dict[str, Any]) -> Dict[str, Any]:
         """Handle live WebRTC intercom signaling and meeting mic mute/unmute from Admin."""
-        res = await self.worker.handle_webrtc_signal(signal)
         sig_type = str(signal.get("type") or "")
+        if sig_type == "talk-state":
+            self._admin_talking = bool(signal.get("talking"))
+        elif sig_type == "admin-left":
+            self._admin_talking = False
+        res = await self.worker.handle_webrtc_signal(signal)
+        if sig_type == "admin-joined" and self._intercom_listeners_active:
+            try:
+                await self.worker.set_intercom_pcm_enabled(True)
+            except Exception:
+                pass
         if self.adapter:
-            if sig_type == "talk-state":
-                await self.adapter.set_mic_muted(not bool(signal.get("talking")))
-            elif sig_type == "admin-left":
-                await self.adapter.set_mic_muted(True)
+            try:
+                if sig_type == "talk-state":
+                    await self.adapter.set_mic_muted(not self._admin_talking)
+                elif sig_type == "admin-left":
+                    await self.adapter.set_mic_muted(True)
+            except Exception:
+                pass
         return res
+
+    async def set_intercom_listeners_active(self, active: bool) -> None:
+        self._intercom_listeners_active = bool(active)
+        try:
+            await self.worker.set_intercom_pcm_enabled(self._intercom_listeners_active)
+        except Exception:
+            pass
+
+    async def handle_admin_intercom_pcm(self, pcm_bytes: bytes, sample_rate: int = 16000) -> bool:
+        if not pcm_bytes or not self._admin_talking:
+            return False
+        b64 = base64.b64encode(pcm_bytes).decode("ascii")
+        return await self.worker.push_admin_talk_pcm(b64, sample_rate=sample_rate)
 
     async def _emit_webrtc(self, payload: Dict[str, Any]) -> None:
         if self.on_webrtc_cb:
@@ -323,6 +362,11 @@ class InterviewOrchestrator:
             self._session_mono_start = time.monotonic()
             await self._emit({"event": "status", "status": "joining"})
             await self.worker.start()
+            if self._start_control_cb:
+                try:
+                    await self._start_control_cb()
+                except Exception as exc:
+                    log.debug("[Orchestrator:%s] control channel start error: %s", self.session_id, exc)
 
             await resolve_and_log_outbound_ip(
                 self.session_id,
@@ -431,6 +475,8 @@ class InterviewOrchestrator:
 
             self.status = "in_progress"
             await self.worker.start_live_pcm_stream()
+            if self._intercom_listeners_active:
+                await self.worker.set_intercom_pcm_enabled(True)
             await self._emit({"event": "status", "status": "in_progress"})
             await self.adapter.read_new_messages()
 
@@ -450,8 +496,14 @@ class InterviewOrchestrator:
                     topic=q.category,
                 )
                 await self.adapter.send_chat(f"Question {idx + 1} of {total} ({q.category}):\n{q.text}\n\nType /submit when done or /skip to skip.")
+                try:
+                    await self.adapter.read_new_messages()
+                except Exception:
+                    pass
                 q_start = time.time()
                 await self.worker.start_live_pcm_stream()
+                if self._intercom_listeners_active:
+                    await self.worker.set_intercom_pcm_enabled(True)
                 await self.worker.start_audio_segment(idx)
                 outcome = await self._wait_question_outcome(idx, q, q_start)
                 elapsed = max(1, int(round(time.time() - q_start)))
@@ -519,7 +571,15 @@ class InterviewOrchestrator:
                 if outcome == "disconnected":
                     break
                 if idx + 1 < total and not self._abort_requested:
-                    await self.worker.show_transition(f"Question {idx + 1} Recorded", "Loading next question...")
+                    if outcome == "skipped":
+                        await self.worker.show_transition(
+                            f"Question {idx + 1} Skipped",
+                            "Loading next question...",
+                            icon="⏭️",
+                            color="#f59e0b",
+                        )
+                    else:
+                        await self.worker.show_transition(f"Question {idx + 1} Recorded", "Loading next question...")
                     await asyncio.sleep(2.0)
 
             if not self._duration_limit_ended:
@@ -628,6 +688,11 @@ class InterviewOrchestrator:
         finally:
             await self.worker.stop_live_pcm_stream()
             await self._emit_webrtc({"type": "peer-status", "role": "bot", "status": "offline", "username": self.username})
+            if self._stop_control_cb:
+                try:
+                    await self._stop_control_cb()
+                except Exception:
+                    pass
             await self.worker.stop()
 
     async def _wait_for_candidate(self) -> bool:
@@ -714,8 +779,6 @@ class InterviewOrchestrator:
             for msg in await self.adapter.read_new_messages():
                 cmd = parse_chat_command(msg.text)
                 if not cmd:
-                    continue
-                if cmd in ("/submit", "/skip", "/end") and elapsed < 1.2:
                     continue
                 if cmd == "/submit":
                     return "submitted"

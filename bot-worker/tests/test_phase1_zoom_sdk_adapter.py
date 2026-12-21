@@ -14,7 +14,7 @@ if str(_WORKER_DIR) not in sys.path:
 
 from app.adapters.zoom_web import ZoomWebAdapter
 from app.config import BotWorkerSettings
-from app.orchestrator import InterviewOrchestrator
+from app.orchestrator import InterviewOrchestrator, parse_chat_command
 
 
 class _FakeLocator:
@@ -50,6 +50,7 @@ class _FakeSdkPage:
         self.admitted_called = False
         self.left_called = False
         self.media_joined_called = False
+        self.muted_calls: List[bool] = []
         self.frames = [self]
         self.main_frame = self
         self.mouse = SimpleNamespace(move=self._noop_async)
@@ -80,6 +81,10 @@ class _FakeSdkPage:
             if ".leave()" in script:
                 self.left_called = True
                 return {"ok": True}
+            if ".setMuted(" in script:
+                m = bool(args[0]) if args else False
+                self.muted_calls.append(m)
+                return {"ok": True, "muted": m}
         if "document.body" in script:
             return self._body
         return None
@@ -299,6 +304,91 @@ class TestPhase1ZoomSdkAdapter(unittest.IsolatedAsyncioTestCase):
             joined_urls,
             ["http://localhost:7500/meetings/zoom-sdk-bot?tenant_id=acme&username=stu1&session_id=sess-1&token=t1"],
         )
+
+    async def test_zoom_sdk_mic_mute_intercom_pcm_and_skip_submit_commands(self) -> None:
+        # 1. parse_chat_command handles direct commands & @mentions without false-positives on normal answers
+        self.assertEqual(parse_chat_command("/skip"), "/skip")
+        self.assertEqual(parse_chat_command("Skip!"), "/skip")
+        self.assertEqual(parse_chat_command("@AI Interviewer /skip"), "/skip")
+        self.assertEqual(parse_chat_command("/submit"), "/submit")
+        self.assertEqual(parse_chat_command("/next please"), "/submit")
+        self.assertEqual(parse_chat_command(" @bot /submit "), "/submit")
+        self.assertEqual(parse_chat_command("/end"), "/end")
+        self.assertIsNone(parse_chat_command("I usually skip unnecessary work and submit quality code"))
+
+        # 2. ZoomWebAdapter.set_mic_muted invokes __AI_ZOOM_SDK_BRIDGE__.setMuted cleanly
+        page = _FakeSdkPage(
+            sdk_state={
+                "sdkReady": True,
+                "joined": True,
+                "attendees": [{"userId": 1, "userName": "Interviewer"}, {"userId": 2, "userName": "Ningamma"}],
+            }
+        )
+        adapter = ZoomWebAdapter(_FakeWorker(page))
+        self.assertTrue(await adapter.set_mic_muted(False))
+        self.assertTrue(await adapter.set_mic_muted(True))
+        self.assertEqual(page.muted_calls, [False, True])
+
+        # 3. Immediate /skip and /submit during question (< 1.2s elapsed) are honored and not dropped
+        async def _noop(*a, **kw):
+            return {"msSinceSpeech": 0}
+
+        orch = InterviewOrchestrator(
+            tenant_id="12345",
+            username="Ningamma",
+            session_id="sess-cmd",
+            candidate_name="Ningamma",
+            meeting_url="https://zoom.us/j/123",
+            provider="zoom",
+            questions=[{"question_id": 1, "question": "Q1", "time_limit_sec": 60}],
+            config=BotWorkerSettings(),
+        )
+        orch.adapter = adapter
+        orch.worker.get_audio_status = _noop  # type: ignore[assignment]
+        orch.worker.start_live_pcm_stream = _noop  # type: ignore[assignment]
+        orch._check_face_presence = _noop  # type: ignore[assignment]
+        orch._check_identity = _noop  # type: ignore[assignment]
+
+        page.incoming_chats.append({"id": "c1", "sender": "Ningamma", "text": "/skip"})
+        import time as _time
+        out_skip = await orch._wait_question_outcome(0, orch.questions[0], _time.time())
+        self.assertEqual(out_skip, "skipped")
+
+        page.incoming_chats.append({"id": "c2", "sender": "Ningamma", "text": "/submit"})
+        out_submit = await orch._wait_question_outcome(0, orch.questions[0], _time.time())
+        self.assertEqual(out_submit, "submitted")
+
+        # 4. Admin talk-state unmutes Zoom mic & allows incoming Admin PCM; talk-state=False mutes & stops PCM
+        pushed_pcm: List[str] = []
+        intercom_flags: List[bool] = []
+        webrtc_sigs: List[Dict[str, Any]] = []
+
+        async def _rec_sig(sig):
+            webrtc_sigs.append(sig)
+            return {"ok": True}
+
+        async def _rec_pcm(b64, sample_rate=16000):
+            pushed_pcm.append(b64)
+            return True
+
+        async def _rec_ic_flag(flag):
+            intercom_flags.append(flag)
+
+        orch.worker.handle_webrtc_signal = _rec_sig  # type: ignore[assignment]
+        orch.worker.push_admin_talk_pcm = _rec_pcm  # type: ignore[assignment]
+        orch.worker.set_intercom_pcm_enabled = _rec_ic_flag  # type: ignore[assignment]
+
+        await orch.set_intercom_listeners_active(True)
+        self.assertEqual(intercom_flags, [True])
+
+        # Ignored when admin not talking
+        self.assertFalse(await orch.handle_admin_intercom_pcm(b"\x01\x02"))
+        await orch.handle_admin_webrtc_signal({"type": "talk-state", "talking": True})
+        self.assertTrue(await orch.handle_admin_intercom_pcm(b"\x03\x04"))
+        await orch.handle_admin_webrtc_signal({"type": "talk-state", "talking": False})
+        self.assertFalse(await orch.handle_admin_intercom_pcm(b"\x05\x06"))
+        self.assertEqual(len(pushed_pcm), 1)
+        self.assertEqual(page.muted_calls[-2:], [False, True])
 
 
 if __name__ == "__main__":

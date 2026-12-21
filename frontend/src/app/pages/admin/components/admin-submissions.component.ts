@@ -2,9 +2,12 @@ import { Component, ElementRef, HostListener, Input, OnChanges, SimpleChanges, i
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { VideoModalComponent } from './video-modal.component';
+import { AttemptPreviewModalComponent } from './attempt-preview-modal.component';
 import { ResetFilterButtonComponent } from './reset-filter-button.component';
 import { UiSelectComponent, UiSelectOption } from '../../../components/ui-select/ui-select.component';
+import { AdminService } from '../../../services/admin.service';
 import { AuthService } from '../../../services/auth.service';
+import { PdfGeneratorService } from '../../../services/pdf-generator.service';
 
 export interface AttemptSubmissionItem {
   session_id: string;
@@ -19,6 +22,10 @@ export interface AttemptSubmissionItem {
   termination_reason?: string;
   categories: string[];
   question_count: number;
+  total_questions?: number;
+  attempted_count?: number;
+  skipped_count?: number;
+  proctoring_count?: number;
   has_video: boolean;
   video_file: string;
   questions: any[];
@@ -27,7 +34,7 @@ export interface AttemptSubmissionItem {
 @Component({
   selector: 'app-admin-submissions',
   standalone: true,
-  imports: [CommonModule, FormsModule, VideoModalComponent, ResetFilterButtonComponent, UiSelectComponent],
+  imports: [CommonModule, FormsModule, VideoModalComponent, AttemptPreviewModalComponent, ResetFilterButtonComponent, UiSelectComponent],
   template: `
     <div class="panel">
       <div class="panel-top">
@@ -76,10 +83,16 @@ export interface AttemptSubmissionItem {
               <span class="badge muted" *ngIf="!isAttemptTerminated(s) && s.status === 'abandoned'">Abandoned</span>
               <span class="badge" *ngFor="let cat of s.categories.slice(0, 2)">{{ cat }}</span>
               <span class="badge muted" *ngIf="s.categories.length > 2">+{{ s.categories.length - 2 }}</span>
+              <span class="badge terminated" *ngIf="(s.proctoring_count || 0) > 0">⚠ {{ s.proctoring_count }} Proctor</span>
               <span class="badge" [class.vid]="s.has_video">{{ s.has_video ? '🎥 Video' : 'No video' }}</span>
             </div>
             <span class="sub-line">
-              {{ s.questions.length }} question{{ s.questions.length === 1 ? '' : 's' }} submitted
+              <ng-container *ngIf="s.total_questions; else basicSubCount">
+                {{ s.attempted_count ?? s.questions.length }}/{{ s.total_questions }} attempted &middot; {{ s.skipped_count ?? 0 }} skipped
+              </ng-container>
+              <ng-template #basicSubCount>
+                {{ s.questions.length }} question{{ s.questions.length === 1 ? '' : 's' }} submitted
+              </ng-template>
               <ng-container *ngIf="s.questions[0]?.question_text || s.questions[0]?.question">
                 &middot; {{ s.questions[0].question_text || s.questions[0].question }}
               </ng-container>
@@ -109,8 +122,31 @@ export interface AttemptSubmissionItem {
             <span class="meta-uname">(&#64;{{ att.username }})</span>
           </div>
           <div class="attempt-meta-pills">
-            <span class="meta-chip">{{ att.questions.length }} Question{{ att.questions.length === 1 ? '' : 's' }}</span>
+            <span class="meta-chip" *ngIf="att.total_questions; else subModalCount">
+              {{ att.attempted_count ?? att.questions.length }} / {{ att.total_questions }} Attempted &middot; {{ att.skipped_count ?? 0 }} Skipped
+            </span>
+            <ng-template #subModalCount>
+              <span class="meta-chip">{{ att.questions.length }} Question{{ att.questions.length === 1 ? '' : 's' }}</span>
+            </ng-template>
+            <span class="meta-chip is-flagged" *ngIf="(att.proctoring_count || 0) > 0">
+              ⚠ {{ att.proctoring_count }} Proctor Alert{{ att.proctoring_count === 1 ? '' : 's' }}
+            </span>
             <span class="meta-chip score" [ngClass]="getScoreGradeClass(att)">Score: {{ formatScorePercent(att.score) }}</span>
+            <button
+              type="button"
+              class="btn-sm"
+              (click)="openAttemptPreview(att)"
+            >
+              🔍 Preview &amp; Proctor Logs
+            </button>
+            <button
+              type="button"
+              class="btn-sm"
+              [disabled]="downloadingReport"
+              (click)="downloadAttemptReport(att)"
+            >
+              {{ downloadingReport ? 'Generating...' : '📄 Report PDF' }}
+            </button>
             <button
               type="button"
               class="btn-sm primary"
@@ -120,6 +156,9 @@ export interface AttemptSubmissionItem {
               ▶ Play Video
             </button>
           </div>
+        </div>
+        <div class="term-reason-banner" *ngIf="att.termination_reason">
+          <strong>Termination Reason:</strong> {{ att.termination_reason }}
         </div>
 
         <div class="qa-list">
@@ -171,6 +210,15 @@ export interface AttemptSubmissionItem {
     </div>
 
     <app-video-modal [open]="!!videoUrl" [videoUrl]="videoUrl" title="Submission Video Playback" (closed)="videoUrl = ''"></app-video-modal>
+
+    <app-attempt-preview-modal
+      [open]="previewOpen"
+      [username]="previewTarget?.username || ''"
+      [studentName]="previewTarget?.student_name || ''"
+      [sessionId]="previewTarget?.session_id || ''"
+      [attemptNumber]="previewTarget?.attempt_number || 1"
+      (closed)="previewOpen = false"
+    ></app-attempt-preview-modal>
   `,
   styles: [`
     .panel { background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: 14px; padding: 18px 20px; }
@@ -211,8 +259,9 @@ export interface AttemptSubmissionItem {
       &.score.is-excellent { background: rgba(16, 185, 129, 0.14); border-color: rgba(16, 185, 129, 0.35); color: #10b981; }
       &.score.is-pass { background: var(--accent-soft); border-color: rgba(59, 130, 246, 0.35); color: var(--accent-text); }
       &.score.is-warn { background: rgba(245, 158, 11, 0.14); border-color: rgba(245, 158, 11, 0.35); color: #f59e0b; }
-      &.score.is-flagged { background: rgba(239, 68, 68, 0.14); border-color: rgba(239, 68, 68, 0.35); color: var(--danger); }
+      &.score.is-flagged, &.is-flagged { background: rgba(239, 68, 68, 0.14); border-color: rgba(239, 68, 68, 0.35); color: var(--danger); }
     }
+    .term-reason-banner { padding: 8px 12px; border-radius: 8px; background: rgba(239, 68, 68, 0.12); border: 1px solid rgba(239, 68, 68, 0.35); color: var(--danger); font-size: 0.84rem; margin-bottom: 10px; flex-shrink: 0; }
     .qa-list { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; padding-right: 2px; }
     .qa-card { padding: 12px 14px; border-radius: 10px; background: var(--bg-primary); border: 1px solid var(--border-color); }
     .qa-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
@@ -229,6 +278,8 @@ export class AdminSubmissionsComponent implements OnChanges {
   @Input() examSettings: any = null;
   @Input() highlightTarget: { username: string; attempt_number?: number; session_id?: string } | null = null;
   private auth = inject(AuthService);
+  private adminService = inject(AdminService);
+  private pdfGenerator = inject(PdfGeneratorService);
   private hostEl = inject(ElementRef<HTMLElement>);
   search = '';
   filterStudent = '';
@@ -241,6 +292,9 @@ export class AdminSubmissionsComponent implements OnChanges {
   highlightedAttemptKey = '';
   selected: AttemptSubmissionItem | null = null;
   videoUrl = '';
+  previewOpen = false;
+  previewTarget: AttemptSubmissionItem | null = null;
+  downloadingReport = false;
 
   ngOnChanges(changes: SimpleChanges): void {
     if (changes['submissions']) {
@@ -337,6 +391,10 @@ export class AdminSubmissionsComponent implements OnChanges {
             ? [String(r.question_category || r.category)]
             : [],
         question_count: Number(r.question_count ?? r.questions.length),
+        total_questions: r.total_questions !== undefined ? Number(r.total_questions) : undefined,
+        attempted_count: r.attempted_count !== undefined ? Number(r.attempted_count) : undefined,
+        skipped_count: r.skipped_count !== undefined ? Number(r.skipped_count) : undefined,
+        proctoring_count: r.proctoring_count !== undefined ? Number(r.proctoring_count) : undefined,
         has_video: Boolean(r.has_video || r.video_file),
         video_file: String(r.video_file || ''),
         questions: r.questions,
@@ -439,6 +497,10 @@ export class AdminSubmissionsComponent implements OnChanges {
 
   @HostListener('document:keydown.escape')
   onEscapeKey(): void {
+    if (this.previewOpen) {
+      this.previewOpen = false;
+      return;
+    }
     if (this.videoUrl) {
       this.videoUrl = '';
       return;
@@ -536,5 +598,36 @@ export class AdminSubmissionsComponent implements OnChanges {
 
   playVideo(filePath: string): void {
     this.videoUrl = this.auth.mediaUrl(filePath);
+  }
+
+  openAttemptPreview(att: AttemptSubmissionItem): void {
+    this.previewTarget = att;
+    this.previewOpen = true;
+  }
+
+  async downloadAttemptReport(att: AttemptSubmissionItem): Promise<void> {
+    if (!att || this.downloadingReport) return;
+    this.downloadingReport = true;
+    try {
+      const details = await this.adminService.getAttemptDetails(att.username, att.session_id);
+      const sidShort = (att.session_id || 'default').substring(0, 8);
+      const suffix = `_Attempt${att.attempt_number}_${sidShort}`;
+      const ok = await this.pdfGenerator.generateFromAttemptDetails(
+        details,
+        {
+          student_name: att.student_name || att.username,
+          username: att.username,
+          score: att.score,
+          decision: att.decision || (att.is_terminated ? 'Needs Review' : 'Pending Evaluation'),
+        },
+        suffix,
+        false,
+      );
+      if (!ok) {
+        window.alert('No evaluation result, recorded responses, or proctoring logs found for this attempt yet.');
+      }
+    } finally {
+      this.downloadingReport = false;
+    }
   }
 }

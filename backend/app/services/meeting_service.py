@@ -1628,7 +1628,7 @@ async def sync_bot_pool_max_concurrent(max_concurrent: int) -> bool:
         async with httpx.AsyncClient(timeout=4.0) as client:
             resp = await client.post(
                 url,
-                json={"max_concurrent": max(1, min(50, int(max_concurrent)))},
+                json={"max_concurrent": max(1, min(5000, int(max_concurrent)))},
                 headers={"X-Bot-Secret": bot_internal_secret()},
             )
         return resp.status_code < 400

@@ -235,9 +235,24 @@ export class PdfGeneratorService {
     doc.text(`Evaluated On: ${evDate}`, W - M, y, { align: 'right' });
 
     y += 5;
+    const summaryCounts = result?.attempt_summary;
+    const attemptedCnt = summaryCounts?.attempted_count ?? questions.filter((q: any) => !q?.skipped && String(q?.answer || '').trim()).length;
+    const totalCnt = summaryCounts?.total_questions ?? questions.length;
+    const skippedCnt = summaryCounts?.skipped_count ?? Math.max(0, totalCnt - attemptedCnt);
+    if (totalCnt > 0) {
+      doc.setFontSize(8.5); doc.setFont('helvetica', 'bold'); doc.setTextColor('#374151');
+      doc.text(`Questions Attempted: ${attemptedCnt} / ${totalCnt}   |   Skipped / Unanswered: ${skippedCnt}`, M, y);
+    }
     doc.setFontSize(8); doc.setFont('helvetica', 'italic'); doc.setTextColor('#6b7280');
     doc.text(`This is an AI generated interview evaluation report`, W - M, y, { align: 'right' });
     y += 6;
+    const termReason = String(result?.termination_reason || result?.session?.termination_reason || '').trim();
+    if (termReason) {
+      doc.setFontSize(8.5); doc.setFont('helvetica', 'bold'); doc.setTextColor('#dc2626');
+      const termLines = doc.splitTextToSize(`Termination Reason: ${termReason}`, W - M * 2);
+      doc.text(termLines, M, y);
+      y += termLines.length * 4.5 + 1;
+    }
     divider();
 
     // ── Overall Performance (HEXAGONAL GRID) ──────────────────────────
@@ -461,7 +476,8 @@ export class PdfGeneratorService {
 
     const eventDisplayMap: Record<string, string> = {
       'multiple_faces_detected': 'Multiple Faces detected',
-      'multiple_speakers_detected': 'Multiple voice detected',
+      'multiple_speakers_detected': 'Multiple Speakers / Voices detected',
+      'voice_mismatch': 'Different Speaker (Voice Mismatch) detected',
       'no_face_detected': 'Face Missing from Screen',
       'face_mismatch': 'Identity Mismatch detected',
       'eye_contact_violation': 'Eye Contact Violation detected',
@@ -481,7 +497,7 @@ export class PdfGeneratorService {
 
     const formatEventName = (raw: string): string => {
       const norm = String(raw || '').replace(/\s*\(WebSocket\)\s*/gi, '').trim().toLowerCase();
-      if (!norm || norm === 'voice_mismatch') return '';
+      if (!norm) return '';
       return eventDisplayMap[norm] || norm.replace(/_/g, ' ').replace(/\b\w/g, (c: string) => c.toUpperCase());
     };
 
@@ -497,10 +513,8 @@ export class PdfGeneratorService {
 
     if (groupedEvents && groupedEvents.length > 0) {
       groupedEvents.forEach((ev: any) => {
-        if (!ev.display?.toLowerCase().includes('voice mismatch')) {
-          const display = ev.display || formatEventName(ev.event || '') || ev.event;
-          if (display) tempViolations[display] = ev.count;
-        }
+        const display = ev.display || formatEventName(ev.event || '') || ev.event;
+        if (display) tempViolations[display] = ev.count;
       });
     }
     else if (ba.violations && Object.keys(ba.violations).length > 0) {
@@ -927,5 +941,90 @@ export class PdfGeneratorService {
       filenameSuffix,
       sendEmail,
     );
+  }
+
+  /**
+   * Build and download an Admin PDF Report directly from `/admin/attempts/{username}/{sessionId}` payload,
+   * safely falling back to recorded answers + proctoring logs even while AI evaluation is pending or incomplete.
+   */
+  async generateFromAttemptDetails(
+    details: any,
+    candidateMeta: {
+      student_name?: string;
+      username?: string;
+      email?: string;
+      score?: number | null;
+      decision?: string;
+    },
+    filenameSuffix: string = '',
+    sendEmail: boolean = false,
+  ): Promise<boolean> {
+    if (!details) return false;
+    const rawResult = details.result;
+    const hasCompletedEval = Boolean(
+      rawResult &&
+      (rawResult.done || String(rawResult.status || '').toLowerCase() === 'done') &&
+      rawResult.final_result
+    );
+
+    const overviewRows: any[] = details.questions_overview?.length
+      ? details.questions_overview
+      : (rawResult?.questions?.length ? rawResult.questions : (details.submissions || []));
+
+    if (!hasCompletedEval && !overviewRows.length && !(details.proctoring?.length)) {
+      return false;
+    }
+
+    const mappedQuestions = overviewRows.map((q: any, idx: number) => ({
+      ...q,
+      id: q.question_id ?? q.id ?? idx + 1,
+      question: q.question_text || q.question || '',
+      answer: q.answer || (q.skipped ? '[Skipped / Not answered]' : ''),
+      score: q.score ?? 0,
+      scores: q.scores || { correctness: 0, completeness: 0, clarity: 0 },
+      feedback: q.feedback || (q.skipped ? 'Question was skipped or not answered before session ended.' : 'Evaluation pending or requires review.'),
+    }));
+
+    const summaryCounts = details.attempt_summary || null;
+    const termReason = String(details.session?.termination_reason || '').trim();
+    const baseScore = candidateMeta.score ?? 0;
+
+    const payload = hasCompletedEval
+      ? {
+          ...rawResult,
+          student_name: rawResult.student_name || candidateMeta.student_name || candidateMeta.username || 'Student',
+          username: rawResult.username || candidateMeta.username || '',
+          email: rawResult.email || candidateMeta.email || '',
+          questions: mappedQuestions.length ? mappedQuestions : (rawResult.questions || []),
+          behavior_analysis: rawResult.behavior_analysis || details.behavior_analysis,
+          proctoring_logs: details.proctoring || rawResult.proctoring_logs || [],
+          attempt_summary: summaryCounts,
+          session: details.session,
+          termination_reason: termReason,
+        }
+      : {
+          student_name: candidateMeta.student_name || candidateMeta.username || 'Student',
+          username: candidateMeta.username || '',
+          email: candidateMeta.email || '',
+          evaluated_at: details.session?.ended_at || details.session?.started_at || null,
+          final_result: {
+            adjusted_score: baseScore,
+            raw_score: baseScore,
+            decision: candidateMeta.decision || (termReason ? 'Needs Review' : 'Pending Evaluation'),
+            summary:
+              (rawResult?.status === 'processing' || rawResult?.status === 'queued'
+                ? 'AI evaluation is still in progress. Recorded answers, attempted/skipped counts, and proctoring logs are included below.'
+                : 'Automatic AI evaluation did not finish for this session. Recorded answers, attempted/skipped counts, and proctoring logs are included below.'),
+          },
+          questions: mappedQuestions,
+          behavior_analysis: details.behavior_analysis,
+          proctoring_logs: details.proctoring || [],
+          attempt_summary: summaryCounts,
+          session: details.session,
+          termination_reason: termReason,
+        };
+
+    await this.generateFromResult(payload, filenameSuffix, sendEmail);
+    return true;
   }
 }

@@ -439,7 +439,7 @@ class TestSuperAdminPortal(unittest.TestCase):
                 json={
                     "org_name": "Acme Industries",
                     "org_type": "institute",
-                    "max_concurrent_bots": 10,
+                    "max_concurrent_bots": 5,
                     "admin_name": "HR Director",
                     "admin_email": "director@acme.com",
                 },
@@ -447,7 +447,7 @@ class TestSuperAdminPortal(unittest.TestCase):
             )
             self.assertEqual(edit_res.status_code, 200)
             self.assertEqual(edit_res.json()["tenant"]["org_name"], "Acme Industries")
-            self.assertEqual(edit_res.json()["tenant"]["max_concurrent_bots"], 10)
+            self.assertEqual(edit_res.json()["tenant"]["max_concurrent_bots"], 5)
             self.assertEqual(edit_res.json()["tenant"]["admin_name"], "HR Director")
 
             stop_mock = AsyncMock(return_value=True)
@@ -1420,6 +1420,161 @@ class TestSuperAdminPortal(unittest.TestCase):
                     self.assertEqual(self._login("acme_adm", "admPass123", tenant_id="acme").json()["admin_photo_path"], "")
             finally:
                 object.__setattr__(super_admin_routes.settings, "uploads_dir", orig_uploads_dir)
+
+    def test_strict_bot_pool_quota_across_tenants_settings_and_reactivation(self) -> None:
+        self.db.platform_settings.insert_one(
+            {"_id": "global", "bot_max_concurrent": 5, "bot_quota_mode": "strict"}
+        )
+
+        with (
+            patch.object(auth_deps, "get_db", return_value=self.db),
+            patch.object(auth_routes, "get_db", return_value=self.db),
+            patch.object(super_admin_routes, "get_db", return_value=self.db),
+            patch.object(platform_settings, "get_db", return_value=self.db),
+            patch.object(platform_settings, "_write_env_keys"),
+            patch.object(platform_settings, "_write_raw_env"),
+        ):
+            sa_tok = self._login("superadmin", "superpass123").json()["access_token"]
+            sa_hdr = {"Authorization": f"Bearer {sa_tok}", "user-agent": "test-agent"}
+
+            def _create_payload(tid: str, bots: int) -> Dict[str, Any]:
+                return {
+                    "tenant_id": tid,
+                    "org_name": f"{tid.upper()} Org",
+                    "org_type": "company",
+                    "admin_username": f"{tid}_adm",
+                    "admin_name": f"{tid} Admin",
+                    "admin_email": f"{tid}@example.com",
+                    "admin_password": "password1",
+                    "max_concurrent_bots": bots,
+                }
+
+            # 1. Create Org A with 3 of 5 bots -> OK (remaining 2)
+            r_a = self.client.post("/api/super-admin/tenants", json=_create_payload("orga", 3), headers=sa_hdr)
+            self.assertEqual(r_a.status_code, 201)
+
+            # 2. Creating Org B with 4 bots exceeds pool of 5 -> 409 Conflict
+            r_b_over = self.client.post("/api/super-admin/tenants", json=_create_payload("orgb", 4), headers=sa_hdr)
+            self.assertEqual(r_b_over.status_code, 409)
+            self.assertIn("2 bot(s) remaining", r_b_over.json()["detail"])
+
+            # 3. Creating Org B with 2 bots fits exactly (3 + 2 = 5) -> 201
+            r_b_ok = self.client.post("/api/super-admin/tenants", json=_create_payload("orgb", 2), headers=sa_hdr)
+            self.assertEqual(r_b_ok.status_code, 201)
+
+            # 4. Reducing global bot_max_concurrent below allotted sum (5) in strict mode -> 409 Conflict
+            r_set_low = self.client.put(
+                "/api/super-admin/settings",
+                json={"bot_max_concurrent": 4, "bot_quota_mode": "strict"},
+                headers=sa_hdr,
+            )
+            self.assertEqual(r_set_low.status_code, 409)
+            self.assertIn("currently have 5 allotted", r_set_low.json()["detail"])
+
+            # 5. Raising global bot_max_concurrent to 10 in strict mode succeeds and allows Org B -> 6 bots (3 + 6 = 9)
+            with patch("app.services.meeting_service.sync_bot_pool_max_concurrent", AsyncMock(return_value=True)):
+                r_set_hi = self.client.put(
+                    "/api/super-admin/settings",
+                    json={"bot_max_concurrent": 10, "bot_quota_mode": "strict"},
+                    headers=sa_hdr,
+                )
+            self.assertEqual(r_set_hi.status_code, 200)
+
+            r_b_up = self.client.patch("/api/super-admin/tenants/orgb", json={"max_concurrent_bots": 6}, headers=sa_hdr)
+            self.assertEqual(r_b_up.status_code, 200)
+
+            # 6. Deactivate Org B -> frees 6 slots; create Org C (5 bots -> 3 + 5 = 8 <= 10); reactivate Org B (8 + 6 = 14 > 10) -> 409
+            r_b_off = self.client.patch("/api/super-admin/tenants/orgb", json={"is_active": False}, headers=sa_hdr)
+            self.assertEqual(r_b_off.status_code, 200)
+            r_c_ok = self.client.post("/api/super-admin/tenants", json=_create_payload("orgc", 5), headers=sa_hdr)
+            self.assertEqual(r_c_ok.status_code, 201)
+            r_b_re = self.client.patch("/api/super-admin/tenants/orgb", json={"is_active": True}, headers=sa_hdr)
+            self.assertEqual(r_b_re.status_code, 409)
+
+            # 7. Verify summary reports exact strict mode & allotted/remaining counts
+            with patch.object(super_admin_routes.httpx, "AsyncClient") as mock_client:
+                mock_client.return_value.__aenter__.return_value.get = AsyncMock(side_effect=RuntimeError("offline"))
+                sum_res = self.client.get("/api/super-admin/bots/summary", headers=sa_hdr)
+            self.assertEqual(sum_res.status_code, 200)
+            sdata = sum_res.json()
+            self.assertEqual(sdata["quota_mode"], "strict")
+            self.assertEqual(sdata["total_allotted_bots"], 8)
+            self.assertEqual(sdata["remaining_allotted_bots"], 2)
+            self.assertEqual(sdata["over_allotted_bots"], 0)
+
+    def test_shared_bot_pool_quota_default_mode_switch_and_5000_ceiling(self) -> None:
+        self.db.platform_settings.insert_one({"_id": "global", "bot_max_concurrent": 5})
+
+        with (
+            patch.object(auth_deps, "get_db", return_value=self.db),
+            patch.object(auth_routes, "get_db", return_value=self.db),
+            patch.object(super_admin_routes, "get_db", return_value=self.db),
+            patch.object(platform_settings, "get_db", return_value=self.db),
+            patch.object(platform_settings, "_write_env_keys"),
+            patch.object(platform_settings, "_write_raw_env"),
+        ):
+            sa_tok = self._login("superadmin", "superpass123").json()["access_token"]
+            sa_hdr = {"Authorization": f"Bearer {sa_tok}", "user-agent": "test-agent"}
+
+            def _create_payload(tid: str, bots: int) -> Dict[str, Any]:
+                return {
+                    "tenant_id": tid,
+                    "org_name": f"{tid.upper()} Org",
+                    "org_type": "company",
+                    "admin_username": f"{tid}_adm",
+                    "admin_name": f"{tid} Admin",
+                    "admin_email": f"{tid}@example.com",
+                    "admin_password": "password1",
+                    "max_concurrent_bots": bots,
+                }
+
+            # 1. Default mode is "shared": two active orgs can over-subscribe global pool (4 + 4 = 8 > 5)
+            r_a = self.client.post("/api/super-admin/tenants", json=_create_payload("orga", 4), headers=sa_hdr)
+            self.assertEqual(r_a.status_code, 201)
+            r_b = self.client.post("/api/super-admin/tenants", json=_create_payload("orgb", 4), headers=sa_hdr)
+            self.assertEqual(r_b.status_code, 201)
+
+            # 2. Single org still cannot exceed Global Pool (6 > 5) even in shared mode -> 409
+            r_single_over = self.client.post("/api/super-admin/tenants", json=_create_payload("orgc", 6), headers=sa_hdr)
+            self.assertEqual(r_single_over.status_code, 409)
+
+            with patch.object(super_admin_routes.httpx, "AsyncClient") as mock_client:
+                mock_client.return_value.__aenter__.return_value.get = AsyncMock(side_effect=RuntimeError("offline"))
+                sum_res = self.client.get("/api/super-admin/bots/summary", headers=sa_hdr)
+            self.assertEqual(sum_res.status_code, 200)
+            sdata = sum_res.json()
+            self.assertEqual(sdata["quota_mode"], "shared")
+            self.assertEqual(sdata["total_allotted_bots"], 8)
+            self.assertEqual(sdata["over_allotted_bots"], 3)
+            self.assertEqual(sdata["remaining_allotted_bots"], 0)
+
+            # 3. Switching from shared -> strict while over-subscribed (8 > 5) -> 409 Conflict
+            r_switch_fail = self.client.put(
+                "/api/super-admin/settings",
+                json={"bot_max_concurrent": 5, "bot_quota_mode": "strict"},
+                headers=sa_hdr,
+            )
+            self.assertEqual(r_switch_fail.status_code, 409)
+
+            # 4. Raising Global Pool above 50 (e.g. 250) works up to 5000 ceiling & allows large org allotment (120)
+            with patch("app.services.meeting_service.sync_bot_pool_max_concurrent", AsyncMock(return_value=True)):
+                r_hi = self.client.put(
+                    "/api/super-admin/settings",
+                    json={"bot_max_concurrent": 250, "bot_quota_mode": "shared"},
+                    headers=sa_hdr,
+                )
+            self.assertEqual(r_hi.status_code, 200)
+            r_c = self.client.post("/api/super-admin/tenants", json=_create_payload("orgc", 120), headers=sa_hdr)
+            self.assertEqual(r_c.status_code, 201)
+
+            # 5. Now sum is 128 <= 250, so switching to strict succeeds
+            with patch("app.services.meeting_service.sync_bot_pool_max_concurrent", AsyncMock(return_value=True)):
+                r_switch_ok = self.client.put(
+                    "/api/super-admin/settings",
+                    json={"bot_max_concurrent": 250, "bot_quota_mode": "strict"},
+                    headers=sa_hdr,
+                )
+            self.assertEqual(r_switch_ok.status_code, 200)
 
 
 if __name__ == "__main__":

@@ -418,21 +418,38 @@ class TeamsWebAdapter(BasePlatformAdapter):
             [
                 '#chat-button',
                 'button[data-tid="chat-button"]',
+                'button[aria-label*="Chat" i]',
                 '#roster-button',
                 'button[data-tid="roster-button"]',
                 '#share-button',
                 'button[data-tid="share-button"]',
+                '#mic-button',
+                'button[data-tid="microphone-button"]',
+                '#hangup-button',
+                'button[data-tid="hangup-main-btn"]',
+                'button[aria-label*="Leave" i]',
             ],
             timeout_ms=700,
         )
 
+    async def is_chat_open(self) -> bool:
+        try:
+            return bool(await self.page.evaluate("""() => {
+                const i = document.querySelector(
+                    'div[contenteditable="true"][data-tid="ckeditor"], div[contenteditable="true"][role="textbox"], textarea[placeholder*="Type a message" i], [data-testid="chat-input"]'
+                );
+                return Boolean(i && i.offsetParent !== null);
+            }"""))
+        except Exception:
+            return False
+
     async def open_chat(self) -> bool:
-        if await self._any_visible(['div[contenteditable="true"][data-tid="ckeditor"]', 'div[contenteditable="true"][role="textbox"]', '[data-testid="chat-input"]'], timeout_ms=600):
+        if await self.is_chat_open():
             return True
         ok = await self._click_first(['#chat-button', 'button[data-tid="chat-button"]', 'button[aria-label*="Chat" i]'], timeout_ms=2500)
         if ok:
             await asyncio.sleep(0.8)
-        return ok
+        return await self.is_chat_open() or ok
 
     async def send_chat(self, text: str) -> bool:
         await self.open_chat()
@@ -444,13 +461,29 @@ class TeamsWebAdapter(BasePlatformAdapter):
 
     async def read_new_messages(self) -> List[ChatMessage]:
         try:
+            if not await self.is_chat_open():
+                now_ts = asyncio.get_running_loop().time()
+                last_try = float(getattr(self, "_last_open_chat_try", 0.0) or 0.0)
+                if now_ts - last_try >= 3.0:
+                    self._last_open_chat_try = now_ts
+                    await self.open_chat()
+
             raw_items = await self.page.evaluate("""() => {
                 const out = [];
                 document.querySelectorAll('[data-tid="chat-pane-message"], [data-tid="chat-pane-item"], [data-testid="chat-message"]').forEach((node) => {
                     const s = node.querySelector('[data-tid="message-author-name"], [data-testid="chat-sender"]');
-                    const b = node.querySelector('[data-tid="messageBodyContent"], [data-testid="chat-text"]');
-                    const text = (b ? b.innerText : node.innerText || "").trim();
-                    if (text) out.push({ id: node.getAttribute("data-mid") || node.id || "", sender: (s ? s.innerText : "").trim(), text });
+                    const sender = (s ? s.innerText : "").trim();
+                    const b = node.querySelector('[data-tid="messageBodyContent"], [data-testid="chat-text"], [id^="content-"], [dir="auto"]:not([data-tid="message-author-name"]):not([data-testid="chat-sender"]), [class*="message-content"], [class*="text-content"]');
+                    let text = (b ? b.innerText : "").trim();
+                    if (!text) {
+                        const clone = node.cloneNode(true);
+                        clone.querySelectorAll('[data-tid="message-author-name"], [data-testid="chat-sender"], time, [class*="time" i], [class*="timestamp" i], [class*="header" i]').forEach((el) => el.remove());
+                        const rawLines = String(clone.innerText || "").split("\\n").map((x) => x.trim()).filter(Boolean);
+                        text = (rawLines.length ? rawLines[rawLines.length - 1] : "").trim();
+                    }
+                    if (!text) return;
+                    if (!node.dataset.botMid) { window.__botSeq = (window.__botSeq || 0) + 1; node.dataset.botMid = "tm_" + window.__botSeq; }
+                    out.push({ id: node.getAttribute("data-mid") || node.id || node.dataset.botMid, sender, text });
                 });
                 return out;
             }""")

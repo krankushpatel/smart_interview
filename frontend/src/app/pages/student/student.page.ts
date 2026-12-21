@@ -875,12 +875,16 @@ export class StudentPage implements OnInit, OnDestroy {
         throw innerErr;
       }
     } catch (e: any) {
-      const detail = String(e?.error?.detail || 'Could not start exam.');
+      const detail = String(e?.error?.detail || '');
       if (e?.status === 409 && /missed|10-minute|another interview scheduled/i.test(detail)) {
         await this.loadStatus();
         return;
       }
-      this.mediaErr = detail;
+      if (Number(e?.status || 0) >= 500 || /\b(bot|docker|container|npipe|http 5|503|502)\b/i.test(detail)) {
+        this.mediaErr = 'Server is currently busy. Please try again in a moment, or kindly contact your company/institution.';
+        return;
+      }
+      this.mediaErr = detail || 'Server is currently busy. Please try again shortly, or kindly contact your company/institution.';
     } finally {
       this.busy = false;
     }

@@ -34,8 +34,8 @@ class PlatformSettingsPayload(BaseModel):
     # AI & STT
     gemini_model: str = Field(default=settings.gemini_model, max_length=80)
     gemini_model_fallback: str = Field(default=settings.gemini_model_fallback, max_length=80)
-    openrouter_model: str = Field(default="meta-llama/llama-3.3-70b-instruct:free", max_length=120)
-    openrouter_model_fallback: str = Field(default="google/gemma-3-27b-it:free", max_length=120)
+    openrouter_model: str = Field(default="nvidia/nemotron-3.5-lightning:free", max_length=120)
+    openrouter_model_fallback: str = Field(default="nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free", max_length=120)
     stt_provider: Literal["deepgram", "whisper"] = "deepgram"
     deepgram_model: Literal["nova-3", "nova-2"] = "nova-3"
     deepgram_language: str = Field(default=settings.deepgram_language, min_length=2, max_length=16)
@@ -43,7 +43,8 @@ class PlatformSettingsPayload(BaseModel):
     # Bot Worker Pool
     bot_name: str = Field(default="AI Interviewer", min_length=2, max_length=60)
     bot_provider: Literal["self_hosted"] = "self_hosted"
-    bot_max_concurrent: int = Field(default=5, ge=1, le=50)
+    bot_max_concurrent: int = Field(default=5, ge=1, le=5000)
+    bot_quota_mode: Literal["shared", "strict"] = "shared"
     bot_headless: bool = True
     bot_silence_timeout_sec: int = Field(default=25, ge=5, le=180)
     bot_warn_before_sec: int = Field(default=60, ge=10, le=300)
@@ -545,7 +546,8 @@ def get_env_defaults() -> Dict[str, Any]:
     return PlatformSettingsPayload(
         stt_provider="whisper" if settings.stt_provider == "whisper" else "deepgram",
         deepgram_model="nova-2" if settings.deepgram_model == "nova-2" else "nova-3",
-        bot_max_concurrent=_env_int("BOT_MAX_CONCURRENT", 5, 1, 50),
+        bot_max_concurrent=_env_int("BOT_MAX_CONCURRENT", 5, 1, 5000),
+        bot_quota_mode="strict" if os.getenv("BOT_QUOTA_MODE", "shared").strip().lower() == "strict" else "shared",
         zoom_bot_join_as_host=_env_bool("ZOOM_BOT_JOIN_AS_HOST", False),
         zoom_max_concurrent_per_host=_env_int("ZOOM_MAX_CONCURRENT_PER_HOST", 1, 1, 50),
         zoom_max_auto_hosts=_env_int("ZOOM_MAX_AUTO_HOSTS", 500, 1, 5000),
@@ -675,6 +677,7 @@ def save_platform_settings(payload: PlatformSettingsPayload, updated_by: str) ->
     _write_raw_env(
         {
             "BOT_MAX_CONCURRENT": str(int(data.get("bot_max_concurrent") or 5)),
+            "BOT_QUOTA_MODE": "strict" if str(data.get("bot_quota_mode") or "shared").strip().lower() == "strict" else "shared",
             "ZOOM_BOT_JOIN_AS_HOST": "true" if data.get("zoom_bot_join_as_host") else "false",
             "ZOOM_MAX_CONCURRENT_PER_HOST": str(int(data.get("zoom_max_concurrent_per_host") or 1)),
             "ZOOM_MAX_AUTO_HOSTS": str(int(data.get("zoom_max_auto_hosts") or 500)),

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import re
 import sys
 import unittest
 from datetime import date, datetime, timedelta, timezone
@@ -830,6 +831,63 @@ class TestStudentSelfSchedulingAndEvaluations(unittest.TestCase):
             )
             self.assertEqual(dup_cnt, 0)
             self.assertEqual(len(sent_mails), 1)
+
+    def test_launch_unavailable_shows_server_busy_without_bot_leaks(self) -> None:
+        app = FastAPI()
+        app.include_router(meeting_routes.router, prefix="/meetings")
+
+        now_utc = datetime.now(timezone.utc)
+        start_iso = (now_utc - timedelta(minutes=2)).isoformat()
+        end_iso = (now_utc + timedelta(minutes=38)).isoformat()
+        self.db.timetables.insert_one(
+            {
+                "tenant_id": self.tid,
+                "target_id": "alice",
+                "start_time": start_iso,
+                "end_time": end_iso,
+                "conferencing_provider": "zoom",
+                "meeting_link": "https://zoom.us/j/1234567890",
+                "is_active": True,
+                "booked_by": "student",
+                "slot_status": "active",
+            }
+        )
+        nonce = "testnonce"
+        self.db.users.update_one(
+            {"tenant_id": self.tid, "username": "alice"},
+            {"$set": {"voice_pass_nonce": nonce, "voice_registered": True}},
+        )
+        self.db.tenants.update_one(
+            {"tenant_id": self.tid},
+            {"$set": {"max_concurrent_bots": 3}},
+            upsert=True,
+        )
+        vpass = meeting_service.sign_voice_pass_token(self.tid, "alice", nonce)
+        raw_docker_err = 'Bot worker returned HTTP 503: {"detail":"Failed to launch bot container: failed to connect to the docker API at npipe:////./pipe/dockerDesktopLinuxEngine"}'
+        mock_launch = AsyncMock(return_value={"dispatched": False, "error": raw_docker_err})
+
+        with (
+            patch.object(meeting_routes, "get_db", return_value=self.db),
+            patch.object(
+                meeting_routes,
+                "launch_bot_worker_session",
+                new=mock_launch,
+            ),
+        ):
+            client = TestClient(app)
+            res = client.get(f"/meetings/launch?tenant_id={self.tid}&username=alice&voice_pass={vpass}")
+        self.assertEqual(mock_launch.await_args.args[0]["tenant_max_concurrent"], 3)
+        self.assertEqual(res.status_code, 503)
+        html_out = res.text
+        visible_html = re.sub(r"<style>.*?</style>", "", html_out, flags=re.S | re.I)
+        self.assertIn("Server is currently busy", visible_html)
+        self.assertIn("kindly contact your company/institution", visible_html)
+        self.assertNotRegex(visible_html.lower(), r"\bbot\b")
+        for forbidden in ("bot worker", "bot container", "docker", "container", "npipe", "503"):
+            self.assertNotIn(forbidden, visible_html.lower())
+        # Internal admin/log diagnostic remains intact in db.live_exams
+        live_row = self.db.live_exams.find_one({"tenant_id": self.tid, "username": "alice"})
+        self.assertIn("docker", str((live_row or {}).get("bot_error") or "").lower())
 
 
 if __name__ == "__main__":

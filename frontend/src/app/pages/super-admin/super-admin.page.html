@@ -297,6 +297,28 @@
         </button>
       </div>
 
+      <div class="secrets-bar" style="margin-bottom: 12px;">
+        <span class="secret-pill" [class.ok]="botQuotaMode === 'shared'">
+          Mode: {{ botQuotaMode === 'shared' ? 'Shared Pool' : 'Strict Quota' }}
+        </span>
+        <span class="secret-pill ok">Global Bot Pool: {{ globalPoolMaxBots }}</span>
+        <span class="secret-pill" [class.ok]="!isPoolOverAllotted" [class.warn]="isPoolOverAllotted && botQuotaMode === 'shared'">
+          Allotted (Active Orgs): {{ activeAllottedBotsTotal }}
+        </span>
+        <span class="secret-pill" [class.ok]="remainingPoolBots > 0 && !isPoolOverAllotted" [class.warn]="isPoolOverAllotted">
+          {{ isPoolOverAllotted ? ('Over-Subscribed By: ' + overSubscribedBots) : ('Remaining Pool Capacity: ' + remainingPoolBots) }}
+        </span>
+        <span class="secret-pill" [class.ok]="botSummary.worker_online">
+          Live Bots: {{ botSummary.active_bots }} ({{ botSummary.worker_online ? 'Worker Online' : 'Worker Offline' }})
+        </span>
+      </div>
+      <div class="msg-warn" *ngIf="isPoolOverAllotted && botQuotaMode === 'shared'" style="margin-bottom: 12px;">
+        Shared Pool Advisory: Active organizations allot <strong>{{ activeAllottedBotsTotal }}</strong> bots across a Global Pool of <strong>{{ globalPoolMaxBots }}</strong> (+{{ overSubscribedBots }} over-subscribed). Staggered schedules and Chrome (Web Portal) interviews share capacity seamlessly; if simultaneous Zoom/Meet/Teams demand reaches <strong>{{ globalPoolMaxBots }}</strong>, excess launches wait until a live bot finishes.
+      </div>
+      <div class="msg-err" *ngIf="isPoolOverAllotted && botQuotaMode === 'strict'" style="margin-bottom: 12px;">
+        Active organizations currently allot <strong>{{ activeAllottedBotsTotal }}</strong> bots, which exceeds Global Max Concurrent Bots (<strong>{{ globalPoolMaxBots }}</strong>). Increase Global Max Concurrent Bots in Settings, switch to Shared Pool mode, or reduce organization allotments.
+      </div>
+
       <div class="msg-ok" *ngIf="tenantActionMsg">{{ tenantActionMsg }}</div>
       <div class="msg-err" *ngIf="tenantActionErr">{{ tenantActionErr }}</div>
 
@@ -634,11 +656,11 @@
               </div>
               <div class="field">
                 <label>Primary Gemini Model</label>
-                <input type="text" [(ngModel)]="platformSettings.gemini_model" placeholder="e.g. gemini-2.5-flash" />
+                <input type="text" [(ngModel)]="platformSettings.gemini_model" placeholder="e.g. gemini-3.5-flash-lite" />
               </div>
               <div class="field">
                 <label>Fallback Gemini Model</label>
-                <input type="text" [(ngModel)]="platformSettings.gemini_model_fallback" placeholder="Optional (e.g. gemini-2.0-flash)" />
+                <input type="text" [(ngModel)]="platformSettings.gemini_model_fallback" placeholder="Optional (e.g. gemini-3.1-flash-lite)" />
               </div>
 
               <!-- Row 2: Deepgram / STT -->
@@ -724,11 +746,11 @@
               </div>
               <div class="field">
                 <label>OpenRouter Model</label>
-                <input type="text" [(ngModel)]="platformSettings.openrouter_model" placeholder="meta-llama/llama-3.3-70b-instruct:free" />
+                <input type="text" [(ngModel)]="platformSettings.openrouter_model" placeholder="nvidia/nemotron-3.5-lightning:free" />
               </div>
               <div class="field">
                 <label>OpenRouter Fallback Model</label>
-                <input type="text" [(ngModel)]="platformSettings.openrouter_model_fallback" placeholder="google/gemma-3-27b-it:free" />
+                <input type="text" [(ngModel)]="platformSettings.openrouter_model_fallback" placeholder="nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free" />
               </div>
 
               <!-- Custom Added Providers -->
@@ -1288,7 +1310,21 @@
               </div>
               <div class="field">
                 <label>Max Concurrent Bots</label>
-                <app-ui-number-input surface="secondary" [min]="1" [max]="50" [(ngModel)]="platformSettings.bot_max_concurrent"></app-ui-number-input>
+                <app-ui-number-input surface="secondary" [min]="1" [max]="5000" [(ngModel)]="platformSettings.bot_max_concurrent"></app-ui-number-input>
+                <small style="color: var(--text-muted); font-size: 0.76rem;">
+                  Hardware ceiling across all organizations (1–5000). Currently allotted across active organizations: {{ activeAllottedBotsTotal }} bot(s).
+                </small>
+              </div>
+              <div class="field">
+                <label>Bot Pool Allocation Mode</label>
+                <app-ui-select [(ngModel)]="platformSettings.bot_quota_mode" [options]="botQuotaModeOptions"></app-ui-select>
+                <small style="color: var(--text-muted); font-size: 0.76rem;">
+                  {{
+                    platformSettings.bot_quota_mode === 'strict'
+                      ? 'Strict Quota blocks active org allotments whose sum exceeds Global Max Concurrent Bots.'
+                      : 'Shared Pool allows staggered orgs to exceed Global Pool sum while still enforcing per-org & global live limits.'
+                  }}
+                </small>
               </div>
               <div class="field">
                 <label>Silence Timeout (seconds)</label>
@@ -1585,11 +1621,20 @@
             <app-ui-number-input
               [compact]="true"
               [min]="1"
-              [max]="50"
+              [max]="5000"
               (focusout)="markCreateTouched('bots')"
-              [invalid]="isCreateTouched('bots') && isCreateBotsInvalid"
+              [invalid]="(isCreateTouched('bots') && isCreateBotsInvalid) || isCreateSingleOverGlobal || isCreateBotsOverPool"
               [(ngModel)]="maxConcurrentBots"
             ></app-ui-number-input>
+            <small [style.color]="(isCreateSingleOverGlobal || isCreateBotsOverPool) ? 'var(--danger)' : 'var(--text-muted)'" style="font-size: 0.75rem;">
+              {{
+                botQuotaMode === 'shared'
+                  ? 'Shared Pool mode: up to ' + globalPoolMaxBots + ' bot(s) per org (' + activeAllottedBotsTotal + ' total allotted across active orgs).'
+                  : (createRemainingBots === 0
+                      ? 'Strict Quota: no remaining bots in Global Pool (' + activeAllottedBotsTotal + '/' + globalPoolMaxBots + ' allotted).'
+                      : 'Strict Quota remaining pool capacity: ' + createRemainingBots + ' / ' + globalPoolMaxBots + ' bot(s)')
+              }}
+            </small>
           </div>
           <div class="field">
             <label>Admin Username <span class="req-star" aria-hidden="true">*</span></label>
@@ -1734,11 +1779,20 @@
             <app-ui-number-input
               [compact]="true"
               [min]="1"
-              [max]="50"
+              [max]="5000"
               (focusout)="markEditTouched('bots')"
-              [invalid]="isEditTouched('bots') && isEditBotsInvalid"
+              [invalid]="(isEditTouched('bots') && isEditBotsInvalid) || isEditSingleOverGlobal || isEditBotsOverPool"
               [(ngModel)]="editMaxConcurrentBots"
             ></app-ui-number-input>
+            <small [style.color]="(isEditSingleOverGlobal || isEditBotsOverPool) ? 'var(--danger)' : 'var(--text-muted)'" style="font-size: 0.75rem;">
+              {{
+                !editIsActive
+                  ? 'Inactive organizations do not consume pool slots until re-activated.'
+                  : (botQuotaMode === 'shared'
+                      ? 'Shared Pool mode: up to ' + globalPoolMaxBots + ' bot(s) for this org (' + activeAllottedBotsTotal + ' total allotted across active orgs).'
+                      : 'Strict Quota available for this org: ' + editRemainingBots + ' / ' + globalPoolMaxBots + ' bot(s)')
+              }}
+            </small>
           </div>
           <div class="field">
             <label>Organization Status</label>

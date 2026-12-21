@@ -60,6 +60,7 @@ class TestPhase4DockerContainers(unittest.TestCase):
             "callback_url": "http://127.0.0.1:7500/meetings/bot-callback",
             "frame_url": "http://localhost:7500/meetings/bot-frame",
             "audio_chunk_url": "http://localhost:7500/meetings/bot-audio-chunk",
+            "bot_control_ws_url": "ws://localhost:7500/ws/bot-control/acme/ankush.patel",
             "questions": [{"question_id": 1, "question": "What is Docker?"}],
         }
         settings = bot_config.BotWorkerSettings(
@@ -87,6 +88,10 @@ class TestPhase4DockerContainers(unittest.TestCase):
         self.assertTrue(decoded["sdk_bot_url"].startswith("http://host.docker.internal:7500/meetings/zoom-sdk-bot?"))
         self.assertEqual(decoded["callback_url"], "http://host.docker.internal:7500/meetings/bot-callback")
         self.assertEqual(decoded["audio_chunk_url"], "http://host.docker.internal:7500/meetings/bot-audio-chunk")
+        self.assertEqual(
+            decoded["bot_control_ws_url"],
+            "ws://host.docker.internal:7500/ws/bot-control/acme/ankush.patel",
+        )
 
     def test_ephemeral_docker_pool_lifecycle_and_container_runner(self) -> None:
         running: set[str] = set()
@@ -191,6 +196,7 @@ class TestPhase4DockerContainers(unittest.TestCase):
                     "backend_url": f"http://host.docker.internal:{up_port}",
                     "sdk_bot_url": f"http://host.docker.internal:{up_port}/meetings/zoom-sdk-bot?x=1",
                     "callback_url": f"http://host.docker.internal:{up_port}/cb",
+                    "bot_control_ws_url": f"ws://host.docker.internal:{up_port}/ws/bot-control/acme/stu1",
                 }
                 rewritten, proxy_srv = await container_runner._start_local_backend_bridge(payload)
                 try:
@@ -198,7 +204,9 @@ class TestPhase4DockerContainers(unittest.TestCase):
                     self.assertTrue(rewritten["sdk_bot_url"].startswith("http://localhost:"))
                     self.assertTrue(rewritten["backend_url"].startswith("http://localhost:"))
                     self.assertTrue(rewritten["callback_url"].startswith("http://localhost:"))
+                    self.assertTrue(rewritten["bot_control_ws_url"].startswith("ws://localhost:"))
                     self.assertNotIn("host.docker.internal", rewritten["sdk_bot_url"])
+                    self.assertNotIn("host.docker.internal", rewritten["bot_control_ws_url"])
                 finally:
                     if proxy_srv is not None:
                         proxy_srv.close()
@@ -223,6 +231,105 @@ class TestPhase4DockerContainers(unittest.TestCase):
         self.assertEqual(summary["count"], 50)
         self.assertEqual(summary["active_peak"], 50)
         self.assertEqual(sum(summary["host_distribution"].values()), 50)
+
+    def test_per_tenant_and_global_bot_quota_enforced_in_both_pools(self) -> None:
+        from app import main as worker_main
+
+        running = set()
+
+        def _fake_runner(args, timeout_sec=20.0):
+            if args[:2] == ["docker", "run"]:
+                cname = args[args.index("--name") + 1]
+                running.add(cname)
+                return 0, f"cid_{cname}", ""
+            if args[:2] == ["docker", "inspect"]:
+                cname = args[-1]
+                return (0, "true", "") if cname in running else (1, "", "not found")
+            if args[:2] in (["docker", "stop"], ["docker", "rm"]):
+                cname = args[-1]
+                running.discard(cname)
+                return 0, cname, ""
+            return 0, "", ""
+
+        pool = container_dispatcher.EphemeralDockerBotPool(
+            bot_config.BotWorkerSettings(max_concurrent=5),
+            cmd_runner=_fake_runner,
+        )
+        base_a = {
+            "tenant_id": "acme",
+            "meeting_url": "https://zoom.us/j/111",
+            "questions": [{"question_id": 1, "question": "Q1"}],
+            "max_concurrent": 5,
+            "tenant_max_concurrent": 2,
+        }
+        pool.launch({**base_a, "username": "stu1", "session_id": "s1"})
+        pool.launch({**base_a, "username": "stu2", "session_id": "s2"})
+        self.assertEqual(pool.active_count(), 2)
+
+        # Same user+session stays idempotent at tenant cap
+        dup = pool.launch({**base_a, "username": "stu1", "session_id": "s1"})
+        self.assertTrue(dup["already_running"])
+
+        # 3rd student in 'acme' hits tenant_max_concurrent=2 even though global pool has 3 free slots
+        with self.assertRaises(HTTPException) as ctx:
+            pool.launch({**base_a, "username": "stu3", "session_id": "s3"})
+        self.assertEqual(ctx.exception.status_code, 503)
+        self.assertIn("Organization bot limit reached", str(ctx.exception.detail))
+
+        # Different tenant 'beta' can still use its own allotted slots cleanly
+        r_beta = pool.launch({
+            "tenant_id": "beta",
+            "username": "bstu1",
+            "session_id": "bs1",
+            "meeting_url": "https://zoom.us/j/222",
+            "questions": [{"question_id": 1, "question": "Q1"}],
+            "max_concurrent": 5,
+            "tenant_max_concurrent": 3,
+        })
+        self.assertFalse(r_beta["already_running"])
+        self.assertEqual(pool.active_count(), 3)
+
+        # Also verify shared MultiTenantBotPool capacity guard enforces tenant limit before global limit
+        fake_sessions = {("acme", "stu1"): object(), ("acme", "stu2"): object()}
+        with self.assertRaises(HTTPException) as ctx_local:
+            bot_config.enforce_bot_pool_capacity(
+                fake_sessions,
+                "acme",
+                {"max_concurrent": 5, "tenant_max_concurrent": 2},
+                bot_config.BotWorkerSettings(max_concurrent=5),
+                pool_label="Bot worker pool",
+            )
+        self.assertEqual(ctx_local.exception.status_code, 503)
+        self.assertIn("Organization bot limit reached", str(ctx_local.exception.detail))
+        self.assertTrue(hasattr(worker_main, "pool"))
+
+        # Container handles do not trigger local-mode HTTP 404 on /webrtc-signal or /chat
+        handle = container_dispatcher.ContainerSessionHandle(
+            tenant_id="acme",
+            username="stu1",
+            session_id="s1",
+            container_name="smartbot-acme-stu1-s1",
+            container_id="cid_1",
+            provider="zoom",
+            total_questions=3,
+        )
+        fake_pool = SimpleNamespace(get=lambda t, u: handle)
+        with (
+            patch.object(worker_main, "pool", fake_pool),
+            patch.object(worker_main, "_expected_secret", return_value="sec123"),
+        ):
+            sig_res = asyncio.run(
+                worker_main.inject_webrtc_signal(
+                    "acme", "stu1", {"signal": {"type": "talk-state", "talking": True}}, x_bot_secret="sec123"
+                )
+            )
+            chat_res = asyncio.run(
+                worker_main.inject_chat(
+                    "acme", "stu1", {"message": "Look at screen"}, x_bot_secret="sec123"
+                )
+            )
+        self.assertEqual(sig_res, {"ok": False, "container_mode": True})
+        self.assertEqual(chat_res, {"sent": False, "container_mode": True})
 
 
 if __name__ == "__main__":

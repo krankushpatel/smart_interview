@@ -438,6 +438,42 @@ class TestBotWorkerIssues2To7(unittest.IsolatedAsyncioTestCase):
             [("click", "", 800), ("fill", "", 800), ("press_sequentially", "AI Interviewer", 75)],
         )
 
+        # 8. TeamsWebAdapter.read_new_messages auto-opens chat when closed and ignores sender/time glue
+        from app.adapters import TeamsWebAdapter
+
+        teams_open_calls = {"n": 0}
+
+        class _FakeTeamsChatPage(_FakeFrameOrPage):
+            def __init__(self) -> None:
+                super().__init__(url="https://teams.microsoft.com/l/meetup-join/test")
+                self.chat_open = False
+                self.items = [
+                    {"id": "tm_1", "sender": "You", "text": "Question 1 of 10: Explain queues."},
+                    {"id": "tm_2", "sender": "Ankush", "text": "/skip"},
+                    {"id": "tm_3", "sender": "Ankush", "text": "/submit"},
+                ]
+
+            async def evaluate(self, script: str, *args):
+                if "offsetParent !== null" in script:
+                    return self.chat_open
+                if '[data-tid="chat-pane-message"]' in script:
+                    return list(self.items) if self.chat_open else []
+                return await super().evaluate(script, *args)
+
+        t_pg = _FakeTeamsChatPage()
+        tm_chat = TeamsWebAdapter(_make_worker(t_pg))
+
+        async def _fake_tm_open() -> bool:
+            teams_open_calls["n"] += 1
+            t_pg.chat_open = True
+            return True
+
+        tm_chat.open_chat = _fake_tm_open  # type: ignore[method-assign]
+        t_msgs = await tm_chat.read_new_messages()
+        self.assertEqual(teams_open_calls["n"], 1)
+        self.assertEqual([m.text for m in t_msgs], ["/skip", "/submit"])
+        self.assertEqual(await tm_chat.read_new_messages(), [])
+
 
 if __name__ == "__main__":
     unittest.main()

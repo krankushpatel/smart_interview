@@ -26,6 +26,7 @@ from app.services.evaluation_service import (
     force_terminate_live_exam,
     get_attempt_full_details,
     re_evaluate_attempt,
+    summarize_attempt_questions,
 )
 from app.services.meeting_service import (
     create_open_google_meet,
@@ -330,6 +331,9 @@ def _compute_grade_breakdown(db: Any, tid: str, attempt: Any = "latest") -> Dict
                 "score": 1,
                 "decision": 1,
                 "total_questions": 1,
+                "assigned_questions": 1,
+                "ended_reason": 1,
+                "mode": 1,
                 "attempt_refunded": 1,
                 "started_at": 1,
                 "ended_at": 1,
@@ -561,6 +565,9 @@ def _group_submissions_by_attempt(db: Any, tid: str) -> List[Dict[str, Any]]:
                 "score": 1,
                 "decision": 1,
                 "total_questions": 1,
+                "assigned_questions": 1,
+                "ended_reason": 1,
+                "mode": 1,
                 "attempt_refunded": 1,
                 "started_at": 1,
                 "ended_at": 1,
@@ -585,6 +592,18 @@ def _group_submissions_by_attempt(db: Any, tid: str) -> List[Dict[str, Any]]:
             sid = str(ev.get("session_id") or "").strip()
             if uname and sid and (str(ev.get("status") or "").lower() == "done" or ev.get("done")):
                 evals_by_key[(uname, sid)] = ev
+
+    proctor_counts_by_key: Dict[tuple[str, str], int] = {}
+    proctor_coll = getattr(db, "proctoring_logs", None)
+    if proctor_coll is not None:
+        for pl in proctor_coll.find(
+            {"tenant_id": tid},
+            {"_id": 0, "username": 1, "session_id": 1},
+        ):
+            puname = str(pl.get("username") or "").strip()
+            psid = str(pl.get("session_id") or "").strip()
+            if puname and psid:
+                proctor_counts_by_key[(puname, psid)] = proctor_counts_by_key.get((puname, psid), 0) + 1
 
     grouped_raw: Dict[tuple[str, str], List[Dict[str, Any]]] = {}
     for sub in raw_subs:
@@ -736,6 +755,7 @@ def _group_submissions_by_attempt(db: Any, tid: str) -> List[Dict[str, Any]]:
         ).strip()
         sess_status = str(sess.get("status") or "").strip().lower() or "completed"
         is_terminated = (sess_status == "terminated") or (decision.lower() == "terminated")
+        q_summary = summarize_attempt_questions(ordered_qs, ev, sess)["summary"]
 
         out.append(
             {
@@ -752,6 +772,10 @@ def _group_submissions_by_attempt(db: Any, tid: str) -> List[Dict[str, Any]]:
                 "categories": categories,
                 "question_category": categories[0] if categories else "",
                 "question_count": len(ordered_qs),
+                "total_questions": q_summary["total_questions"],
+                "attempted_count": q_summary["attempted_count"],
+                "skipped_count": q_summary["skipped_count"],
+                "proctoring_count": proctor_counts_by_key.get(key, 0),
                 "has_video": has_video,
                 "video_file": first_video,
                 "questions": ordered_qs,
@@ -1542,7 +1566,8 @@ async def send_live_proctor_message(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Message cannot be empty.")
 
     tid = admin["tenant_id"]
-    bot_res = await send_bot_chat_notice(tid, username, f"[Proctor] {clean}")
+    sent_ws = await signaling_manager.deliver_chat_to_bot(tid, username, f"[Proctor] {clean}")
+    bot_res = {"sent": True, "via": "ws"} if sent_ws else await send_bot_chat_notice(tid, username, f"[Proctor] {clean}")
     await signaling_manager.relay_from_admin(tid, username, {"type": "proctor-message", "message": clean})
     return {"success": True, "bot_sent": bool(bot_res.get("sent"))}
 

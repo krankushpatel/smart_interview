@@ -56,6 +56,7 @@ _LOOPBACK_REWRITE_KEYS = (
     "frame_url",
     "audio_chunk_url",
     "webrtc_signal_url",
+    "bot_control_ws_url",
 )
 
 
@@ -83,13 +84,13 @@ async def _start_local_backend_bridge(
     cloned = copy.deepcopy(payload)
     target_host = ""
     target_port = 0
-    for key in ("sdk_bot_url", "backend_url", "callback_url"):
+    for key in ("sdk_bot_url", "backend_url", "callback_url", "bot_control_ws_url"):
         raw = str(cloned.get(key) or "").strip()
         if not raw:
             continue
         parsed = urlparse(raw)
         host = (parsed.hostname or "").strip().lower()
-        if parsed.scheme == "http" and host and host not in ("localhost", "127.0.0.1", "::1"):
+        if parsed.scheme in ("http", "ws") and host and host not in ("localhost", "127.0.0.1", "::1"):
             target_host = host
             target_port = int(parsed.port or 80)
             break
@@ -124,12 +125,12 @@ async def _start_local_backend_bridge(
             continue
         parsed = urlparse(raw)
         if (
-            parsed.scheme == "http"
+            parsed.scheme in ("http", "ws")
             and (parsed.hostname or "").strip().lower() == target_host
             and int(parsed.port or 80) == target_port
         ):
             cloned[key] = urlunparse(
-                ("http", f"localhost:{bound_port}", parsed.path, parsed.params, parsed.query, parsed.fragment)
+                (parsed.scheme, f"localhost:{bound_port}", parsed.path, parsed.params, parsed.query, parsed.fragment)
             )
     log.info(
         "[ContainerRunner] Localhost secure-context bridge active: http://localhost:%s -> http://%s:%s",

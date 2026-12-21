@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timezone
+import hmac
 import json
 import logging
 from typing import Any, Dict, List, Optional, Tuple
@@ -15,7 +16,7 @@ from app.db import get_db
 from app.realtime.admin_ws_manager import admin_ws_manager
 from app.realtime.screen_manager import screen_manager
 from app.realtime.webrtc_signaling import signaling_manager
-from app.services.meeting_service import verify_voice_page_token
+from app.services.meeting_service import bot_internal_secret, verify_voice_page_token
 from app.services.platform_settings import get_effective_settings
 from app.services.settings_resolver import get_org_exam_settings
 from app.services.speaker_monitor_service import acquire_session_monitor, release_session_monitor
@@ -287,6 +288,52 @@ async def ws_intercom_admin(websocket: WebSocket, tenant_id: str, username: str)
         pass
     finally:
         signaling_manager.unregister_intercom_admin(canon_tid, canon_user, websocket)
+
+
+@router.websocket("/ws/bot-control/{tenant_id}/{username}")
+async def ws_bot_control(websocket: WebSocket, tenant_id: str, username: str):
+    """Bidirectional signal, proctor-chat, and 16 kHz PCM intercom tunnel for local & containerized bots."""
+    provided_secret = (
+        websocket.headers.get("x-bot-secret")
+        or websocket.query_params.get("secret")
+        or ""
+    ).strip()
+    if not provided_secret or not hmac.compare_digest(provided_secret, bot_internal_secret()):
+        await websocket.close(code=4401)
+        return
+    canon_tid = (tenant_id or "default").strip().lower()
+    canon_user = (username or "").strip()
+    await signaling_manager.register_bot_control(canon_tid, canon_user, websocket)
+    try:
+        while True:
+            msg = await websocket.receive()
+            if msg.get("type") == "websocket.disconnect":
+                break
+            pcm_bytes = msg.get("bytes")
+            if pcm_bytes:
+                await signaling_manager.relay_intercom_from_student(canon_tid, canon_user, pcm_bytes)
+                continue
+            text_data = msg.get("text")
+            if not text_data:
+                continue
+            if text_data == "ping":
+                await websocket.send_text("pong")
+                continue
+            try:
+                data = json.loads(text_data)
+            except Exception:
+                continue
+            if isinstance(data, dict):
+                if data.get("type") == "ping":
+                    await websocket.send_json({"type": "pong"})
+                    continue
+                await signaling_manager.relay_from_bot(canon_tid, canon_user, data)
+    except WebSocketDisconnect:
+        pass
+    except Exception as exc:
+        log.debug("[BotControl] ended for %s/%s: %s", canon_tid, canon_user, exc)
+    finally:
+        signaling_manager.unregister_bot_control(canon_tid, canon_user, websocket)
 
 
 @router.websocket("/ws/admin/live-exams")

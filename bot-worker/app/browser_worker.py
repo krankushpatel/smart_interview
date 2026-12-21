@@ -320,6 +320,7 @@ class BrowserWorker:
         on_frame_cb: Optional[Callable[[str, str], Awaitable[None]]] = None,
         on_webrtc_signal_cb: Optional[Callable[[Dict[str, Any]], Awaitable[None]]] = None,
         on_audio_pcm_cb: Optional[Callable[[str, int], Awaitable[None]]] = None,
+        on_intercom_pcm_cb: Optional[Callable[[str, int], Awaitable[None]]] = None,
     ) -> None:
         self.config = config or bot_settings
         self.tenant_id = tenant_id
@@ -329,6 +330,7 @@ class BrowserWorker:
         self._on_frame_cb = on_frame_cb
         self._on_webrtc_signal_cb = on_webrtc_signal_cb
         self._on_audio_pcm_cb = on_audio_pcm_cb
+        self._on_intercom_pcm_cb = on_intercom_pcm_cb
 
         self._pw: Optional[Playwright] = None
         self._browser: Optional[Browser] = None
@@ -365,6 +367,7 @@ class BrowserWorker:
         self._last_snapshot_b64: str = ""
         self._last_direct_frame_ts: float = 0.0
         self._intercom_frame = None
+        self._talk_mic_frame = None
 
     def _build_launch_args(self) -> list[str]:
         args = [
@@ -650,6 +653,10 @@ class BrowserWorker:
             if isinstance(pcm_b64, str) and pcm_b64 and self._on_audio_pcm_cb:
                 asyncio.create_task(self._on_audio_pcm_cb(pcm_b64, int(sample_rate or 16000)))
 
+        async def _on_intercom_pcm(pcm_b64: str, sample_rate: int = 16000) -> None:
+            if isinstance(pcm_b64, str) and pcm_b64 and self._on_intercom_pcm_cb:
+                asyncio.create_task(self._on_intercom_pcm_cb(pcm_b64, int(sample_rate or 16000)))
+
         for name, fn in (
             ("__fetchBotModelFile", _fetch_model),
             ("__onIdentityCheckResult", _on_id_result),
@@ -657,6 +664,7 @@ class BrowserWorker:
             ("__onCandidateCameraFrame", _on_cam_frame),
             ("__onBotWebRtcSignal", _on_webrtc_signal),
             ("__onCandidateAudioPcm", _on_audio_pcm),
+            ("__onLiveIntercomPcm", _on_intercom_pcm),
         ):
             try:
                 await self._context.expose_function(name, fn)
@@ -853,6 +861,50 @@ class BrowserWorker:
                 )
             except Exception:
                 continue
+
+    async def set_intercom_pcm_enabled(self, enabled: bool) -> None:
+        """Enable or disable low-latency 16 kHz PCM forwarding for Admin live listening."""
+        if not self.page:
+            return
+        flag = bool(enabled)
+        for frame in self.page.frames:
+            try:
+                await frame.evaluate(
+                    "(on) => { if (window.__AI_INTERVIEWER_AUDIO__ && window.__AI_INTERVIEWER_AUDIO__.setIntercomEnabled) window.__AI_INTERVIEWER_AUDIO__.setIntercomEnabled(on); }",
+                    flag,
+                )
+            except Exception:
+                continue
+
+    async def push_admin_talk_pcm(self, pcm_b64: str, sample_rate: int = 16000) -> bool:
+        """Inject incoming Admin Talk microphone PCM into the bot's virtual meeting mic."""
+        if not self.page or not pcm_b64:
+            return False
+        target = self._talk_mic_frame
+        if target is None:
+            for frame in self.page.frames:
+                try:
+                    st = await frame.evaluate(
+                        "() => window.__AI_INTERVIEWER_DISPLAY__ ? window.__AI_INTERVIEWER_DISPLAY__.getState() : null"
+                    )
+                    if isinstance(st, dict) and st.get("hasMic"):
+                        target = frame
+                        self._talk_mic_frame = frame
+                        break
+                except Exception:
+                    continue
+        if target is None:
+            target = self._intercom_frame or self.page.main_frame
+        try:
+            res = await target.evaluate(
+                "([b64, sr]) => window.__AI_INTERVIEWER_DISPLAY__?.pushTalkPcm ? window.__AI_INTERVIEWER_DISPLAY__.pushTalkPcm(b64, sr) : {ok: false}",
+                [pcm_b64, int(sample_rate or 16000)],
+            )
+            if isinstance(res, dict) and res.get("ok"):
+                return True
+        except Exception:
+            self._talk_mic_frame = None
+        return False
 
     async def get_audio_status(self) -> Dict[str, Any]:
         if not self.page:
@@ -1624,6 +1676,7 @@ class BrowserWorker:
         self._screen_rec_active = False
         self._verify_page_ready = False
         self._intercom_frame = None
+        self._talk_mic_frame = None
         self._screen_rec_page = None
         self._verify_page = None
         self._aux_context = None

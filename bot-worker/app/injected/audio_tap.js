@@ -29,9 +29,14 @@
   let pcmBufferedSamples = 0;
   let pcmWindowPeak = 0;
   let pcmChunksEmitted = 0;
+  let liveIntercomEnabled = false;
+  let intercomChunks = [];
+  let intercomSamples = 0;
+  let intercomWindowPeak = 0;
   let silentKeepAlive = null;
   const PCM_TARGET_SR = 16000;
   const PCM_FLUSH_SAMPLES = 24000; // 1.5s at 16 kHz mono Int16
+  const INTERCOM_FLUSH_SAMPLES = 2400; // ~150ms low-latency 16 kHz mono Int16 for Admin Live Listen
 
   const tappedTrackIds = new Set();
   const activeSources = new Map();
@@ -396,6 +401,41 @@
     return null;
   }
 
+  function resolveIntercomPcmEmitFn() {
+    if (typeof window.__onLiveIntercomPcm === "function") return window.__onLiveIntercomPcm;
+    try {
+      if (typeof window.parent !== "undefined" && typeof window.parent.__onLiveIntercomPcm === "function") {
+        return window.parent.__onLiveIntercomPcm;
+      }
+    } catch (_) {}
+    try {
+      if (typeof window.top !== "undefined" && typeof window.top.__onLiveIntercomPcm === "function") {
+        return window.top.__onLiveIntercomPcm;
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  function flushIntercomWindow() {
+    if (!intercomChunks.length || intercomSamples <= 0) return;
+    const peak = intercomWindowPeak;
+    const merged = new Int16Array(intercomSamples);
+    let off = 0;
+    for (const ch of intercomChunks) {
+      merged.set(ch, off);
+      off += ch.length;
+    }
+    intercomChunks = [];
+    intercomSamples = 0;
+    intercomWindowPeak = 0;
+    const emitFn = resolveIntercomPcmEmitFn();
+    if (!liveIntercomEnabled || peak < 0.0012 || !emitFn) return;
+    try {
+      const b64 = int16ArrayToBase64(merged);
+      emitFn(b64, PCM_TARGET_SR);
+    } catch (_) {}
+  }
+
   function flushPcmWindow() {
     if (!pcmChunks.length || pcmBufferedSamples <= 0) return;
     const peak = pcmWindowPeak;
@@ -642,19 +682,29 @@
         pcmMuteSink.gain.value = 0;
         pcmProc = audioCtx.createScriptProcessor(4096, 1, 1);
         pcmProc.onaudioprocess = (ev) => {
-          if (!pcmEnabled) return;
+          if (!pcmEnabled && !liveIntercomEnabled) return;
           const input = ev.inputBuffer.getChannelData(0);
           let maxAbs = 0;
           for (let i = 0; i < input.length; i++) {
             const a = Math.abs(input[i]);
             if (a > maxAbs) maxAbs = a;
           }
-          if (maxAbs > pcmWindowPeak) pcmWindowPeak = maxAbs;
           const resampled = downsample16kInt16(input, audioCtx.sampleRate || 48000);
-          pcmChunks.push(resampled);
-          pcmBufferedSamples += resampled.length;
-          if (pcmBufferedSamples >= PCM_FLUSH_SAMPLES) {
-            flushPcmWindow();
+          if (pcmEnabled) {
+            if (maxAbs > pcmWindowPeak) pcmWindowPeak = maxAbs;
+            pcmChunks.push(resampled);
+            pcmBufferedSamples += resampled.length;
+            if (pcmBufferedSamples >= PCM_FLUSH_SAMPLES) {
+              flushPcmWindow();
+            }
+          }
+          if (liveIntercomEnabled) {
+            if (maxAbs > intercomWindowPeak) intercomWindowPeak = maxAbs;
+            intercomChunks.push(resampled);
+            intercomSamples += resampled.length;
+            if (intercomSamples >= INTERCOM_FLUSH_SAMPLES) {
+              flushIntercomWindow();
+            }
           }
         };
         safeConnect(pcmInputGain, pcmProc);
@@ -667,11 +717,26 @@
       }
     },
 
+    setIntercomEnabled(enabled) {
+      liveIntercomEnabled = !!enabled;
+      intercomChunks = [];
+      intercomSamples = 0;
+      intercomWindowPeak = 0;
+      if (liveIntercomEnabled && (!pcmEnabled || !pcmProc)) {
+        this.startPcmStream();
+      }
+      return { ok: true, liveIntercomEnabled };
+    },
+
     stopPcmStream() {
       pcmEnabled = false;
+      liveIntercomEnabled = false;
       pcmChunks = [];
       pcmBufferedSamples = 0;
       pcmWindowPeak = 0;
+      intercomChunks = [];
+      intercomSamples = 0;
+      intercomWindowPeak = 0;
       try { if (pcmProc) pcmProc.disconnect(); } catch (_) {}
       try { if (pcmMuteSink) pcmMuteSink.disconnect(); } catch (_) {}
       pcmProc = null;

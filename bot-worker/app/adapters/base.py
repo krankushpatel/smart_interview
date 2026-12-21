@@ -202,12 +202,18 @@ class BasePlatformAdapter(ABC):
 
     async def set_mic_muted(self, muted: bool) -> bool:
         """Explicitly mute or unmute the bot's meeting microphone without blind toggling."""
+        try:
+            await self.page.mouse.move(640, 680)
+        except Exception:
+            pass
         js_fn = """(wantMuted) => {
             const sels = [
                 'button[aria-label*="microphone" i]',
                 'button[aria-label*="audio" i]',
                 'button[aria-label*="mute" i]',
                 'button[data-tid="toggle-mute"]',
+                'button[data-tid="microphone-button"]',
+                '#mic-button',
                 '#microphone-button',
                 'button[jsname="hw0c9"]'
             ];
@@ -224,7 +230,8 @@ class BasePlatformAdapter(ABC):
                         el.innerText ||
                         ''
                     ).toLowerCase().trim();
-                    if (!label && el.id !== 'microphone-button') continue;
+                    const isExplicitMicId = el.id === 'microphone-button' || el.id === 'mic-button' || el.getAttribute('data-tid') === 'microphone-button';
+                    if (!label && !isExplicitMicId) continue;
                     if (/more audio|audio settings|join audio|leave audio|computer audio|switch audio|select microphone|audio option/i.test(label)) {
                         continue;
                     }

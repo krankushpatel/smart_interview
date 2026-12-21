@@ -57,10 +57,10 @@ class Settings:
 
     # AI / LLM
     gemini_api_key: str = os.getenv("GEMINI_API_KEY", "").strip()
-    gemini_model: str = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
-    gemini_model_fallback: str = os.getenv("GEMINI_MODEL_FALLBACK", "gemini-2.0-flash")
+    gemini_model: str = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+    gemini_model_fallback: str = os.getenv("GEMINI_MODEL_FALLBACK", "gemini-3.1-flash-lite")
     openrouter_api_key: str = os.getenv("OPENROUTER_API_KEY", "").strip()
-    openrouter_model: str = os.getenv("OPENROUTER_MODEL", "").strip()
+    openrouter_model: str = os.getenv("OPENROUTER_MODEL", "nvidia/nemotron-3.5-lightning:free").strip()
 
     # STT
     stt_provider: str = os.getenv("STT_PROVIDER", "deepgram").strip().lower()

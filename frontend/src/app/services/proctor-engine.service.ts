@@ -10,6 +10,7 @@ export function isMobileUserAgent(ua: string): boolean {
 }
 
 export function formatProctorEventLabel(ev?: string): string {
+  const clean = String(ev || '').trim();
   const map: Record<string, string> = {
     multiple_speakers_detected: 'Multiple Speakers Detected',
     voice_mismatch: 'Different Speaker (Voice Mismatch)',
@@ -18,8 +19,19 @@ export function formatProctorEventLabel(ev?: string): string {
     no_face_detected: 'No Face Visible',
     screen_share_stopped: 'Screen Sharing Stopped',
     multiple_screens_detected: 'External / Second Screen Detected',
+    tab_switch: 'Tab / Window Switch Detected',
+    fullscreen_exit: 'Fullscreen Exit Detected',
+    devtools_attempt: 'Developer Tools Blocked',
+    escape_key_exit: 'Escape / Exit Fullscreen Attempt',
+    split_screen_detected: 'Split Screen Detected',
+    app_switcher_detected: 'App Switcher Detected',
+    screenshot_attempt: 'Screenshot Attempt Detected',
+    right_click: 'Right-Click Blocked',
+    copy_attempt: 'Copy / Cut / Paste Blocked',
   };
-  return map[ev || ''] || ev || 'Alert';
+  if (map[clean]) return map[clean];
+  if (!clean) return 'Alert';
+  return clean.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
 @Injectable({ providedIn: 'root' })

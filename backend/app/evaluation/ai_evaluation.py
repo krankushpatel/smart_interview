@@ -533,6 +533,9 @@ async def _run_chunk(chunk: List[dict]) -> Dict[str, dict]:
     async with _get_llm_semaphore():
         try:
             scored, missing = await _evaluate_chunk(chunk)
+        except LLMProviderError as exc:
+            logger.warning("[chunk] all providers failed (%s); skipping single-question retry", exc)
+            return {str(item["id"]): _safe_fallback(item["answer"], str(exc)) for item in chunk}
         except Exception as exc:
             logger.warning("[chunk] failed (%s); fanning out to singles", type(exc).__name__)
             scored, missing = {}, list(chunk)
@@ -579,6 +582,10 @@ async def evaluate_batch_with_summary(batch: List[dict]) -> dict:
         async with _get_llm_semaphore():
             try:
                 scored, missing, summary_fields = await _evaluate_chunk_with_summary(clean)
+            except LLMProviderError as exc:
+                logger.warning("[batch+summary] all providers failed (%s); skipping single-question retry", exc)
+                scored = {str(item["id"]): _safe_fallback(item["answer"], str(exc)) for item in clean}
+                missing = []
             except Exception as exc:
                 logger.warning("[batch+summary] failed (%s); fanning out to singles", type(exc).__name__)
                 scored, missing = {}, list(clean)

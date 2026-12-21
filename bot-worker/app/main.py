@@ -21,7 +21,7 @@ from fastapi import Body, FastAPI, Header, HTTPException, status
 import httpx
 
 from app.browser_worker import test_google_meet_storage_state
-from app.config import BotWorkerSettings, bot_settings
+from app.config import BotWorkerSettings, bot_settings, enforce_bot_pool_capacity
 from app.orchestrator import InterviewOrchestrator
 from app.session_builder import (
     build_orchestrator_for_payload,
@@ -107,17 +107,13 @@ class MultiTenantBotPool:
                     except Exception:
                         pass
                 self._sessions.pop(key, None)
-            req_max = payload.get("max_concurrent")
-            if req_max is not None:
-                try:
-                    bot_settings.max_concurrent = max(1, min(50, int(req_max)))
-                except (TypeError, ValueError):
-                    pass
-            if len(self._sessions) >= bot_settings.max_concurrent:
-                raise HTTPException(
-                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                    detail=f"Bot worker pool is full ({bot_settings.max_concurrent} concurrent sessions active).",
-                )
+            enforce_bot_pool_capacity(
+                self._sessions,
+                tid,
+                payload,
+                bot_settings,
+                pool_label="Bot worker pool",
+            )
 
             orch, cleanup_cb = build_orchestrator_for_payload(payload, bot_settings)
             bot_loop = asyncio.ProactorEventLoop() if sys.platform == "win32" else asyncio.new_event_loop()
@@ -181,10 +177,16 @@ async def health():
 @app.get("/pool/status")
 async def pool_status():
     sessions = pool.list_sessions()
+    by_tenant: Dict[str, int] = {}
+    for s in sessions:
+        stid = str(s.get("tenant_id") or "").strip().lower()
+        if stid:
+            by_tenant[stid] = by_tenant.get(stid, 0) + 1
     return {
         "max_concurrent": bot_settings.max_concurrent,
         "active_sessions": len(sessions),
         "available_slots": max(0, bot_settings.max_concurrent - len(sessions)),
+        "by_tenant": by_tenant,
         "sessions": sessions,
     }
 
@@ -194,7 +196,7 @@ async def update_pool_config(payload: dict = Body(...), x_bot_secret: Optional[s
     _check_secret(x_bot_secret)
     if "max_concurrent" in payload and payload["max_concurrent"] is not None:
         try:
-            bot_settings.max_concurrent = max(1, min(50, int(payload["max_concurrent"])))
+            bot_settings.max_concurrent = max(1, min(5000, int(payload["max_concurrent"])))
         except (TypeError, ValueError):
             raise HTTPException(status_code=400, detail="Invalid max_concurrent value")
     return {"max_concurrent": bot_settings.max_concurrent}
@@ -259,7 +261,11 @@ async def inject_chat(
 ):
     _check_secret(x_bot_secret)
     h = pool.get(tenant_id, username)
-    if not h or not hasattr(h, "loop") or not h.loop.is_running():
+    if not h:
+        raise HTTPException(status_code=404, detail="No active bot session for this candidate.")
+    if not hasattr(h, "loop") or not hasattr(h, "orchestrator"):
+        return {"sent": False, "container_mode": True}
+    if not h.loop.is_running():
         raise HTTPException(status_code=404, detail="No active local bot session for this candidate.")
     msg = str(body.get("message") or "").strip()
     if not msg:
@@ -281,7 +287,11 @@ async def inject_webrtc_signal(
 ):
     _check_secret(x_bot_secret)
     h = pool.get(tenant_id, username)
-    if not h or not hasattr(h, "loop") or not h.loop.is_running():
+    if not h:
+        raise HTTPException(status_code=404, detail="No active bot session for this candidate.")
+    if not hasattr(h, "loop") or not hasattr(h, "orchestrator"):
+        return {"ok": False, "container_mode": True}
+    if not h.loop.is_running():
         raise HTTPException(status_code=404, detail="No active local bot session for this candidate.")
     sig = body.get("signal") if isinstance(body.get("signal"), dict) else body
     fut = asyncio.run_coroutine_threadsafe(h.orchestrator.handle_admin_webrtc_signal(sig), h.loop)

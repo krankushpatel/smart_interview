@@ -9,6 +9,7 @@ from fastapi import HTTPException, status
 
 from app.auth.password import hash_password
 from app.config import settings
+from app.services.evaluation_service import summarize_attempt_questions
 from app.services.question_service import (
     get_question_availability_counts,
     get_scoped_category_metadata,
@@ -414,6 +415,16 @@ def get_student_full_profile(db: Any, tenant_id: str, username: str) -> Dict[str
         for s in db.exam_sessions.find({"tenant_id": tenant_id, "username": username}, {"_id": 0})
         if s.get("session_id")
     }
+    proctor_counts: Dict[str, int] = {}
+    proctor_coll = getattr(db, "proctoring_logs", None)
+    if proctor_coll is not None:
+        for pl in proctor_coll.find(
+            {"tenant_id": tenant_id, "username": username},
+            {"_id": 0, "session_id": 1},
+        ):
+            psid = str(pl.get("session_id") or "").strip()
+            if psid:
+                proctor_counts[psid] = proctor_counts.get(psid, 0) + 1
 
     grouped_subs: Dict[str, List[Dict[str, Any]]] = {}
     for sub in raw_subs:
@@ -433,6 +444,7 @@ def get_student_full_profile(db: Any, tenant_id: str, username: str) -> Dict[str
         fin = ev.get("final_result") or {}
         score_val = fin.get("adjusted_score") if fin.get("adjusted_score") is not None else avg_sub
         decision_val = fin.get("decision") or (subs[0].get("decision") if subs else None) or sess.get("status")
+        q_summary = summarize_attempt_questions(subs, ev, sess)["summary"]
         started_ts = (
             sess.get("started_at")
             or (subs[-1].get("submitted_at") if subs else None)
@@ -455,7 +467,13 @@ def get_student_full_profile(db: Any, tenant_id: str, username: str) -> Dict[str
                     "score": score_val,
                     "decision": decision_val,
                     "evaluation_status": ev.get("status") or sess.get("evaluation_status") or ("done" if fin else "pending"),
+                    "status": str(sess.get("status") or "").strip().lower(),
+                    "termination_reason": str(sess.get("termination_reason") or "").strip(),
                     "questions_answered": len(subs),
+                    "total_questions": q_summary["total_questions"],
+                    "questions_attempted": q_summary["attempted_count"],
+                    "questions_skipped": q_summary["skipped_count"],
+                    "proctoring_count": proctor_counts.get(sid, 0),
                     "submitted_at": submitted_ts,
                 },
             )

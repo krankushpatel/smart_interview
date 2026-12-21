@@ -42,6 +42,7 @@
   let talkSource = null;
   let talkSinkEl = null;
   let talkActive = false;
+  let talkNextPlayTime = 0;
   let renderTimer = null;
   let frameCount = 0;
   let displayShareRequests = 0;
@@ -159,6 +160,9 @@
 
   function setTalkActive(active) {
     talkActive = !!active;
+    if (!talkActive) {
+      talkNextPlayTime = 0;
+    }
     try {
       if (micAudioCtx && micAudioCtx.state === "suspended") {
         micAudioCtx.resume().catch(() => {});
@@ -168,6 +172,46 @@
       }
     } catch (e) {}
     return talkActive;
+  }
+
+  function pushTalkPcm(b64, sampleRate = 16000) {
+    if (!b64 || !ensureMicGraph() || !micAudioCtx || !talkGain) return { ok: false };
+    try {
+      if (micAudioCtx.state === "suspended") {
+        micAudioCtx.resume().catch(() => {});
+      }
+      if (talkActive) {
+        talkGain.gain.setValueAtTime(1.0, micAudioCtx.currentTime);
+      }
+      const bin = atob(b64);
+      const len = bin.length;
+      const bytes = new Uint8Array(len);
+      for (let i = 0; i < len; i++) {
+        bytes[i] = bin.charCodeAt(i);
+      }
+      const sampleCount = Math.floor(bytes.byteLength / 2);
+      if (sampleCount <= 0) return { ok: false };
+      const view = new DataView(bytes.buffer, bytes.byteOffset, sampleCount * 2);
+      const floats = new Float32Array(sampleCount);
+      for (let i = 0; i < sampleCount; i++) {
+        floats[i] = view.getInt16(i * 2, true) / 32768.0;
+      }
+      const sr = sampleRate && sampleRate > 0 ? sampleRate : 16000;
+      const buf = micAudioCtx.createBuffer(1, sampleCount, sr);
+      buf.copyToChannel(floats, 0);
+      const src = micAudioCtx.createBufferSource();
+      src.buffer = buf;
+      src.connect(talkGain);
+      const now = micAudioCtx.currentTime;
+      if (talkNextPlayTime < now || talkNextPlayTime - now > 0.45) {
+        talkNextPlayTime = now + 0.03;
+      }
+      src.start(talkNextPlayTime);
+      talkNextPlayTime += buf.duration;
+      return { ok: true, samples: sampleCount };
+    } catch (e) {
+      return { ok: false, error: String(e) };
+    }
   }
 
   function getCanvasVideoTrack(surface = "camera") {
@@ -873,6 +917,9 @@
     },
     attachTalkAudioStream(stream) {
       return attachTalkAudioStream(stream);
+    },
+    pushTalkPcm(b64, sampleRate = 16000) {
+      return pushTalkPcm(b64, sampleRate);
     },
     setTalkActive(active) {
       return setTalkActive(active);

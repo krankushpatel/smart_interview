@@ -22,7 +22,7 @@ if str(_WORKER_DIR) not in sys.path:
 
 from fastapi import HTTPException, status
 
-from app.config import BotWorkerSettings, bot_settings
+from app.config import BotWorkerSettings, bot_settings, enforce_bot_pool_capacity
 
 log = logging.getLogger("docker_bots.dispatcher")
 
@@ -32,6 +32,7 @@ _REWRITE_URL_KEYS = (
     "frame_url",
     "audio_chunk_url",
     "webrtc_signal_url",
+    "bot_control_ws_url",
     "sdk_bot_url",
 )
 
@@ -265,17 +266,13 @@ class EphemeralDockerBotPool:
                 self._kill_container(existing.container_name)
                 self._sessions.pop(key, None)
 
-            req_max = payload.get("max_concurrent")
-            if req_max is not None:
-                try:
-                    self.settings.max_concurrent = max(1, min(100, int(req_max)))
-                except (TypeError, ValueError):
-                    pass
-            if len(self._sessions) >= self.settings.max_concurrent:
-                raise HTTPException(
-                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                    detail=f"Container bot pool is full ({self.settings.max_concurrent} concurrent containers active).",
-                )
+            enforce_bot_pool_capacity(
+                self._sessions,
+                tid,
+                payload,
+                self.settings,
+                pool_label="Container bot pool",
+            )
 
             cname = make_container_name(tid, uname, new_sid)
             cmd = build_docker_run_command(cname, payload, self.settings)

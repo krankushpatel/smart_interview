@@ -47,7 +47,11 @@ interface BotSummary {
   active_bots: number;
   total_allotted_bots: number;
   pool_max_concurrent: number;
+  quota_mode?: 'shared' | 'strict';
+  remaining_allotted_bots?: number;
+  over_allotted_bots?: number;
   active_organizations: number;
+  active_by_tenant?: Record<string, number>;
   worker_online: boolean;
 }
 
@@ -79,6 +83,10 @@ export class SuperAdminPage implements OnInit, OnDestroy {
   ];
   readonly deepgramModelOptions: string[] = ['nova-3', 'nova-2'];
   readonly botProviderOptions: UiSelectOption[] = [{ value: 'self_hosted', label: 'Self-Hosted Bot' }];
+  readonly botQuotaModeOptions: UiSelectOption[] = [
+    { value: 'shared', label: 'Shared Pool (Recommended - staggered org schedules)' },
+    { value: 'strict', label: 'Strict Quota (Total org allotments <= Global Pool)' },
+  ];
   readonly botBrowserModeOptions: UiSelectOption[] = [
     { value: true, label: 'Headless - Run in background (Recommended)' },
     { value: false, label: 'Visible - Show browser window' },
@@ -128,16 +136,17 @@ export class SuperAdminPage implements OnInit, OnDestroy {
   platformSettings: any = {
     app_name: 'Interview Platform',
     app_logo_path: 'assets/brand/Interviewer.png',
-    gemini_model: 'gemini-2.5-flash',
-    gemini_model_fallback: 'gemini-2.0-flash',
-    openrouter_model: 'meta-llama/llama-3.3-70b-instruct:free',
-    openrouter_model_fallback: 'google/gemma-3-27b-it:free',
+    gemini_model: 'gemini-3.5-flash-lite',
+    gemini_model_fallback: 'gemini-3.1-flash-lite',
+    openrouter_model: 'nvidia/nemotron-3.5-lightning:free',
+    openrouter_model_fallback: 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free',
     stt_provider: 'deepgram',
     deepgram_model: 'nova-3',
     deepgram_language: 'en',
     bot_name: 'AI Interviewer',
     bot_provider: 'self_hosted',
     bot_max_concurrent: 5,
+    bot_quota_mode: 'shared',
     bot_headless: true,
     bot_silence_timeout_sec: 25,
     bot_warn_before_sec: 60,
@@ -328,12 +337,73 @@ export class SuperAdminPage implements OnInit, OnDestroy {
   }
 
   get displayedAllottedBots(): number {
-    if (this.botSummaryLoaded) {
-      return this.botSummary.total_allotted_bots;
-    }
+    return this.activeAllottedBotsTotal;
+  }
+
+  get globalPoolMaxBots(): number {
+    const raw = Number(this.platformSettings?.bot_max_concurrent || this.botSummary?.pool_max_concurrent || 5);
+    return Number.isFinite(raw) && raw >= 1 ? Math.round(raw) : 5;
+  }
+
+  private otherActiveAllottedBots(excludeTenantId?: string): number {
+    const excl = String(excludeTenantId || '').trim().toLowerCase();
     return this.tenants
-      .filter((t) => t.is_active !== false)
-      .reduce((sum, t) => sum + Number(t.max_concurrent_bots || 0), 0);
+      .filter((t) => t.is_active !== false && (!excl || String(t.tenant_id || '').trim().toLowerCase() !== excl))
+      .reduce((sum, t) => sum + Math.max(0, Number(t.max_concurrent_bots || 0)), 0);
+  }
+
+  get activeAllottedBotsTotal(): number {
+    return this.otherActiveAllottedBots();
+  }
+
+  get botQuotaMode(): 'shared' | 'strict' {
+    const raw = String(this.platformSettings?.bot_quota_mode || this.botSummary?.quota_mode || 'shared')
+      .trim()
+      .toLowerCase();
+    return raw === 'strict' ? 'strict' : 'shared';
+  }
+
+  get remainingPoolBots(): number {
+    return Math.max(0, this.globalPoolMaxBots - this.activeAllottedBotsTotal);
+  }
+
+  get overSubscribedBots(): number {
+    return Math.max(0, this.activeAllottedBotsTotal - this.globalPoolMaxBots);
+  }
+
+  get isPoolOverAllotted(): boolean {
+    return this.activeAllottedBotsTotal > this.globalPoolMaxBots;
+  }
+
+  get createRemainingBots(): number {
+    return this.remainingPoolBots;
+  }
+
+  get editRemainingBots(): number {
+    return Math.max(0, this.globalPoolMaxBots - this.otherActiveAllottedBots(this.editTenantId));
+  }
+
+  get isCreateSingleOverGlobal(): boolean {
+    const botsNum = Number(this.maxConcurrentBots);
+    return Number.isFinite(botsNum) && botsNum > this.globalPoolMaxBots;
+  }
+
+  get isEditSingleOverGlobal(): boolean {
+    if (this.editIsActive === false) return false;
+    const botsNum = Number(this.editMaxConcurrentBots);
+    return Number.isFinite(botsNum) && botsNum > this.globalPoolMaxBots;
+  }
+
+  get isCreateBotsOverPool(): boolean {
+    if (this.botQuotaMode !== 'strict') return false;
+    const botsNum = Number(this.maxConcurrentBots);
+    return Number.isFinite(botsNum) && botsNum > this.createRemainingBots;
+  }
+
+  get isEditBotsOverPool(): boolean {
+    if (this.botQuotaMode !== 'strict' || this.editIsActive === false) return false;
+    const botsNum = Number(this.editMaxConcurrentBots);
+    return Number.isFinite(botsNum) && botsNum > this.editRemainingBots;
   }
 
   private normalizeDemoStatus(status?: string): string {
@@ -469,7 +539,11 @@ export class SuperAdminPage implements OnInit, OnDestroy {
           active_bots: Number(botRes.active_bots || 0),
           total_allotted_bots: Number(botRes.total_allotted_bots || 0),
           pool_max_concurrent: Number(botRes.pool_max_concurrent || 5),
+          quota_mode: String(botRes.quota_mode || '').toLowerCase() === 'strict' ? 'strict' : 'shared',
+          remaining_allotted_bots: Number(botRes.remaining_allotted_bots ?? 0),
+          over_allotted_bots: Number(botRes.over_allotted_bots ?? 0),
           active_organizations: Number(botRes.active_organizations || 0),
+          active_by_tenant: botRes.active_by_tenant || {},
           worker_online: Boolean(botRes.worker_online),
         };
         this.botSummaryLoaded = true;
@@ -720,7 +794,10 @@ export class SuperAdminPage implements OnInit, OnDestroy {
     this.adminEmail = '';
     this.adminPassword = '';
     this.showCreateAdminPassword = false;
-    this.maxConcurrentBots = 5;
+    this.maxConcurrentBots =
+      this.botQuotaMode === 'strict'
+        ? Math.max(1, Math.min(5, this.createRemainingBots || 1))
+        : Math.max(1, Math.min(5, this.globalPoolMaxBots || 5));
     this.createPhotoFile = null;
     this.createPhotoPreview = '';
     this.createErr = '';
@@ -877,7 +954,13 @@ export class SuperAdminPage implements OnInit, OnDestroy {
 
   get isCreateBotsInvalid(): boolean {
     const botsNum = Number(this.maxConcurrentBots);
-    return !Number.isFinite(botsNum) || botsNum < 1 || botsNum > 50;
+    return (
+      !Number.isFinite(botsNum) ||
+      botsNum < 1 ||
+      botsNum > 5000 ||
+      this.isCreateSingleOverGlobal ||
+      this.isCreateBotsOverPool
+    );
   }
 
   get hasMissingCreateMandatoryFields(): boolean {
@@ -929,7 +1012,13 @@ export class SuperAdminPage implements OnInit, OnDestroy {
       parts.push('password must be at least 6 characters');
     }
     if (botsBad) {
-      parts.push('max concurrent bots must be between 1 and 50');
+      parts.push(
+        this.isCreateBotsOverPool
+          ? `max concurrent bots cannot exceed remaining pool capacity (${this.createRemainingBots})`
+          : this.isCreateSingleOverGlobal
+            ? `single org cannot exceed Global Bot Pool (${this.globalPoolMaxBots})`
+            : 'max concurrent bots must be between 1 and 5000'
+      );
     }
     return this.formatMandatorySummary(parts);
   }
@@ -1043,7 +1132,13 @@ export class SuperAdminPage implements OnInit, OnDestroy {
 
   get isEditBotsInvalid(): boolean {
     const botsNum = Number(this.editMaxConcurrentBots);
-    return !Number.isFinite(botsNum) || botsNum < 1 || botsNum > 50;
+    return (
+      !Number.isFinite(botsNum) ||
+      botsNum < 1 ||
+      botsNum > 5000 ||
+      this.isEditSingleOverGlobal ||
+      this.isEditBotsOverPool
+    );
   }
 
   get hasMissingEditMandatoryFields(): boolean {
@@ -1072,7 +1167,13 @@ export class SuperAdminPage implements OnInit, OnDestroy {
       parts.push('enter a valid email');
     }
     if (botsBad) {
-      parts.push('max concurrent bots must be between 1 and 50');
+      parts.push(
+        this.isEditBotsOverPool
+          ? `max concurrent bots cannot exceed available pool capacity (${this.editRemainingBots})`
+          : this.isEditSingleOverGlobal
+            ? `single org cannot exceed Global Bot Pool (${this.globalPoolMaxBots})`
+            : 'max concurrent bots must be between 1 and 5000'
+      );
     }
     return this.formatMandatorySummary(parts);
   }
@@ -1627,6 +1728,10 @@ export class SuperAdminPage implements OnInit, OnDestroy {
       }
       this.brand.updateAppName(this.platformSettings.app_name);
       this.resetSecretUiState();
+      this.botSummary.pool_max_concurrent = Number(
+        this.platformSettings.bot_max_concurrent || this.botSummary.pool_max_concurrent || 5
+      );
+      this.botSummary.quota_mode = this.platformSettings.bot_quota_mode === 'strict' ? 'strict' : 'shared';
       this.settingsMsg = res?.message || 'Platform settings saved successfully.';
     } catch (err: any) {
       this.settingsErr = err?.error?.detail?.[0]?.msg || err?.error?.detail || 'Failed to save settings.';

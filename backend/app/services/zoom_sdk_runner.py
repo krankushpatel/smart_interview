@@ -399,6 +399,31 @@ def build_zoom_sdk_bot_html(
           tryAutoEnableAudioAndVideo();
           return true;
         }},
+        setMuted: function (muted) {{
+          return new Promise((resolve) => {{
+            const wantMute = !!muted;
+            if (typeof ZoomMtg === "undefined" || typeof ZoomMtg.mute !== "function") {{
+              resolve({{ ok: false, error: "sdk_mute_unavailable" }});
+              return;
+            }}
+            try {{
+              ZoomMtg.mute({{
+                mute: wantMute,
+                success: function () {{
+                  resolve({{ ok: true, muted: wantMute }});
+                }},
+                error: function (err) {{
+                  resolve({{
+                    ok: false,
+                    error: (err && (err.errorMessage || err.reason)) || "sdk_mute_failed",
+                  }});
+                }},
+              }});
+            }} catch (e) {{
+              resolve({{ ok: false, error: String(e) }});
+            }}
+          }});
+        }},
         leave: function () {{
           return new Promise((resolve) => {{
             if (typeof ZoomMtg === "undefined" || !ZoomMtg.leaveMeeting) {{
@@ -484,18 +509,19 @@ def build_zoom_sdk_bot_html(
           if (!data) return;
           const content = data.content;
           const text = String(
-            (content && typeof content === "object" ? content.text : content) ||
+            (content && typeof content === "object" ? (content.text || content.message) : content) ||
             data.message ||
+            (data.chatMsg && (data.chatMsg.text || data.chatMsg.message)) ||
             ""
           ).trim();
           if (!text) return;
-          const msgId = String((content && content.messageId) || "");
+          const msgId = String((content && content.messageId) || data.msgId || "");
           if (msgId) {{
             if (state.seenMsgIds.has(msgId)) return;
             state.seenMsgIds.add(msgId);
           }}
           const senderId = Number(data.senderId) || 0;
-          const senderName = String(data.sender || "").trim();
+          const senderName = String(data.sender || data.senderName || "").trim();
           if (state.botUserId && senderId && senderId === state.botUserId) return;
           if (
             senderName &&

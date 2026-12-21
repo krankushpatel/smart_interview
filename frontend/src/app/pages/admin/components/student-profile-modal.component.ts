@@ -230,9 +230,19 @@ import { UiNumberInputComponent } from '../../../components/ui-number-input/ui-n
               <div class="hist-row" *ngFor="let h of data.history; let i = index">
                 <div>
                   <strong>Attempt {{ getAttemptDisplayNumber(h, i) }}</strong>
-                  <div class="muted">{{ h.submitted_at ? (h.submitted_at | date:'medium') : 'Completed' }}</div>
+                  <div class="muted">
+                    {{ h.submitted_at ? (h.submitted_at | date:'medium') : 'Completed' }}
+                    <ng-container *ngIf="h.total_questions">
+                      &middot; {{ h.questions_attempted ?? h.questions_answered ?? 0 }}/{{ h.total_questions }} Attempted
+                      &middot; {{ h.questions_skipped ?? 0 }} Skipped
+                    </ng-container>
+                  </div>
                 </div>
                 <div class="hist-right">
+                  <span class="pill danger" *ngIf="h.status === 'terminated'">Terminated</span>
+                  <span class="pill" [class.danger]="(h.proctoring_count || 0) > 0" *ngIf="(h.proctoring_count || 0) > 0">
+                    {{ h.proctoring_count }} Proctor
+                  </span>
                   <span class="pill info" *ngIf="h.score !== null && h.score !== undefined">Score: {{ h.score }}%</span>
                   <span class="pill" [class.ok]="h.decision === 'Selected'" [class.danger]="h.decision === 'Rejected'">
                     {{ h.decision || 'Submitted' }}
@@ -272,6 +282,8 @@ import { UiNumberInputComponent } from '../../../components/ui-number-input/ui-n
     <app-attempt-preview-modal
       [open]="previewOpen"
       [username]="data?.profile?.username || ''"
+      [studentName]="data?.profile?.name || ''"
+      [studentEmail]="data?.profile?.email || ''"
       [sessionId]="previewSessionId"
       [attemptNumber]="previewAttemptNum"
       (closed)="previewOpen = false"
@@ -723,41 +735,23 @@ export class StudentProfileModalComponent implements OnChanges {
     if (!this.data) return;
     const sid = h.session_id || 'default';
     const details = await this.adminService.getAttemptDetails(this.data.profile.username, sid);
-    const submissions = details?.submissions || [];
-    const result = details?.result || (submissions.length ? {
-      student_name: this.data.profile.name,
-      username: this.data.profile.username,
-      email: this.data.profile.email,
-      final_result: {
-        adjusted_score: h.score ?? 0,
-        raw_score: h.score ?? 0,
-        decision: h.decision || 'Pending Evaluation',
-        summary: 'Evaluation is pending or in progress. Recorded answers are listed below.',
-      },
-      questions: submissions.map((s: any, idx: number) => ({
-        id: s.question_id ?? idx + 1,
-        question: s.question_text || s.question || '',
-        answer: s.answer || '',
-        score: s.score ?? 0,
-        feedback: s.feedback || '',
-      })),
-    } : null);
-    if (!result) {
-      window.alert('No evaluation result or recorded responses found for this attempt yet.');
-      return;
-    }
     const sidShort = sid ? sid.substring(0, 8) : 'unknown';
     const suffix = `_Attempt${attemptNum}_${sidShort}`;
-    await this.pdfGenerator.generateFromResult(
+    const ok = await this.pdfGenerator.generateFromAttemptDetails(
+      details,
       {
-        ...result,
-        student_name: result.student_name || this.data.profile.name,
-        username: result.username || this.data.profile.username,
-        email: result.email || this.data.profile.email,
+        student_name: this.data.profile.name,
+        username: this.data.profile.username,
+        email: this.data.profile.email,
+        score: h.score ?? null,
+        decision: h.decision || 'Pending Evaluation',
       },
       suffix,
       false,
     );
+    if (!ok) {
+      window.alert('No evaluation result, recorded responses, or proctoring logs found for this attempt yet.');
+    }
   }
 
   askReEvaluate(h: any, attemptNum: number): void {

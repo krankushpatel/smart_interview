@@ -557,6 +557,24 @@ class ZoomWebAdapter(BasePlatformAdapter):
                 return True
         return False
 
+    async def set_mic_muted(self, muted: bool) -> bool:
+        sdk_state = await self._get_sdk_state()
+        if sdk_state is not None and sdk_state.get("joined"):
+            try:
+                res = await self.page.evaluate(
+                    "(m) => window.__AI_ZOOM_SDK_BRIDGE__ && window.__AI_ZOOM_SDK_BRIDGE__.setMuted ? window.__AI_ZOOM_SDK_BRIDGE__.setMuted(m) : null",
+                    bool(muted),
+                )
+                if isinstance(res, dict) and res.get("ok"):
+                    return True
+            except Exception:
+                pass
+        try:
+            await self.page.mouse.move(640, 680)
+        except Exception:
+            pass
+        return await super().set_mic_muted(muted)
+
     async def read_new_messages(self) -> List[ChatMessage]:
         sdk_state = await self._get_sdk_state()
         if sdk_state is not None:
@@ -580,17 +598,49 @@ class ZoomWebAdapter(BasePlatformAdapter):
                     return []
             except Exception:
                 pass
+        try:
+            now_ts = asyncio.get_running_loop().time()
+            last_try = float(getattr(self, "_last_open_chat_try", 0.0) or 0.0)
+            if now_ts - last_try >= 4.0:
+                chat_open = False
+                input_sels = [
+                    '.ProseMirror[contenteditable="true"]',
+                    '.tiptap[contenteditable="true"]',
+                    'div[contenteditable="true"][aria-label*="message" i]',
+                    'textarea[placeholder*="Type message" i]',
+                    '[data-testid="chat-input"]',
+                ]
+                for frame in self._candidate_frames():
+                    if await self._fast_any_visible(input_sels, frame=frame, timeout_ms=200):
+                        chat_open = True
+                        break
+                if not chat_open:
+                    self._last_open_chat_try = now_ts
+                    await self.open_chat()
+        except Exception:
+            pass
         for frame in self._candidate_frames():
             try:
                 raw_items = await frame.evaluate("""() => {
                     const out = [];
                     document.querySelectorAll('.chat-item__chat-info, .new-chat-message__container, .chat-message__container, [data-testid="chat-message"]').forEach((el) => {
                         const s = el.querySelector('.chat-item__sender, .new-chat-message__sender, [data-testid="chat-sender"]');
-                        const b = el.querySelector('.chat-message__text-content, .new-chat-message__text-content, [data-testid="chat-text"]');
-                        const text = (b ? b.innerText : el.innerText || "").trim();
+                        const b = el.querySelector('.chat-message__text-content, .new-chat-message__text-content, [data-testid="chat-text"], [class*="chat-message__text"], [class*="message-content"], [class*="text-content"]');
+                        const sender = (s ? s.innerText : "").trim();
+                        let text = (b ? b.innerText : "").trim();
+                        if (!text) {
+                            const rawLines = String(el.innerText || "").split("\\n").map((x) => x.trim()).filter(Boolean);
+                            const filtered = rawLines.filter((line) => {
+                                if (sender && line.toLowerCase() === sender.toLowerCase()) return false;
+                                if (/^\\d{1,2}:\\d{2}(\\s*[ap]m)?$/i.test(line)) return false;
+                                if (/^from\\s+.+\\s+to\\s+/i.test(line)) return false;
+                                return true;
+                            });
+                            text = (filtered.length ? filtered[filtered.length - 1] : rawLines.join(" ")).trim();
+                        }
                         if (!text) return;
                         if (!el.dataset.botMid) { window.__botSeq = (window.__botSeq || 0) + 1; el.dataset.botMid = "zm_" + window.__botSeq; }
-                        out.push({ id: el.getAttribute("data-id") || el.id || el.dataset.botMid, sender: (s ? s.innerText : "").trim(), text });
+                        out.push({ id: el.getAttribute("data-id") || el.id || el.dataset.botMid, sender, text });
                     });
                     return out;
                 }""")

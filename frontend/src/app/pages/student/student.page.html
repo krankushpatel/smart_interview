@@ -501,7 +501,9 @@
       <strong>Proctor Message:</strong> {{ meetingProctorNotice }}
     </div>
     <div class="msg-err" *ngIf="meetingWarningMsg">{{ meetingWarningMsg }}</div>
-    <div class="msg-err" *ngIf="meetingRoomState === 'preparing' && meetingInfo.bot_error">Session notice: {{ meetingInfo.bot_error }}</div>
+    <div class="msg-err" *ngIf="meetingRoomState === 'preparing' && meetingInfo.bot_error">
+      Server is busy preparing your session. Please wait or kindly contact your company/institution.
+    </div>
 
     <div class="schedule-card">
       <div class="sched-row">

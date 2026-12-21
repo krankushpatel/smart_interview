@@ -141,6 +141,38 @@ class PageBookSlotPayload(BaseModel):
     end_time: str = Field(..., max_length=64)
 
 
+_STUDENT_SAFE_SERVER_BUSY_MSG = (
+    "Server is currently busy. Please try again in a moment, or kindly contact your company/institution."
+)
+
+
+def _sanitize_student_error(raw_detail: str, *, status_code: int = 500) -> str:
+    """Hide internal bot/container/infrastructure errors from student-facing views."""
+    txt = str(raw_detail or "").strip()
+    low = txt.lower()
+    if status_code >= 500 or any(
+        tok in low
+        for tok in (
+            "bot",
+            "docker",
+            "container",
+            "npipe",
+            "playwright",
+            "chromium",
+            "localhost:",
+            "127.0.0.1",
+            "http 5",
+            "503",
+            "502",
+            "traceback",
+            "daemon",
+            "pool is full",
+        )
+    ):
+        return _STUDENT_SAFE_SERVER_BUSY_MSG
+    return txt or _STUDENT_SAFE_SERVER_BUSY_MSG
+
+
 def _verify_bot_secret(x_bot_secret: Optional[str]) -> None:
     if not x_bot_secret or x_bot_secret.strip() != bot_internal_secret():
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid bot worker secret.")
@@ -645,6 +677,20 @@ async def prepare_and_dispatch_meeting(
         templates.append([float(v) for v in student_doc["face_descriptor"]])
 
     timer_sec = int(effective.get("question_timer_sec", 300))
+    global_bot_limit = max(1, int(eff_platform.get("bot_max_concurrent", 5)))
+    tenants_coll = getattr(db, "tenants", None)
+    tenant_quota_doc = (
+        tenants_coll.find_one({"tenant_id": tenant_id}, {"_id": 0, "max_concurrent_bots": 1})
+        if tenants_coll is not None
+        else None
+    ) or {}
+    raw_tenant_limit = tenant_quota_doc.get("max_concurrent_bots")
+    try:
+        parsed_tenant_limit = max(1, int(raw_tenant_limit)) if raw_tenant_limit is not None else global_bot_limit
+    except (TypeError, ValueError):
+        parsed_tenant_limit = global_bot_limit
+    tenant_bot_limit = min(global_bot_limit, parsed_tenant_limit)
+
     bot_payload = {
         "tenant_id": tenant_id,
         "username": username,
@@ -666,7 +712,8 @@ async def prepare_and_dispatch_meeting(
         "face_match_threshold_arrival": settings.face_match_threshold_pre_exam,
         "face_match_threshold_continuous": settings.face_match_threshold_continuous,
         "bot_name": eff_platform.get("bot_name", "AI Interviewer"),
-        "max_concurrent": int(eff_platform.get("bot_max_concurrent", 5)),
+        "max_concurrent": global_bot_limit,
+        "tenant_max_concurrent": tenant_bot_limit,
         "headless": bool(eff_platform.get("bot_headless", True)),
         "silence_timeout_sec": int(eff_platform.get("bot_silence_timeout_sec", 25)),
         "warn_before_sec": int(eff_platform.get("bot_warn_before_sec", 60)),
@@ -680,6 +727,9 @@ async def prepare_and_dispatch_meeting(
         "callback_url": f"{settings.frontend_url if False else f'http://localhost:{settings.backend_port}'}/meetings/bot-callback",
         "frame_url": f"http://localhost:{settings.backend_port}/meetings/bot-frame",
         "audio_chunk_url": f"http://localhost:{settings.backend_port}/meetings/bot-audio-chunk",
+        "bot_control_ws_url": (
+            f"ws://localhost:{settings.backend_port}/ws/bot-control/{quote(tenant_id)}/{quote(username)}"
+        ),
         "secret": bot_internal_secret(),
         "proxy_enabled": bool(eff_platform.get("proxy_enabled", False)),
         "proxy_gateway_url": str(eff_platform.get("proxy_gateway_url") or ""),
@@ -708,7 +758,14 @@ async def prepare_and_dispatch_meeting(
 
     dispatch_res = await launch_bot_worker_session(bot_payload)
     if not dispatch_res.get("dispatched"):
-        dispatch_err = str(dispatch_res.get("error") or "Interview host is temporarily unavailable. Please retry in a few seconds.")
+        dispatch_err = str(dispatch_res.get("error") or "Worker launch failed.")
+        log.warning(
+            "[MeetingDispatch] Unavailable for %s/%s (session=%s): %s",
+            tenant_id,
+            username,
+            session_id,
+            dispatch_err,
+        )
         end_exam_session(db, tenant_id, username, session_id, completed=False, termination_reason="")
         if not reused_bot and not active_live:
             refund_failed_attempt_if_eligible(
@@ -734,7 +791,7 @@ async def prepare_and_dispatch_meeting(
         admin_ws_manager.schedule_broadcast(db, tenant_id)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=dispatch_err,
+            detail=_sanitize_student_error(dispatch_err, status_code=status.HTTP_503_SERVICE_UNAVAILABLE),
         )
 
     is_same_running = bool(
@@ -778,7 +835,11 @@ async def prepare_and_dispatch_meeting(
         "session_id": session_id,
         "redirect_url": candidate_url,
         "bot_dispatched": bool(dispatch_res.get("dispatched")),
-        "bot_error": dispatch_res.get("error"),
+        "bot_error": (
+            _sanitize_student_error(str(dispatch_res.get("error") or ""), status_code=500)
+            if dispatch_res.get("error")
+            else None
+        ),
     }
 
 
@@ -1147,24 +1208,34 @@ async def launch_meeting_from_email(
     except HTTPException as exc:
         vp_q = f"&voice_pass={quote(voice_pass)}" if voice_pass else ""
         retry_url = f"/meetings/launch?tenant_id={quote(tid)}&username={quote(uname)}{vp_q}"
-        detail_str = str(exc.detail or "Please retry shortly or contact your administrator.")
-        low_detail = detail_str.lower()
+        raw_detail_str = str(exc.detail or "")
+        low_detail = raw_detail_str.lower()
         is_late_missed = "10-minute" in low_detail or "missed" in low_detail or "another interview scheduled" in low_detail
         is_busy = exc.status_code == status.HTTP_409_CONFLICT and not is_late_missed
+        is_server_busy = exc.status_code >= 500
+        safe_msg = _sanitize_student_error(raw_detail_str, status_code=exc.status_code)
         return _render_gate_page(
             headline=(
                 "Scheduled Slot Missed"
                 if is_late_missed
-                else ("Interview Room Currently Busy" if is_busy else "Unable to Launch Interview")
+                else (
+                    "Interview Room Currently Busy"
+                    if is_busy
+                    else ("Server Busy" if is_server_busy else "Unable to Launch Interview")
+                )
             ),
-            message=detail_str,
+            message=safe_msg,
             candidate_name=disp,
             username=uname,
             tenant_id=tid,
-            badge="Slot Missed" if is_late_missed else ("Room In Use" if is_busy else "Launch Error"),
-            badge_color="#ef4444" if is_late_missed else ("#f59e0b" if is_busy else "#ef4444"),
-            action_url=retry_url if is_busy else "",
-            action_label="Retry Joining Now" if is_busy else "",
+            badge=(
+                "Slot Missed"
+                if is_late_missed
+                else ("Room In Use" if is_busy else ("Server Busy" if is_server_busy else "Launch Notice"))
+            ),
+            badge_color="#ef4444" if is_late_missed else ("#f59e0b" if (is_busy or is_server_busy) else "#ef4444"),
+            action_url=retry_url if (is_busy or is_server_busy) else "",
+            action_label="Try Again" if is_server_busy else ("Retry Joining Now" if is_busy else ""),
             status_code=exc.status_code,
         )
     if provider != "web_portal":
