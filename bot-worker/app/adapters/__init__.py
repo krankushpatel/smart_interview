@@ -289,13 +289,30 @@ class GoogleMeetAdapter(BasePlatformAdapter):
             timeout_ms=300,
         )
 
+    async def _dismiss_infinity_mirror(self, timeout_ms: int = 2500) -> bool:
+        sel = 'button:has-text("Show my screen anyway")'
+        try:
+            loc = self.page.locator(sel).first
+            if hasattr(loc, "wait_for"):
+                await loc.wait_for(state="visible", timeout=timeout_ms)
+                await loc.click(timeout=1500)
+                return True
+        except Exception:
+            pass
+        return await self._click_first([sel], timeout_ms=min(800, timeout_ms))
+
     async def start_screen_share(self) -> bool:
-        if await self.worker.is_screen_share_active():
+        if await self.worker.is_screen_share_active() or await self._any_visible(
+            ['button:has-text("Stop presenting")', '[aria-label*="Stop presenting" i]'],
+            timeout_ms=400,
+        ):
+            await self._dismiss_infinity_mirror(timeout_ms=400)
             return True
         if not await self._click_first(['button[aria-label*="Present now" i]', 'button[aria-label*="Share screen" i]'], timeout_ms=2500):
             return False
         await asyncio.sleep(0.5)
         if await self.worker.wait_for_screen_share(timeout_sec=1.5):
+            await self._dismiss_infinity_mirror(timeout_ms=2500)
             return True
         await self._click_first(
             [
@@ -307,7 +324,10 @@ class GoogleMeetAdapter(BasePlatformAdapter):
             ],
             timeout_ms=1800,
         )
-        return await self.worker.wait_for_screen_share(timeout_sec=3.0)
+        ok = await self.worker.wait_for_screen_share(timeout_sec=3.0)
+        if ok:
+            await self._dismiss_infinity_mirror(timeout_ms=2500)
+        return ok
 
     async def get_participant_count(self) -> Optional[int]:
         if await self.has_everyone_else_left():
@@ -325,9 +345,36 @@ class GoogleMeetAdapter(BasePlatformAdapter):
         )
         if cnt is not None:
             return cnt
-        return await self._extract_count_from_button_parents(
+        cnt = await self._extract_count_from_button_parents(
             'button[aria-label*="People" i], button[aria-label*="Show everyone" i]'
         )
+        if cnt is not None:
+            return cnt
+        try:
+            raw = await self.page.evaluate(
+                """() => {
+                    const pills = Array.from(document.querySelectorAll('div[jsname="ocqpFe"], button[jsname="ocqpFe"]'));
+                    let countVal = null;
+                    for (const el of pills) {
+                        const r = el.getBoundingClientRect();
+                        if (r.width <= 0 || r.height <= 0) continue;
+                        const txt = (el.innerText || '').trim();
+                        if (/^\\d{1,4}$/.test(txt)) {
+                            const n = parseInt(txt, 10);
+                            if (n >= 1) { countVal = n; break; }
+                        }
+                    }
+                    if (countVal === null) return null;
+                    const bodyL = (document.body ? document.body.innerText : '').toLowerCase();
+                    const selfPresenting = bodyL.includes('(you, presenting') || bodyL.includes('you are presenting');
+                    return selfPresenting ? Math.max(1, countVal - 1) : countVal;
+                }"""
+            )
+            if isinstance(raw, int) and raw >= 1:
+                return raw
+        except Exception:
+            pass
+        return None
 
     async def admit_waiting_participants(self) -> bool:
         return await self._click_first(['button:has-text("Admit all")', 'button:has-text("Admit")'], timeout_ms=400)

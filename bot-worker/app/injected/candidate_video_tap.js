@@ -158,9 +158,11 @@
 
   function isIdentityMonitoringActive() {
     try {
+      if (window.__AI_BOT_OFFLOAD_IDENTITY__ === true) return false;
       if (window.__AI_BOT_IDENTITY_ACTIVE__ === false) return false;
-      if (typeof window.top !== "undefined" && window.top && window.top !== window && window.top.__AI_BOT_IDENTITY_ACTIVE__ === false) {
-        return false;
+      if (typeof window.top !== "undefined" && window.top && window.top !== window) {
+        if (window.top.__AI_BOT_OFFLOAD_IDENTITY__ === true) return false;
+        if (window.top.__AI_BOT_IDENTITY_ACTIVE__ === false) return false;
       }
     } catch (_) {}
     return true;

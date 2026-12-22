@@ -502,14 +502,14 @@ class BasePlatformAdapter(ABC):
         for sel in input_selectors:
             try:
                 loc = target.locator(sel).first
-                if not await loc.is_visible(timeout=700):
+                if not await loc.is_visible(timeout=1500):
                     continue
-                await loc.click(timeout=1500)
+                await loc.click(timeout=3000)
                 await asyncio.sleep(0.1)
                 tag = await loc.evaluate("(el) => el.tagName.toLowerCase()")
                 is_ce = await loc.evaluate("(el) => Boolean(el.isContentEditable)")
                 if tag in ("textarea", "input") and not is_ce:
-                    await loc.fill(text, timeout=1500)
+                    await loc.fill(text, timeout=3000)
                 else:
                     lines = text.splitlines()
                     for i, line in enumerate(lines):
@@ -517,21 +517,26 @@ class BasePlatformAdapter(ABC):
                             await self.page.keyboard.insert_text(line)
                         if i < len(lines) - 1:
                             await self.page.keyboard.press("Shift+Enter")
-                await asyncio.sleep(0.15)
+                await asyncio.sleep(0.2)
                 sent = False
                 for btn_sel in send_button_selectors:
                     try:
                         btn = target.locator(btn_sel).first
-                        if await btn.is_visible(timeout=400) and await btn.is_enabled(timeout=400):
-                            await btn.click(timeout=1000)
-                            sent = True
-                            break
+                        if await btn.is_visible(timeout=800):
+                            if not await btn.is_enabled(timeout=800):
+                                await asyncio.sleep(0.2)
+                            if await btn.is_enabled(timeout=800):
+                                await btn.click(timeout=2000)
+                                sent = True
+                                break
                     except Exception:
                         continue
                 if not sent:
                     await self.page.keyboard.press("Enter")
                 self._record_sent_message(text)
                 return True
-            except Exception:
+            except Exception as exc:
+                log.warning("[%s] _type_and_send failed for %s: %s", self.platform_name, sel, exc)
                 continue
+        log.warning("[%s] _type_and_send exhausted all selectors; message dropped.", self.platform_name)
         return False

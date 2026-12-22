@@ -615,6 +615,8 @@ class BrowserWorker:
         await self._context.add_init_script(
             f"window.__AI_BOT_IDENTITY_ACTIVE__ = {'true' if self._identity_monitoring_enabled else 'false'};"
         )
+        if _FACE_API_BUNDLE.exists() and _FACE_MODELS_DIR.exists():
+            await self._context.add_init_script("window.__AI_BOT_OFFLOAD_IDENTITY__ = true;")
         await self._context.add_init_script(canvas_js)
         await self._context.add_init_script(audio_js)
         if video_js:
@@ -761,8 +763,11 @@ class BrowserWorker:
             return False
         for frame in self.page.frames:
             try:
-                st = await frame.evaluate(
-                    "() => window.__AI_INTERVIEWER_DISPLAY__ ? window.__AI_INTERVIEWER_DISPLAY__.getState() : null"
+                st = await asyncio.wait_for(
+                    frame.evaluate(
+                        "() => window.__AI_INTERVIEWER_DISPLAY__ ? window.__AI_INTERVIEWER_DISPLAY__.getState() : null"
+                    ),
+                    timeout=2.0,
                 )
                 if isinstance(st, dict) and st.get("displayShareActive"):
                     return True
@@ -1547,8 +1552,8 @@ class BrowserWorker:
                                     return found;
                                 };
 
-                                // Stage 1: Fast TinyFaceDetector
-                                const tinyOpts = new window.faceapi.TinyFaceDetectorOptions({ inputSize: 512, scoreThreshold: 0.30 });
+                                // Stage 1: Fast TinyFaceDetector (320px keeps CPU headroom in 2-vCPU Docker containers)
+                                const tinyOpts = new window.faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.30 });
                                 let dets = await detectFullOrZoomed(tinyOpts, 0.30);
                                 let detectorUsed = dets.length > 0 ? 'tiny_face_detector' : 'none';
 

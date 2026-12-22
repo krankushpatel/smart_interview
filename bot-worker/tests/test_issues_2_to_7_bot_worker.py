@@ -787,6 +787,106 @@ class TestBotWorkerIssues2To7(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(bw._identity_monitoring_enabled)
         self.assertEqual(eval_calls[-1][1], True)
 
+    async def test_gmeet_2026_participant_pill_and_infinity_mirror_dismiss(self) -> None:
+        # Mock page.evaluate returning Meet 2026 ocqpFe pill count adjusted for "(You, presenting"
+        class _PillPage(_FakeFrameOrPage):
+            def __init__(self, pill_result):
+                super().__init__(url="https://meet.google.com/abc-defg-hij", body="")
+                self._pill_result = pill_result
+                self.clicked_sels = []
+
+            async def evaluate(self, script, *_args):
+                if "ocqpFe" in script:
+                    return self._pill_result
+                return None
+
+        pg1 = _PillPage(1)
+        gm1 = GoogleMeetAdapter(_make_worker(pg1))
+        self.assertEqual(await gm1.get_participant_count(), 1)
+
+        pg2 = _PillPage(2)
+        gm2 = GoogleMeetAdapter(_make_worker(pg2))
+        self.assertEqual(await gm2.get_participant_count(), 2)
+
+        # Verify start_screen_share attempts to dismiss "Show my screen anyway"
+        clicked = []
+
+        async def _rec_click(sels, **_kw):
+            clicked.extend(sels)
+            return True
+
+        async def _is_shared():
+            return True
+
+        w = _make_worker(_PillPage(1))
+        w.is_screen_share_active = _is_shared
+        gm_s = GoogleMeetAdapter(w)
+        gm_s._click_first = _rec_click  # type: ignore[method-assign]
+        self.assertTrue(await gm_s.start_screen_share())
+        self.assertTrue(any("Show my screen anyway" in s for s in clicked))
+
+    async def test_chat_retry_offload_flag_and_stop_presenting_guard(self) -> None:
+        from app.orchestrator import InterviewOrchestrator
+
+        # 1. Default aux verify interval raised to 8.0s to protect 2-vCPU container headroom
+        self.assertEqual(BotWorkerSettings().identity_verify_interval_sec, 8.0)
+
+        # 2. _send_chat_reliable retries on transient failure and succeeds
+        attempts = {"send": 0, "open": 0}
+
+        class _FlakyAdapter:
+            async def send_chat(self, _text):
+                attempts["send"] += 1
+                if attempts["send"] == 1:
+                    raise TimeoutError("UI busy")
+                return attempts["send"] >= 3
+
+            async def open_chat(self):
+                attempts["open"] += 1
+                return True
+
+        orch = InterviewOrchestrator(
+            tenant_id="t1",
+            username="u1",
+            session_id="s_retry",
+            candidate_name="U1",
+            meeting_url="https://meet.google.com/abc-defg-hij",
+            provider="google_meet",
+            questions=[{"question_id": 1, "question": "Hi?"}],
+            config=BotWorkerSettings(),
+        )
+        orch.adapter = _FlakyAdapter()  # type: ignore[assignment]
+        self.assertTrue(await orch._send_chat_reliable("Question 1", retries=2))
+        self.assertEqual(attempts["send"], 3)
+        self.assertEqual(attempts["open"], 2)
+
+        # 3. GoogleMeetAdapter.start_screen_share must NOT click Share screen if Stop presenting is visible
+        gm_p = _FakeFrameOrPage(url="https://meet.google.com/abc-defg-hij", body="")
+        gm_w = _make_worker(gm_p)
+
+        async def _false_share():
+            return False
+
+        gm_w.is_screen_share_active = _false_share
+        gm_guard = GoogleMeetAdapter(gm_w)
+        clicked_groups = []
+
+        async def _any_vis(sels, **_kw):
+            return any("Stop presenting" in s for s in sels)
+
+        async def _track_click(sels, **_kw):
+            clicked_groups.append(list(sels))
+            return True
+
+        gm_guard._any_visible = _any_vis  # type: ignore[method-assign]
+        gm_guard._click_first = _track_click  # type: ignore[method-assign]
+        self.assertTrue(await gm_guard.start_screen_share())
+        self.assertFalse(any("Share screen" in s for grp in clicked_groups for s in grp))
+
+        # 4. candidate_video_tap.js checks __AI_BOT_OFFLOAD_IDENTITY__
+        vtap_src = (_WORKER_DIR / "app" / "injected" / "candidate_video_tap.js").read_text(encoding="utf-8")
+        self.assertIn("__AI_BOT_OFFLOAD_IDENTITY__", vtap_src)
+
 
 if __name__ == "__main__":
     unittest.main()

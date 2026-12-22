@@ -551,7 +551,7 @@ class InterviewOrchestrator:
             if not self._screen_share_active:
                 self._screen_share_active = await self._sync_visual_feed(try_share=True)
 
-            await self.adapter.send_chat(
+            await self._send_chat_reliable(
                 f"Welcome {self.candidate_name}! We have {len(self.questions)} question(s). Speak clearly and type /submit when ready for the next question (or /skip to skip)."
             )
             await asyncio.sleep(min(8.0, float(self.config.ready_buffer_sec)))
@@ -580,7 +580,9 @@ class InterviewOrchestrator:
                     time_limit_sec=q.time_limit_sec,
                     topic=q.category,
                 )
-                await self.adapter.send_chat(f"Question {idx + 1} of {total} ({q.category}):\n{q.text}\n\nType /submit when done or /skip to skip.")
+                await self._send_chat_reliable(
+                    f"Question {idx + 1} of {total} ({q.category}):\n{q.text}\n\nType /submit when done or /skip to skip."
+                )
                 try:
                     await self.adapter.read_new_messages()
                 except Exception:
@@ -878,7 +880,7 @@ class InterviewOrchestrator:
                 if cmd == "/end":
                     return "ended"
                 if cmd == "/repeat":
-                    await self.adapter.send_chat(f"Q{q_idx + 1} ({_fmt_mmss(rem)} left): {q.text}")
+                    await self._send_chat_reliable(f"Q{q_idx + 1} ({_fmt_mmss(rem)} left): {q.text}")
                 elif cmd == "/help":
                     await self.adapter.send_chat("Commands: /submit, /skip, /repeat, /end")
 
@@ -940,12 +942,34 @@ class InterviewOrchestrator:
                 if not self._screen_share_active:
                     self._screen_share_active = await self._sync_visual_feed(try_share=True)
                 elif not await self.worker.is_screen_share_active():
-                    log.info("[Orchestrator:%s] Screen share stopped mid-call; restoring bot camera fallback.", self.session_id)
-                    self._screen_share_active = await self._sync_visual_feed(try_share=False)
+                    # Double-check once after a short pause so transient JS busyness never toggles camera/share off.
+                    await asyncio.sleep(0.8)
+                    if not await self.worker.is_screen_share_active():
+                        log.info("[Orchestrator:%s] Screen share stopped mid-call; restoring bot camera fallback.", self.session_id)
+                        self._screen_share_active = await self._sync_visual_feed(try_share=False)
 
             await self._check_identity(now)
             await asyncio.sleep(0.5)
         return "auto_submitted"
+
+    async def _send_chat_reliable(self, text: str, *, retries: int = 2) -> bool:
+        """Retry critical chat messages (welcome, questions, /repeat) when meeting UI momentarily stalls."""
+        if not self.adapter:
+            return False
+        for attempt in range(retries + 1):
+            try:
+                if await self.adapter.send_chat(text):
+                    return True
+            except Exception as exc:
+                log.warning("[Orchestrator:%s] send_chat error (attempt %s/%s): %s", self.session_id, attempt + 1, retries + 1, exc)
+            if attempt < retries:
+                await asyncio.sleep(0.6)
+                try:
+                    await asyncio.wait_for(self.adapter.open_chat(), timeout=5.0)
+                except Exception:
+                    pass
+        log.warning("[Orchestrator:%s] send_chat dropped after %s attempts: %s", self.session_id, retries + 1, text[:80])
+        return False
 
     async def _sync_visual_feed(self, *, try_share: bool) -> bool:
         """Keep either Question Card screen share active or fall back to bot virtual camera cleanly."""
