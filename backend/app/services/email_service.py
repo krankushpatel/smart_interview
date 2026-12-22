@@ -179,7 +179,7 @@ async def send_schedule_email_async(
         return False
 
     provider_labels = {
-        "web_portal": "Chrome (Web Portal) Exam",
+        "web_portal": "Web Portal Exam",
         "zoom": "Zoom Video Meeting",
         "google_meet": "Google Meet",
         "teams": "Microsoft Teams",
@@ -190,7 +190,7 @@ async def send_schedule_email_async(
         "google_meet": "#059669",
         "teams": "#4f46e5",
     }
-    mode_label = provider_labels.get(provider, "Chrome (Web Portal) Exam")
+    mode_label = provider_labels.get(provider, "Web Portal Exam")
     accent = provider_colors.get(provider, "#2563eb")
     start_disp = _format_ist_12h(start_time)
     end_disp = _format_ist_12h(end_time)
@@ -269,7 +269,7 @@ async def send_schedule_email_async(
 
     cta_label = "Open Student Exam Portal" if provider == "web_portal" else f"Join {mode_label}"
     how_it_works = (
-        "<li>Click the button above during your scheduled window to pass Face &amp; Mic verification and begin on Chrome (Web Portal).</li>"
+        "<li>Click the button above during your scheduled window to pass Face &amp; Mic verification and begin on Web Portal.</li>"
         if provider == "web_portal"
         else (
             "<li>Click the Join button above during your scheduled window (verifies Face ID, attempts &amp; timetable"
@@ -582,7 +582,7 @@ async def send_late_slot_blocked_email_async(
         "zoom": "Zoom Video Meeting",
         "google_meet": "Google Meet",
         "teams": "Microsoft Teams",
-        "web_portal": "Chrome (Web Portal)",
+        "web_portal": "Web Portal",
     }.get(provider, provider.replace("_", " ").title())
     next_disp = _format_ist_12h(next_slot_start) if next_slot_start else "shortly"
     contact_note = f" ({reply_to})" if reply_to and "@" in reply_to else ""

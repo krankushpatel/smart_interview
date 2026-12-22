@@ -91,7 +91,7 @@
       </div>
     </div>
 
-    <!-- Unified Zoom-Style Clickable Slots for All Modes (1-hr Unlimited on Chrome/Teams; Exclusive on Zoom/Meet) -->
+    <!-- Unified Zoom-Style Clickable Slots for All Modes (1-hr Unlimited on Web Portal/Teams; Exclusive on Zoom/Meet) -->
     <div *ngIf="slotAvailability" class="slot-picker-section">
       <div class="section-hdr">
         <strong>
@@ -453,7 +453,7 @@
         [disabled]="busy || (scheduledProvider === 'web_portal' && !proctor.isMobileDevice() && (portalDisplayBlocked || portalDisplayUnsupported))"
         (click)="launchPortalExam()"
       >
-        {{ busy ? 'Starting Interview...' : (scheduledProvider === 'web_portal' ? 'Start Chrome (Web Portal) Exam →' : 'Start Interview in ' + providerLabel + ' →') }}
+        {{ busy ? 'Starting Interview...' : (scheduledProvider === 'web_portal' ? 'Start Web Portal Exam →' : 'Start Interview in ' + providerLabel + ' →') }}
       </button>
     </div>
   </div>

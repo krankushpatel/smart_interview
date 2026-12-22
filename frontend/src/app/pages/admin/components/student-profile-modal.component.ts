@@ -630,12 +630,12 @@ export class StudentProfileModalComponent implements OnChanges {
 
   formatProviderLabel(p?: string): string {
     const m: Record<string, string> = {
-      web_portal: 'Chrome (Web Portal)',
+      web_portal: 'Web Portal',
       zoom: 'Zoom Meeting',
       google_meet: 'Google Meet',
       teams: 'Microsoft Teams',
     };
-    return m[p || 'web_portal'] || 'Chrome (Web Portal)';
+    return m[p || 'web_portal'] || 'Web Portal';
   }
 
   formatSlotStatus(st?: string, isActive?: boolean): string {

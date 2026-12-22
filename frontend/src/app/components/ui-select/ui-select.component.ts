@@ -50,6 +50,22 @@ const ACTIVE_SELECTS = new Set<UiSelectComponent>();
         (click)="toggle($event)"
         (keydown)="onTriggerKeydown($event)"
       >
+        <svg
+          *ngIf="leadingIcon === 'clock'"
+          class="ui-select-leading"
+          width="15"
+          height="15"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <circle cx="12" cy="12" r="10"></circle>
+          <polyline points="12 6 12 12 16 14"></polyline>
+        </svg>
         <span
           class="opt-dot"
           *ngIf="selectedOption?.dotColor"
@@ -153,6 +169,11 @@ const ACTIVE_SELECTS = new Set<UiSelectComponent>();
       text-align: left;
       transition: border-color 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease;
       box-sizing: border-box;
+    }
+
+    .ui-select-leading {
+      flex-shrink: 0;
+      color: var(--text-secondary);
     }
 
     .ui-select-trigger:hover:not(:disabled) {
@@ -310,6 +331,7 @@ export class UiSelectComponent implements ControlValueAccessor, OnChanges, OnDes
   @Input() placeholder = 'Select...';
   @Input() compact = false;
   @Input() borderless = false;
+  @Input() leadingIcon: 'clock' | '' = '';
   @Input() disabled = false;
   @Input() ariaLabel = '';
 

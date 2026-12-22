@@ -261,8 +261,12 @@ def update_question_record(
         "send_text_only_to_ai": bool(send_text_only_to_ai),
         "updated_at": datetime.now(timezone.utc).isoformat(),
     }
+    update_doc: Dict[str, Any] = {"$set": set_fields}
+    if group_doc:
+        update_doc["$pull"] = {"excluded_group_ids": group_doc["group_id"]}
+
     try:
-        db.questions.update_one({"tenant_id": tenant_id, "question_id": question_id}, {"$set": set_fields})
+        db.questions.update_one({"tenant_id": tenant_id, "question_id": question_id}, update_doc)
     except DuplicateKeyError:
         _ensure_unique_question_in_org(db, tenant_id, q_norm, exclude_question_id=question_id)
         raise HTTPException(
@@ -297,6 +301,36 @@ def delete_question_record(db: Any, tenant_id: str, question_id: int) -> None:
     if cls and cls != "General":
         if db.questions.count_documents({"tenant_id": tenant_id, "class_name": cls}) == 0:
             db.classes.delete_one({"tenant_id": tenant_id, "name": cls})
+
+
+def remove_question_from_group(db: Any, tenant_id: str, question_id: int, group_id: str) -> Dict[str, Any]:
+    """
+    Remove a question from a specific group without deleting it from the Question Bank.
+    If the question was directly assigned to that group, revert it to Org-Wide; in all cases,
+    record the group in excluded_group_ids so org-wide inclusion/fallback also excludes it for that group.
+    """
+    existing = db.questions.find_one({"tenant_id": tenant_id, "question_id": question_id}, {"_id": 0})
+    if not existing:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Question not found.")
+
+    group_doc = _resolve_group(db, tenant_id, group_id)
+    if not group_doc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Valid group_id is required.")
+
+    gid = group_doc["group_id"]
+    set_fields: Dict[str, Any] = {"updated_at": datetime.now(timezone.utc).isoformat()}
+    if existing.get("group_id") == gid:
+        set_fields["group_id"] = None
+        set_fields["group_name"] = None
+
+    db.questions.update_one(
+        {"tenant_id": tenant_id, "question_id": question_id},
+        {
+            "$set": set_fields,
+            "$addToSet": {"excluded_group_ids": gid},
+        },
+    )
+    return db.questions.find_one({"tenant_id": tenant_id, "question_id": question_id}, {"_id": 0}) or {}
 
 
 def bulk_import_questions_records(
@@ -375,7 +409,12 @@ def get_scoped_category_metadata(
     cat_classes: Dict[str, set] = {}
     cat_groups: Dict[str, set] = {}
 
-    for q in db.questions.find({"tenant_id": tenant_id}, {"_id": 0, "category": 1, "class_name": 1, "group_id": 1}):
+    for q in db.questions.find(
+        {"tenant_id": tenant_id},
+        {"_id": 0, "category": 1, "class_name": 1, "group_id": 1, "excluded_group_ids": 1},
+    ):
+        if group_id and group_id in (q.get("excluded_group_ids") or []):
+            continue
         cat = (q.get("category") or "General").strip()
         cls = (q.get("class_name") or "General").strip()
         gid = q.get("group_id") or None
@@ -457,21 +496,41 @@ def _collect_scoped_question_pool(
             random.shuffle(pool)
         selection_mode = "individual_org_wide"
     elif not active_categories:
-        group_pool = list(db.questions.find({"tenant_id": tenant_id, "group_id": gid}, {"_id": 0}))
+        group_pool = list(
+            db.questions.find(
+                {"tenant_id": tenant_id, "group_id": gid, "excluded_group_ids": {"$ne": gid}},
+                {"_id": 0},
+            )
+        )
         if group_pool:
             if shuffle:
                 random.shuffle(group_pool)
             pool = group_pool
             selection_mode = "group_only"
         else:
-            org_pool = list(db.questions.find({"tenant_id": tenant_id, "group_id": None}, {"_id": 0}))
+            org_pool = list(
+                db.questions.find(
+                    {"tenant_id": tenant_id, "group_id": None, "excluded_group_ids": {"$ne": gid}},
+                    {"_id": 0},
+                )
+            )
             if shuffle:
                 random.shuffle(org_pool)
             pool = org_pool
             selection_mode = "org_fallback"
     else:
-        group_pool = list(db.questions.find({"tenant_id": tenant_id, "group_id": gid, **cat_filter}, {"_id": 0}))
-        org_pool = list(db.questions.find({"tenant_id": tenant_id, "group_id": None, **cat_filter}, {"_id": 0}))
+        group_pool = list(
+            db.questions.find(
+                {"tenant_id": tenant_id, "group_id": gid, "excluded_group_ids": {"$ne": gid}, **cat_filter},
+                {"_id": 0},
+            )
+        )
+        org_pool = list(
+            db.questions.find(
+                {"tenant_id": tenant_id, "group_id": None, "excluded_group_ids": {"$ne": gid}, **cat_filter},
+                {"_id": 0},
+            )
+        )
         if shuffle:
             random.shuffle(group_pool)
             random.shuffle(org_pool)

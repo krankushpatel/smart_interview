@@ -2,11 +2,12 @@ import { Component, EventEmitter, Input, OnChanges, Output, inject } from '@angu
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { AdminService } from '../../../services/admin.service';
+import { BulkDropzoneComponent } from '../../../components/ui-file-picker/bulk-dropzone.component';
 
 @Component({
   selector: 'app-add-student-modal',
   standalone: true,
-  imports: [CommonModule, FormsModule],
+  imports: [CommonModule, FormsModule, BulkDropzoneComponent],
   template: `
     <div class="modal-backdrop" *ngIf="open" (click)="close()">
       <div class="modal-box" (click)="$event.stopPropagation()">
@@ -53,25 +54,15 @@ import { AdminService } from '../../../services/admin.service';
 
         <!-- BULK IMPORT TAB -->
         <div class="tab-body" *ngIf="mode === 'bulk'">
-          <div class="bulk-hint-row">
-            <p class="hint" style="margin: 0;">
-              Upload a <code>.xlsx</code> or <code>.csv</code> file with columns <code>name, email</code>.
-              {{ groupName ? 'Auto-assigned to ' + groupName + '.' : 'Imported as Individual.' }}
-            </p>
-            <button type="button" class="btn-sm" (click)="downloadTemplate()">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
-                <polyline points="7 10 12 15 17 10"></polyline>
-                <line x1="12" y1="15" x2="12" y2="3"></line>
-              </svg>
-              <span>Template (.xlsx)</span>
-            </button>
-          </div>
-          <label class="dropzone">
-            <input type="file" accept=".csv,.xlsx" (change)="onBulkFile($event)" hidden />
-            <strong>{{ bulkFile ? bulkFile.name : 'Choose Excel (.xlsx) or CSV File' }}</strong>
-            <span>{{ bulkFile ? 'Click to replace selected file' : 'Required columns: name, email' }}</span>
-          </label>
+          <app-bulk-dropzone
+            [file]="bulkFile"
+            [disabled]="importing"
+            [minHeight]="152"
+            hint="Duplicate students won't be added."
+            (fileSelected)="setBulkFile($event)"
+            (fileError)="err = $event; bulkResult = null"
+            (templateClick)="downloadTemplate()"
+          ></app-bulk-dropzone>
 
           <div class="msg-err" *ngIf="err">{{ err }}</div>
           <div class="result-box" *ngIf="bulkResult">
@@ -113,11 +104,8 @@ import { AdminService } from '../../../services/admin.service';
     .mode-tabs { display: flex; gap: 8px; margin-bottom: 14px; border-bottom: 1px solid var(--border-color); padding-bottom: 10px; }
     .mode-tab { flex: 1; padding: 7px 10px; border: 1px solid var(--border-color); border-radius: 8px; background: var(--bg-primary); color: var(--text-secondary); font-weight: 600; font-size: 0.84rem; cursor: pointer; &.active { background: var(--accent); color: #fff; border-color: var(--accent); } }
     .tab-body { display: flex; flex-direction: column; min-height: 270px; }
-    .bulk-hint-row { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; margin-bottom: 12px; }
-    .btn-sm { display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border: 1px solid var(--border-color); border-radius: 7px; background: var(--bg-primary); color: var(--accent); font-weight: 600; font-size: 0.78rem; cursor: pointer; white-space: nowrap; }
     .hint { font-size: 0.84rem; color: var(--text-secondary); margin: 0 0 14px; line-height: 1.45; code { background: var(--bg-primary); padding: 1px 5px; border-radius: 4px; } }
     .field { margin-bottom: 12px; label { display: block; font-size: 0.84rem; font-weight: 600; color: var(--text-secondary); margin-bottom: 5px; } input { width: 100%; box-sizing: border-box; padding: 9px 11px; border-radius: 8px; border: 1px solid var(--border-color); background: var(--bg-primary); color: var(--text-primary); } }
-    .dropzone { flex: 1; min-height: 132px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 18px; margin-bottom: 12px; border: 1.5px dashed var(--border-color); border-radius: 10px; background: var(--bg-primary); text-align: center; cursor: pointer; transition: border-color 0.2s; &:hover { border-color: var(--accent); } strong { font-size: 0.9rem; color: var(--text-primary); word-break: break-word; } span { font-size: 0.8rem; color: var(--text-muted); } }
     .check-row { display: flex; align-items: center; gap: 8px; font-size: 0.86rem; color: var(--text-secondary); margin-bottom: 12px; cursor: pointer; }
     .msg-err { margin-bottom: 10px; padding: 10px; border-radius: 8px; background: rgba(239,68,68,0.14); color: var(--danger); font-size: 0.86rem; }
     .result-box { margin-bottom: 10px; padding: 10px 12px; border-radius: 8px; background: rgba(16,185,129,0.14); color: #10b981; font-size: 0.86rem; }
@@ -179,8 +167,8 @@ export class AddStudentModalComponent implements OnChanges {
     URL.revokeObjectURL(url);
   }
 
-  onBulkFile(e: Event): void {
-    this.bulkFile = (e.target as HTMLInputElement).files?.[0] || null;
+  setBulkFile(file: File | null): void {
+    this.bulkFile = file;
     this.bulkResult = null;
     this.err = '';
   }

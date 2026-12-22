@@ -52,7 +52,7 @@ type ConfMode = 'web_portal' | 'zoom' | 'google_meet' | 'teams';
         <div class="field">
           <label>Interview Platform / Mode</label>
           <div class="mode-grid">
-            <button type="button" class="mode-btn" [class.active]="mode === 'web_portal'" (click)="selectMode('web_portal')">Chrome (Web Portal)</button>
+            <button type="button" class="mode-btn" [class.active]="mode === 'web_portal'" (click)="selectMode('web_portal')">Web Portal</button>
             <button type="button" class="mode-btn" [class.active]="mode === 'zoom'" (click)="selectMode('zoom')">Zoom</button>
             <button type="button" class="mode-btn" [class.active]="mode === 'google_meet'" (click)="selectMode('google_meet')">Google Meet</button>
             <button type="button" class="mode-btn" [class.active]="mode === 'teams'" (click)="selectMode('teams')">Teams</button>
@@ -201,7 +201,7 @@ export class ScheduleModalComponent implements OnChanges {
     if (this.mode === 'zoom') return 'Zoom';
     if (this.mode === 'google_meet') return 'Google Meet';
     if (this.mode === 'teams') return 'Microsoft Teams';
-    return 'Chrome (Web Portal)';
+    return 'Web Portal';
   }
 
   get orgSavedLinkForMode(): string {

@@ -5,12 +5,13 @@ import { AdminService, GroupRow, QuestionRow } from '../../../services/admin.ser
 import { AuthService } from '../../../services/auth.service';
 import { UiSelectComponent } from '../../../components/ui-select/ui-select.component';
 import { UiFilePickerComponent } from '../../../components/ui-file-picker/ui-file-picker.component';
+import { BulkDropzoneComponent } from '../../../components/ui-file-picker/bulk-dropzone.component';
 import { environment } from '../../../../environments/environment';
 
 @Component({
   selector: 'app-question-modal',
   standalone: true,
-  imports: [CommonModule, FormsModule, UiSelectComponent, UiFilePickerComponent],
+  imports: [CommonModule, FormsModule, UiSelectComponent, UiFilePickerComponent, BulkDropzoneComponent],
   template: `
     <div class="modal-backdrop" *ngIf="open" (click)="closed.emit()">
       <div class="modal-box" (click)="$event.stopPropagation()">
@@ -29,10 +30,10 @@ import { environment } from '../../../../environments/environment';
         </div>
 
         <!-- SINGLE QUESTION TAB -->
-        <div class="tab-body" *ngIf="mode === 'single'">
+        <div class="tab-body single-tab" *ngIf="mode === 'single'">
           <div class="field">
             <label>Question Text <span class="req">*</span></label>
-            <textarea rows="3" [(ngModel)]="qText" placeholder="Enter your interview question..."></textarea>
+            <textarea rows="2" [(ngModel)]="qText" placeholder="Enter your interview question..."></textarea>
           </div>
 
           <div class="grid-2">
@@ -60,7 +61,7 @@ import { environment } from '../../../../environments/environment';
             <!-- Difficulty -->
             <div class="field">
               <label>Difficulty</label>
-              <app-ui-select [(ngModel)]="difficulty" [options]="difficultyOptions"></app-ui-select>
+              <app-ui-select [compact]="true" [(ngModel)]="difficulty" [options]="difficultyOptions"></app-ui-select>
             </div>
 
             <!-- Searchable Class / Subject Dropdown -->
@@ -108,16 +109,15 @@ import { environment } from '../../../../environments/environment';
                 </div>
               </div>
             </div>
-          </div>
-
-          <div class="field">
-            <label>Speech Keywords (Optional, comma-separated)</label>
-            <input type="text" [(ngModel)]="keywords" placeholder="e.g. Python, REST API, SQL" />
+            <div class="field" [class.span-2]="!lockedGroupId">
+              <label>Speech Keywords (Optional, comma-separated)</label>
+              <input type="text" [(ngModel)]="keywords" placeholder="e.g. Python, REST API, SQL" />
+            </div>
           </div>
 
           <!-- Optional 1 MB, 16:9 Image -->
           <div class="field">
-            <label>Question Image (Optional &middot; JPG/PNG &middot; Max 1 MB &middot; 16:9 Ratio)</label>
+            <label>Question Image (Optional &middot; JPG/PNG &middot; Max 1 MB &middot; 16:9)</label>
             <app-ui-file-picker
               accept=".jpg,.jpeg,.png"
               [fileName]="selectedImage?.name || (imagePreviewUrl ? 'Existing image attached' : '')"
@@ -125,32 +125,34 @@ import { environment } from '../../../../environments/environment';
               badgeText="JPG or PNG"
               (fileChange)="onImageSelected($event)"
             ></app-ui-file-picker>
-            <div class="img-err" *ngIf="imageErr">{{ imageErr }}</div>
-            <div class="img-preview" *ngIf="imagePreviewUrl && !imageErr">
+          </div>
+
+          <div class="img-err" *ngIf="imageErr">{{ imageErr }}</div>
+          <div class="img-attached-row" *ngIf="(imagePreviewUrl || selectedImage) && !imageErr">
+            <div class="img-preview" *ngIf="imagePreviewUrl">
               <img [src]="imagePreviewUrl" alt="Preview" />
               <button type="button" class="btn-sm danger" (click)="removeImage()">Remove Image</button>
             </div>
-          </div>
-
-          <div class="flags-row" *ngIf="(imagePreviewUrl || selectedImage) && !imageErr">
-            <div class="flag-item">
-              <label class="check-row">
-                <input type="checkbox" [(ngModel)]="hideFromStudent" />
-                <span>Hide question text from student</span>
-              </label>
-              <button type="button" class="info-icon-btn" (click)="showCheckboxGuide = true" title="How these options work">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                  <circle cx="12" cy="12" r="10"/>
-                  <line x1="12" y1="16" x2="12" y2="12"/>
-                  <line x1="12" y1="8" x2="12.01" y2="8"/>
-                </svg>
-              </button>
-            </div>
-            <div class="flag-item">
-              <label class="check-row">
-                <input type="checkbox" [(ngModel)]="sendTextOnlyToAi" />
-                <span>Send only text to AI (skip image)</span>
-              </label>
+            <div class="flags-row">
+              <div class="flag-item">
+                <label class="check-row">
+                  <input type="checkbox" [(ngModel)]="hideFromStudent" />
+                  <span>Hide question text from student</span>
+                </label>
+                <button type="button" class="info-icon-btn" (click)="showCheckboxGuide = true" title="How these options work">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <circle cx="12" cy="12" r="10"/>
+                    <line x1="12" y1="16" x2="12" y2="12"/>
+                    <line x1="12" y1="8" x2="12.01" y2="8"/>
+                  </svg>
+                </button>
+              </div>
+              <div class="flag-item">
+                <label class="check-row">
+                  <input type="checkbox" [(ngModel)]="sendTextOnlyToAi" />
+                  <span>Send only text to AI (skip image)</span>
+                </label>
+              </div>
             </div>
           </div>
 
@@ -165,25 +167,15 @@ import { environment } from '../../../../environments/environment';
 
         <!-- BULK IMPORT TAB -->
         <div class="tab-body" *ngIf="mode === 'bulk'">
-          <div class="bulk-hint-row">
-            <p class="hint" style="margin: 0;">
-              Upload a <code>.xlsx</code> or <code>.csv</code> file with columns <code>question, category, difficulty, class_name, keywords</code>.
-              {{ lockedGroupName ? 'Assigned to ' + lockedGroupName + '.' : 'Imported as Org-Wide.' }}
-            </p>
-            <button type="button" class="btn-sm btn-template" (click)="downloadTemplate()">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
-                <polyline points="7 10 12 15 17 10"></polyline>
-                <line x1="12" y1="15" x2="12" y2="3"></line>
-              </svg>
-              <span>Template (.xlsx)</span>
-            </button>
-          </div>
-          <label class="dropzone">
-            <input type="file" accept=".csv,.xlsx" (change)="onBulkFile($event)" hidden />
-            <strong>{{ bulkFile ? bulkFile.name : 'Choose Excel (.xlsx) or CSV File' }}</strong>
-            <span>{{ bulkFile ? 'Click to replace selected file' : 'Mandatory column: question (others default automatically)' }}</span>
-          </label>
+          <app-bulk-dropzone
+            [file]="bulkFile"
+            [disabled]="importing"
+            [minHeight]="180"
+            hint="Duplicate questions won't be added."
+            (fileSelected)="setBulkFile($event)"
+            (fileError)="err = $event; bulkResult = null"
+            (templateClick)="downloadTemplate()"
+          ></app-bulk-dropzone>
 
           <div class="msg-err" *ngIf="err">{{ err }}</div>
           <div
@@ -259,20 +251,21 @@ import { environment } from '../../../../environments/environment';
     </div>
   `,
   styles: [`
-    .modal-backdrop { position: fixed; inset: 0; background: rgba(2,6,23,0.74); display: flex; align-items: center; justify-content: center; padding: 16px; z-index: 230; }
-    .modal-box { width: 100%; max-width: 620px; max-height: 92vh; overflow-y: auto; background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: 14px; padding: 22px; }
-    .modal-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; h3 { margin: 0; } }
+    .modal-backdrop { position: fixed; inset: 0; background: rgba(2,6,23,0.74); display: flex; align-items: center; justify-content: center; padding: 14px; z-index: 230; }
+    .modal-box { width: 100%; max-width: 720px; max-height: 94vh; overflow-y: auto; background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: 14px; padding: 18px 22px; }
+    .modal-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; h3 { margin: 0; } }
     .context-pill { font-size: 0.78rem; font-weight: 600; padding: 4px 10px; border-radius: 999px; background: rgba(59,130,246,0.14); color: var(--accent); }
-    .mode-tabs { display: flex; gap: 8px; margin-bottom: 14px; border-bottom: 1px solid var(--border-color); padding-bottom: 10px; }
+    .mode-tabs { display: flex; gap: 8px; margin-bottom: 12px; border-bottom: 1px solid var(--border-color); padding-bottom: 8px; }
     .mode-tab { flex: 1; padding: 7px 10px; border: 1px solid var(--border-color); border-radius: 8px; background: var(--bg-primary); color: var(--text-secondary); font-weight: 600; font-size: 0.84rem; cursor: pointer; &.active { background: var(--accent); color: #fff; border-color: var(--accent); } }
-    .tab-body { display: flex; flex-direction: column; min-height: 360px; }
-    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
-    .field { margin-bottom: 12px; label { display: block; font-size: 0.84rem; font-weight: 600; color: var(--text-secondary); margin-bottom: 5px; } input, select, textarea { width: 100%; box-sizing: border-box; padding: 9px 11px; border-radius: 8px; border: 1px solid var(--border-color); background: var(--bg-primary); color: var(--text-primary); font-family: inherit; } }
+    .tab-body { display: flex; flex-direction: column; min-height: 330px; &.single-tab { min-height: 0; } }
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 9px 12px; margin-bottom: 10px; .field { margin-bottom: 0; &.span-2 { grid-column: 1 / -1; } } }
+    .field { margin-bottom: 10px; label { display: block; font-size: 0.82rem; font-weight: 600; color: var(--text-secondary); margin-bottom: 4px; } input, select, textarea { width: 100%; box-sizing: border-box; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border-color); background: var(--bg-primary); color: var(--text-primary); font-family: inherit; font-size: 0.88rem; } textarea { resize: vertical; min-height: 54px; line-height: 1.4; } }
     .req { color: var(--danger); }
     .combo-wrap { position: relative; }
     .combo-list { position: absolute; left: 0; right: 0; top: calc(100% + 4px); max-height: 160px; overflow-y: auto; background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: 8px; z-index: 30; box-shadow: 0 10px 24px rgba(0,0,0,0.28); }
     .combo-item { width: 100%; text-align: left; padding: 8px 11px; border: none; background: transparent; color: var(--text-primary); font-size: 0.84rem; cursor: pointer; &:hover { background: rgba(59,130,246,0.12); } &.add { color: var(--accent); font-weight: 600; } }
-    .flags-row { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; padding: 10px 12px; border-radius: 10px; background: var(--bg-primary); border: 1px solid var(--border-color); }
+    .img-attached-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-bottom: 10px; padding: 8px 12px; border-radius: 10px; background: var(--bg-primary); border: 1px solid var(--border-color); }
+    .flags-row { flex: 1; min-width: 220px; display: flex; flex-direction: column; gap: 6px; }
     .flag-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
     .check-row { display: flex; align-items: center; gap: 8px; font-size: 0.84rem; color: var(--text-secondary); cursor: pointer; input { width: auto; } }
     .info-icon-btn { border: none; background: transparent; color: var(--accent); cursor: pointer; padding: 2px; display: inline-flex; align-items: center; }
@@ -282,17 +275,14 @@ import { environment } from '../../../../environments/environment';
     .guide-intro { font-size: 0.84rem; color: var(--text-secondary); margin: 0 0 12px; }
     .guide-table { width: 100%; border-collapse: collapse; font-size: 0.8rem; margin-bottom: 12px; th, td { padding: 7px 8px; border: 1px solid var(--border-color); text-align: left; } th { background: var(--bg-primary); color: var(--text-secondary); } tr.hi { background: rgba(59,130,246,0.1); } }
     .guide-tip { font-size: 0.8rem; color: var(--text-secondary); padding: 9px 11px; border-radius: 8px; background: var(--bg-primary); border: 1px solid var(--border-color); code { color: var(--accent); } }
-    .img-err { margin-top: 6px; font-size: 0.82rem; color: var(--danger); }
-    .img-preview { margin-top: 8px; display: flex; align-items: center; gap: 10px; img { width: 128px; height: 72px; object-fit: cover; border-radius: 8px; border: 1px solid var(--border-color); } }
-    .hint { font-size: 0.84rem; color: var(--text-secondary); margin: 0 0 14px; line-height: 1.45; code { background: var(--bg-primary); padding: 1px 5px; border-radius: 4px; } }
-    .bulk-hint-row { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; margin-bottom: 12px; }
-    .dropzone { flex: 1; min-height: 180px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 18px; margin-bottom: 12px; border: 1.5px dashed var(--border-color); border-radius: 10px; background: var(--bg-primary); text-align: center; cursor: pointer; &:hover { border-color: var(--accent); } strong { font-size: 0.9rem; color: var(--text-primary); } span { font-size: 0.8rem; color: var(--text-muted); } }
-    .msg-err { margin-bottom: 10px; padding: 10px; border-radius: 8px; background: rgba(239,68,68,0.14); color: var(--danger); font-size: 0.86rem; }
+    .img-err { margin-bottom: 8px; font-size: 0.82rem; color: var(--danger); }
+    .img-preview { display: flex; align-items: center; gap: 10px; img { width: 96px; height: 54px; object-fit: cover; border-radius: 7px; border: 1px solid var(--border-color); } }
+    .msg-err { margin-bottom: 8px; padding: 9px 11px; border-radius: 8px; background: rgba(239,68,68,0.14); color: var(--danger); font-size: 0.86rem; }
     .result-box { margin-bottom: 10px; padding: 10px 12px; border-radius: 8px; background: rgba(16,185,129,0.14); color: #10b981; font-size: 0.86rem; &.warn { background: rgba(245,158,11,0.14); color: #f59e0b; } &.err { background: rgba(239,68,68,0.14); color: #ef4444; } }
-    .modal-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: auto; padding-top: 12px; }
+    .modal-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: auto; padding-top: 8px; }
     .btn-primary { padding: 9px 16px; border: none; border-radius: 8px; background: var(--accent); color: #fff; font-weight: 600; cursor: pointer; &:disabled { opacity: 0.6; } }
     .btn-secondary { padding: 9px 16px; border: 1px solid var(--border-color); border-radius: 8px; background: var(--bg-primary); color: var(--text-primary); font-weight: 600; cursor: pointer; }
-    .btn-sm { display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border: 1px solid var(--border-color); border-radius: 7px; background: var(--bg-primary); font-size: 0.8rem; cursor: pointer; &.danger { color: var(--danger); border-color: rgba(239,68,68,0.35); } &.btn-template { color: var(--accent); font-weight: 600; white-space: nowrap; &:hover { border-color: var(--accent); } } }
+    .btn-sm { display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border: 1px solid var(--border-color); border-radius: 7px; background: var(--bg-primary); font-size: 0.8rem; cursor: pointer; &.danger { color: var(--danger); border-color: rgba(239,68,68,0.35); } }
   `],
 })
 export class QuestionModalComponent implements OnChanges {
@@ -530,8 +520,8 @@ export class QuestionModalComponent implements OnChanges {
     URL.revokeObjectURL(url);
   }
 
-  onBulkFile(e: Event): void {
-    this.bulkFile = (e.target as HTMLInputElement).files?.[0] || null;
+  setBulkFile(file: File | null): void {
+    this.bulkFile = file;
     this.bulkResult = null;
     this.err = '';
   }

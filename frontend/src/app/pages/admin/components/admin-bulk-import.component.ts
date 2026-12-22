@@ -13,23 +13,32 @@ import { UiFilePickerComponent } from '../../../components/ui-file-picker/ui-fil
     <div class="import-grid">
       <div class="panel">
         <div class="panel-head">
-          <h3>Bulk Import Students (Excel / CSV)</h3>
+          <div class="panel-title-wrap">
+            <h3>Bulk Import Students (Excel / CSV)</h3>
+            <p class="sub">
+              Duplicate students won't be added.
+            </p>
+          </div>
           <button type="button" class="btn-sm" (click)="downloadTemplate('students')">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
               <polyline points="7 10 12 15 17 10"></polyline>
               <line x1="12" y1="15" x2="12" y2="3"></line>
             </svg>
-            <span>Download Template (.xlsx)</span>
+            <span>Download Sample Template (.xlsx)</span>
           </button>
         </div>
-        <p class="sub">Columns: <code>name, email</code></p>
         <app-ui-file-picker
           accept=".csv,.xlsx"
           [fileName]="studentFile?.name || ''"
           [hasFile]="!!studentFile"
+          [disabled]="importingStudents"
+          [clearable]="true"
+          placeholder="No file chosen (or drag & drop here)"
+          dragPlaceholder="Drop Excel (.xlsx) or CSV file here"
           badgeText="Excel or CSV"
-          (fileChange)="onStudentFile($event)"
+          (fileSelected)="setStudentFile($event)"
+          (fileError)="studentError = $event; studentResult = null"
         ></app-ui-file-picker>
         <button type="button" class="btn-primary" (click)="uploadStudents()" [disabled]="!studentFile || importingStudents">
           {{ importingStudents ? 'Importing...' : 'Import Students' }}
@@ -51,24 +60,27 @@ import { UiFilePickerComponent } from '../../../components/ui-file-picker/ui-fil
         </div>
       </div>
 
-      <div class="panel">
+      <div class="panel questions-panel">
         <div class="panel-head">
-          <h3>Bulk Import Questions (Excel / CSV)</h3>
+          <div class="panel-title-wrap">
+            <h3>Bulk Import Questions (Excel / CSV)</h3>
+            <p class="sub">
+              Duplicate questions won't be added.
+            </p>
+          </div>
           <button type="button" class="btn-sm" (click)="downloadTemplate('questions')">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
               <polyline points="7 10 12 15 17 10"></polyline>
               <line x1="12" y1="15" x2="12" y2="3"></line>
             </svg>
-            <span>Download Template (.xlsx)</span>
+            <span>Download Sample Template (.xlsx)</span>
           </button>
         </div>
-        <p class="sub">
-          Columns: <code>question, category, difficulty, class_name, keywords</code>. Duplicate questions across the organization are skipped automatically.
-        </p>
-        <div class="field-row">
+        <div class="field-row inline-scope">
           <label>Target Scope:</label>
           <app-ui-select
+            class="scope-select"
             [(ngModel)]="selectedQuestionGroupId"
             [options]="groups"
             optionValueKey="group_id"
@@ -82,8 +94,13 @@ import { UiFilePickerComponent } from '../../../components/ui-file-picker/ui-fil
           accept=".csv,.xlsx"
           [fileName]="questionFile?.name || ''"
           [hasFile]="!!questionFile"
+          [disabled]="importingQuestions"
+          [clearable]="true"
+          placeholder="No file chosen (or drag & drop here)"
+          dragPlaceholder="Drop Excel (.xlsx) or CSV file here"
           badgeText="Excel or CSV"
-          (fileChange)="onQuestionFile($event)"
+          (fileSelected)="setQuestionFile($event)"
+          (fileError)="questionError = $event; questionResult = null"
         ></app-ui-file-picker>
         <button type="button" class="btn-primary" (click)="uploadQuestions()" [disabled]="!questionFile || importingQuestions">
           {{ importingQuestions ? 'Importing...' : 'Import Questions' }}
@@ -121,12 +138,48 @@ import { UiFilePickerComponent } from '../../../components/ui-file-picker/ui-fil
     </div>
   `,
   styles: [`
-    .import-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 16px; align-items: stretch; }
-    .panel { background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: 14px; padding: 18px 20px; display: flex; flex-direction: column; gap: 12px; min-height: 0; .sub { margin: 0; color: var(--text-secondary); font-size: 0.86rem; } code { background: var(--bg-elevated); padding: 2px 6px; border-radius: 4px; } }
-    .panel-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; h3 { margin: 0; } }
+    :host {
+      flex: 1 0 auto;
+      display: flex;
+      flex-direction: column;
+    }
+    .import-grid {
+      flex: 1 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    .panel {
+      flex: 1 0 auto;
+      background: var(--bg-secondary);
+      border: 1px solid var(--border-color);
+      border-radius: 14px;
+      padding: 16px 22px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 10px;
+      .sub { margin: 2px 0 0; color: var(--text-secondary); font-size: 0.81rem; }
+    }
+    .panel.questions-panel {
+      padding: 12px 22px;
+      gap: 8px;
+      .btn-primary {
+        padding: 9px 22px;
+      }
+    }
+    .panel-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; flex-wrap: wrap; h3 { margin: 0; font-size: 1.06rem; } }
+    .panel-title-wrap { min-width: 0; }
     .btn-sm { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border: 1px solid var(--border-color); border-radius: 7px; background: var(--bg-primary); color: var(--accent); font-weight: 600; font-size: 0.8rem; cursor: pointer; &:hover { border-color: var(--accent); } }
-    .btn-primary { padding: 10px 18px; border: none; border-radius: 8px; background: var(--accent); color: #fff; font-weight: 600; cursor: pointer; &:disabled { opacity: 0.6; cursor: not-allowed; } }
-    .field-row { display: flex; flex-direction: column; gap: 5px; label { font-size: 0.82rem; font-weight: 600; color: var(--text-secondary); } select { padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border-color); background: var(--bg-primary); color: var(--text-primary); font-family: inherit; } }
+    .btn-primary { width: 100%; padding: 11px 22px; border: none; border-radius: 10px; background: var(--accent); color: #fff; font-weight: 600; cursor: pointer; &:disabled { opacity: 0.6; cursor: not-allowed; } }
+    .field-row {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+      label { font-size: 0.84rem; font-weight: 600; color: var(--text-secondary); white-space: nowrap; }
+    }
+    .scope-select { flex: 1; min-width: 220px; max-width: 380px; }
     .result-box { padding: 10px 12px; border-radius: 8px; background: rgba(16,185,129,0.14); color: #10b981; font-size: 0.88rem; display: flex; flex-direction: column; gap: 8px; }
     .result-box.warn { background: rgba(245,158,11,0.14); color: #f59e0b; }
     .result-box.err { background: rgba(239,68,68,0.14); color: #ef4444; }
@@ -176,14 +229,14 @@ export class AdminBulkImportComponent implements OnInit {
     return this.questionResult.total ?? ((this.questionResult.created || 0) + this.questionSkippedCount + this.questionFailedCount);
   }
 
-  onStudentFile(e: Event): void {
-    this.studentFile = (e.target as HTMLInputElement).files?.[0] || null;
+  setStudentFile(file: File | null): void {
+    this.studentFile = file;
     this.studentResult = null;
     this.studentError = '';
   }
 
-  onQuestionFile(e: Event): void {
-    this.questionFile = (e.target as HTMLInputElement).files?.[0] || null;
+  setQuestionFile(file: File | null): void {
+    this.questionFile = file;
     this.questionResult = null;
     this.questionError = '';
   }

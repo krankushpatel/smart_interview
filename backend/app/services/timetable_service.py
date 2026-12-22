@@ -236,7 +236,7 @@ def get_configured_student_modes(db: Any, tenant_id: str) -> List[Dict[str, Any]
     modes: List[Dict[str, Any]] = [
         {
             "id": "web_portal",
-            "label": "Chrome (Web Portal)",
+            "label": "Web Portal",
             "exclusive": False,
             "unlimited": True,
             "slot_minutes": portal_slot_min,
@@ -348,7 +348,7 @@ def get_available_slots_for_date(
     *,
     now_utc: Optional[datetime] = None,
 ) -> Dict[str, Any]:
-    """Return fixed grid slots (Zoom/Meet) or window bounds (Chrome/Teams) for a local IST date."""
+    """Return fixed grid slots (Zoom/Meet) or window bounds (Web Portal/Teams) for a local IST date."""
     org_settings = get_org_exam_settings(db, tenant_id)
     tt = normalize_org_timetable(org_settings.get("org_timetable"))
     tz = _get_tz(tt["timezone"])

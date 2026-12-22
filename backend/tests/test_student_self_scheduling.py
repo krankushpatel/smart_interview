@@ -262,7 +262,7 @@ class TestStudentSelfSchedulingAndEvaluations(unittest.TestCase):
             modes = timetable_service.get_configured_student_modes(self.db, self.tid)
             ids = [m["id"] for m in modes]
             self.assertEqual(ids, ["web_portal", "zoom", "google_meet"])
-            self.assertEqual(modes[0]["label"], "Chrome (Web Portal)")
+            self.assertEqual(modes[0]["label"], "Web Portal")
             self.assertNotIn("teams", ids)
 
             # With Teams auto OAuth configured, Teams appears; without Zoom/Meet links/OAuth, they stay hidden.
@@ -696,7 +696,7 @@ class TestStudentSelfSchedulingAndEvaluations(unittest.TestCase):
             st_data = st_res.json()
             self.assertTrue(st_data["needs_slot_selection"])
             self.assertEqual(st_data["slot_state"], "no_timetable")
-            self.assertIn("Chrome (Web Portal)", [m["label"] for m in st_data["configured_modes"]])
+            self.assertIn("Web Portal", [m["label"] for m in st_data["configured_modes"]])
 
             # 2. Onboarding Step 2 fetches available slots & books Zoom slot (+ confirmation email triggered)
             opt_res = client.get(

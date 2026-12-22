@@ -1,19 +1,29 @@
 import { Component, ElementRef, EventEmitter, Input, OnChanges, Output, SimpleChanges, ViewChild } from '@angular/core';
 import { CommonModule } from '@angular/common';
+import { UiFileDropDirective } from './ui-file-drop.directive';
 
 @Component({
   selector: 'app-ui-file-picker',
   standalone: true,
-  imports: [CommonModule],
+  imports: [CommonModule, UiFileDropDirective],
   template: `
-    <label class="file-picker" [class.is-disabled]="disabled">
+    <label
+      class="file-picker"
+      [class.is-disabled]="disabled"
+      appFileDrop
+      [accept]="accept"
+      [dropDisabled]="disabled"
+      (fileDrop)="onFileDropped($event)"
+      (fileDropError)="fileError.emit($event)"
+      (dragStateChange)="isDragging = $event"
+    >
       <input
         #fileInput
         type="file"
         class="file-input-hidden"
         [attr.accept]="accept || null"
         [disabled]="disabled"
-        (change)="fileChange.emit($event)"
+        (change)="onInputChange($event)"
       />
       <span class="file-btn">
         <svg
@@ -33,7 +43,21 @@ import { CommonModule } from '@angular/common';
         </svg>
         <span>{{ buttonText }}</span>
       </span>
-      <span class="file-name" [class.has-file]="hasFile">{{ fileName || placeholder }}</span>
+      <span class="file-name" [class.has-file]="hasFile">{{ isDragging ? dragPlaceholder : (fileName || placeholder) }}</span>
+      <button
+        type="button"
+        class="file-clear-btn"
+        *ngIf="clearable && hasFile && !disabled"
+        (click)="onClear($event)"
+        title="Remove file"
+        aria-label="Remove file"
+      >
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <line x1="18" y1="6" x2="6" y2="18"></line>
+          <line x1="6" y1="6" x2="18" y2="18"></line>
+        </svg>
+        <span>Remove</span>
+      </button>
       <span class="file-type-pill" *ngIf="badgeText">{{ badgeText }}</span>
     </label>
   `,
@@ -67,6 +91,21 @@ import { CommonModule } from '@angular/common';
 
       &:focus-within:not(.is-disabled) {
         border-color: var(--focus-border);
+      }
+
+      &.is-dragging:not(.is-disabled) {
+        border-style: dashed;
+        border-color: var(--accent);
+        background: rgba(59, 130, 246, 0.08);
+
+        .file-btn {
+          border-color: var(--accent);
+          color: var(--accent);
+        }
+
+        .file-name {
+          color: var(--accent);
+        }
       }
 
       &.is-disabled {
@@ -115,6 +154,27 @@ import { CommonModule } from '@angular/common';
         font-weight: 500;
       }
     }
+    .file-clear-btn {
+      flex-shrink: 0;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 4px 9px;
+      border-radius: 7px;
+      border: 1px solid rgba(239, 68, 68, 0.34);
+      background: rgba(239, 68, 68, 0.08);
+      color: var(--danger);
+      font-size: 0.76rem;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background-color 0.15s ease, border-color 0.15s ease;
+
+      &:hover {
+        background: rgba(239, 68, 68, 0.16);
+        border-color: rgba(239, 68, 68, 0.55);
+      }
+    }
     .file-type-pill {
       flex-shrink: 0;
       padding: 3px 10px;
@@ -132,11 +192,18 @@ export class UiFilePickerComponent implements OnChanges {
   @Input() accept = '';
   @Input() fileName = '';
   @Input() placeholder = 'No file chosen';
+  @Input() dragPlaceholder = 'Drop file here';
   @Input() buttonText = 'Choose File';
   @Input() badgeText = '';
   @Input() hasFile = false;
   @Input() disabled = false;
+  @Input() clearable = false;
   @Output() fileChange = new EventEmitter<Event>();
+  @Output() fileSelected = new EventEmitter<File | null>();
+  @Output() fileError = new EventEmitter<string>();
+  @Output() cleared = new EventEmitter<void>();
+
+  isDragging = false;
 
   @ViewChild('fileInput') private fileInput?: ElementRef<HTMLInputElement>;
 
@@ -144,5 +211,35 @@ export class UiFilePickerComponent implements OnChanges {
     if ((changes['hasFile'] || changes['fileName']) && !this.hasFile && !this.fileName && this.fileInput?.nativeElement) {
       this.fileInput.nativeElement.value = '';
     }
+  }
+
+  onInputChange(event: Event): void {
+    const file = (event.target as HTMLInputElement).files?.[0] || null;
+    this.fileChange.emit(event);
+    this.fileSelected.emit(file);
+  }
+
+  onFileDropped(file: File): void {
+    const input = this.fileInput?.nativeElement;
+    if (input && typeof DataTransfer !== 'undefined') {
+      const dt = new DataTransfer();
+      dt.items.add(file);
+      input.files = dt.files;
+      this.fileChange.emit({ target: input } as unknown as Event);
+    } else {
+      this.fileChange.emit({ target: { files: [file] } } as unknown as Event);
+    }
+    this.fileSelected.emit(file);
+  }
+
+  onClear(event: MouseEvent): void {
+    event.preventDefault();
+    event.stopPropagation();
+    if (this.fileInput?.nativeElement) {
+      this.fileInput.nativeElement.value = '';
+    }
+    this.cleared.emit();
+    this.fileSelected.emit(null);
+    this.fileChange.emit({ target: { files: [] } } as unknown as Event);
   }
 }

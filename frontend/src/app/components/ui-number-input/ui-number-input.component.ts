@@ -37,6 +37,7 @@ import { ControlValueAccessor, NG_VALUE_ACCESSOR } from '@angular/forms';
         (blur)="onInputBlur()"
         (keydown.enter)="onEnterKey($event)"
       />
+      <span class="ui-num-unit" *ngIf="unit">{{ unit }}</span>
       <div class="ui-num-steppers" aria-hidden="false">
         <button
           type="button"
@@ -169,6 +170,16 @@ import { ControlValueAccessor, NG_VALUE_ACCESSOR } from '@angular/forms';
       font-weight: 700;
     }
 
+    .ui-num-unit {
+      align-self: center;
+      flex-shrink: 0;
+      padding-right: 8px;
+      font-size: 0.86rem;
+      font-weight: 500;
+      color: var(--text-secondary);
+      user-select: none;
+    }
+
     .ui-num-steppers {
       display: flex;
       flex-direction: column;
@@ -228,6 +239,7 @@ export class UiNumberInputComponent implements ControlValueAccessor {
   @Input() bold = false;
   @Input() invalid = false;
   @Input() placeholder = '';
+  @Input() unit = '';
   @Input() ariaLabel = '';
   @Output() committed = new EventEmitter<number | null>();
 

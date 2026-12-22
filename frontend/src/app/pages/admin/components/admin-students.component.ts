@@ -1,4 +1,4 @@
-import { Component, EventEmitter, Input, OnChanges, OnInit, Output, SimpleChanges, inject } from '@angular/core';
+import { Component, ElementRef, EventEmitter, HostListener, Input, OnChanges, OnInit, Output, SimpleChanges, ViewChild, inject } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { AdminService, GroupRow, QuestionRow, StudentRow, TimetableRow } from '../../../services/admin.service';
@@ -12,7 +12,6 @@ import { ScheduleModalComponent } from './schedule-modal.component';
 import { QuestionModalComponent } from './question-modal.component';
 import { AdminQuestionsComponent } from './admin-questions.component';
 import { ResetFilterButtonComponent } from './reset-filter-button.component';
-import { UiSelectComponent, UiSelectOption } from '../../../components/ui-select/ui-select.component';
 
 @Component({
   selector: 'app-admin-students',
@@ -30,7 +29,6 @@ import { UiSelectComponent, UiSelectOption } from '../../../components/ui-select
     QuestionModalComponent,
     AdminQuestionsComponent,
     ResetFilterButtonComponent,
-    UiSelectComponent,
   ],
   template: `
     <div class="panel">
@@ -66,19 +64,61 @@ import { UiSelectComponent, UiSelectOption } from '../../../components/ui-select
 
         <div class="bulk-bar" *ngIf="selectedUsernames.size > 0">
           <span>{{ selectedUsernames.size }} selected</span>
-          <app-ui-select
-            class="inline-select"
-            [compact]="true"
-            [(ngModel)]="assignGroupId"
-            [options]="groups"
-            optionValueKey="group_id"
-            optionLabelKey="name"
-            [prefixOptions]="assignGroupPrefixOptions"
-            placeholder="Choose group..."
-          ></app-ui-select>
-          <button type="button" class="btn-sm primary" [disabled]="!assignGroupId" (click)="assignSelectedToGroup()">Assign to Group</button>
+          <div class="assign-group-wrap" (click)="$event.stopPropagation()">
+            <button
+              type="button"
+              class="btn-sm primary assign-trigger-btn"
+              [disabled]="assigningGroup"
+              (click)="toggleAssignGroupMenu()"
+              [attr.aria-expanded]="assignMenuOpen"
+            >
+              <span>{{ assigningGroup ? 'Assigning...' : 'Assign to Group' }}</span>
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="6 9 12 15 18 9"></polyline>
+              </svg>
+            </button>
+
+            <div class="assign-menu" *ngIf="assignMenuOpen" role="listbox" aria-label="Select group to assign">
+              <div class="assign-menu-caret" aria-hidden="true"></div>
+              <div class="assign-menu-search">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="11" cy="11" r="8"></circle>
+                  <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+                </svg>
+                <input
+                  #assignSearchInput
+                  type="text"
+                  [(ngModel)]="assignGroupQuery"
+                  placeholder="Search or create group..."
+                  (keydown.escape)="assignMenuOpen = false"
+                />
+              </div>
+
+              <div class="assign-menu-list">
+                <button
+                  type="button"
+                  class="assign-menu-item"
+                  *ngFor="let g of filteredAssignGroups"
+                  (click)="assignSelectedToGroup(g.group_id, g.name)"
+                >
+                  {{ g.name }}
+                </button>
+                <div class="assign-menu-empty" *ngIf="filteredAssignGroups.length === 0">
+                  No matching groups
+                </div>
+              </div>
+
+              <button type="button" class="assign-menu-create" (click)="openCreateGroupFromAssign()">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <line x1="12" y1="5" x2="12" y2="19"></line>
+                  <line x1="5" y1="12" x2="19" y2="12"></line>
+                </svg>
+                <span>{{ assignGroupQuery.trim() ? 'Create "' + assignGroupQuery.trim() + '"' : 'Create new group' }}</span>
+              </button>
+            </div>
+          </div>
           <button type="button" class="btn-sm primary" (click)="openBulkSchedule()">Bulk Schedule</button>
-          <button type="button" class="btn-sm" (click)="selectedUsernames.clear()">Clear</button>
+          <button type="button" class="btn-sm" (click)="selectedUsernames.clear(); assignMenuOpen = false">Clear</button>
         </div>
 
         <div *ngIf="filteredIndividual.length === 0" class="empty-state">
@@ -306,8 +346,10 @@ import { UiSelectComponent, UiSelectOption } from '../../../components/ui-select
     <app-create-group-modal
       [open]="showGroupModal"
       [group]="editingGroup"
-      (closed)="showGroupModal = false"
+      [initialName]="newGroupInitialName"
+      (closed)="closeGroupModal()"
       (saved)="reloadAll()"
+      (created)="onGroupCreated($event)"
     ></app-create-group-modal>
 
     <app-group-settings-modal
@@ -377,8 +419,115 @@ import { UiSelectComponent, UiSelectOption } from '../../../components/ui-select
       transition: color 0.15s ease, background-color 0.15s ease;
       &:hover { color: var(--text-primary); background: var(--accent-soft); }
     }
-    .bulk-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 10px 14px; margin-bottom: 12px; border-radius: 10px; background: rgba(59,130,246,0.1); border: 1px solid rgba(59,130,246,0.3); font-size: 0.88rem; font-weight: 600; }
-    .inline-select { min-width: 170px; width: auto; }
+    .bulk-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 10px 14px; margin-bottom: 12px; border-radius: 10px; background: rgba(59,130,246,0.1); border: 1px solid rgba(59,130,246,0.3); font-size: 0.88rem; font-weight: 600; position: relative; }
+    .assign-group-wrap { position: relative; display: inline-flex; }
+    .assign-trigger-btn { display: inline-flex; align-items: center; gap: 6px; }
+    .assign-menu {
+      position: absolute;
+      top: calc(100% + 10px);
+      left: 0;
+      width: 268px;
+      border-radius: 12px;
+      border: 1px solid var(--border-color);
+      background: var(--bg-secondary);
+      box-shadow: 0 14px 32px rgba(2, 6, 23, 0.45);
+      z-index: 60;
+      padding: 8px 0 0;
+    }
+    .assign-menu-caret {
+      position: absolute;
+      top: -6px;
+      left: 64px;
+      width: 10px;
+      height: 10px;
+      background: var(--bg-secondary);
+      border-left: 1px solid var(--border-color);
+      border-top: 1px solid var(--border-color);
+      transform: rotate(45deg);
+    }
+    .assign-menu-search {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin: 2px 10px 8px;
+      padding: 0 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border-color);
+      background: var(--bg-primary);
+      color: var(--text-muted);
+
+      &:focus-within {
+        border-color: var(--focus-border);
+      }
+
+      svg { flex-shrink: 0; }
+
+      input {
+        width: 100%;
+        border: none !important;
+        background: transparent;
+        color: var(--text-primary);
+        font-size: 0.85rem;
+        padding: 8px 0;
+        outline: none;
+        box-shadow: none !important;
+      }
+    }
+    .assign-menu-list {
+      max-height: 210px;
+      overflow-y: auto;
+      padding: 0 6px 6px;
+    }
+    .assign-menu-item {
+      display: block;
+      width: 100%;
+      padding: 8px 10px;
+      border: none;
+      border-radius: 8px;
+      background: transparent;
+      color: var(--text-primary);
+      font-size: 0.88rem;
+      font-weight: 500;
+      text-align: left;
+      cursor: pointer;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      transition: background-color 0.14s ease;
+
+      &:hover {
+        background: var(--bg-elevated);
+      }
+    }
+    .assign-menu-empty {
+      padding: 10px 10px;
+      font-size: 0.83rem;
+      font-weight: 500;
+      color: var(--text-muted);
+      text-align: center;
+    }
+    .assign-menu-create {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      width: 100%;
+      padding: 10px 14px;
+      border: none;
+      border-top: 1px solid var(--border-color);
+      border-radius: 0 0 12px 12px;
+      background: transparent;
+      color: var(--text-secondary);
+      font-size: 0.86rem;
+      font-weight: 600;
+      text-align: left;
+      cursor: pointer;
+      transition: background-color 0.14s ease, color 0.14s ease;
+
+      &:hover {
+        background: var(--bg-elevated);
+        color: var(--text-primary);
+      }
+    }
     .group-header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-bottom: 14px; padding-bottom: 12px; border-bottom: 1px solid var(--border-color); }
     .group-title { flex: 1; min-width: 180px; h3 { margin: 0 0 2px; } }
     .list-grid { display: grid; gap: 10px; }
@@ -417,15 +566,20 @@ export class AdminStudentsComponent implements OnInit, OnChanges {
 
   private adminService = inject(AdminService);
 
+  @ViewChild('assignSearchInput') assignSearchInput?: ElementRef<HTMLInputElement>;
+
   subTab: 'individual' | 'groups' = 'individual';
   groupDetailTab: 'students' | 'questions' = 'students';
   search = '';
   groupSearch = '';
   groups: GroupRow[] = [];
-  readonly assignGroupPrefixOptions: UiSelectOption[] = [{ value: '', label: 'Choose group...' }];
   selectedGroup: GroupRow | null = null;
   selectedUsernames = new Set<string>();
-  assignGroupId = '';
+  assignMenuOpen = false;
+  assignGroupQuery = '';
+  assigningGroup = false;
+  newGroupInitialName = '';
+  private assignAfterGroupCreate = false;
 
   showAddModal = false;
   addTargetGroupId: string | null = null;
@@ -453,6 +607,7 @@ export class AdminStudentsComponent implements OnInit, OnChanges {
   confirmBusy = false;
   actionMsg = '';
   actionErr = '';
+  private actionMsgTimer: ReturnType<typeof setTimeout> | null = null;
   private pendingDeleteAction: (() => Promise<void>) | null = null;
 
   showScheduleModal = false;
@@ -550,20 +705,92 @@ export class AdminStudentsComponent implements OnInit, OnChanges {
     return this.students.filter((s) => s.group_id === this.selectedGroup!.group_id);
   }
 
+  @HostListener('document:click')
+  onDocumentClick(): void {
+    this.assignMenuOpen = false;
+  }
+
+  get filteredAssignGroups(): GroupRow[] {
+    const q = this.assignGroupQuery.trim().toLowerCase();
+    if (!q) return this.groups;
+    return this.groups.filter((g) => (g.name || '').toLowerCase().includes(q));
+  }
+
+  toggleAssignGroupMenu(): void {
+    this.assignMenuOpen = !this.assignMenuOpen;
+    if (this.assignMenuOpen) {
+      this.assignGroupQuery = '';
+      setTimeout(() => this.assignSearchInput?.nativeElement?.focus(), 0);
+    }
+  }
+
   toggleSelect(username: string): void {
     if (this.selectedUsernames.has(username)) {
       this.selectedUsernames.delete(username);
+      if (this.selectedUsernames.size === 0) this.assignMenuOpen = false;
     } else {
       this.selectedUsernames.add(username);
     }
   }
 
-  async assignSelectedToGroup(): Promise<void> {
-    if (!this.assignGroupId || this.selectedUsernames.size === 0) return;
-    await this.adminService.addGroupMembers(this.assignGroupId, Array.from(this.selectedUsernames));
-    this.selectedUsernames.clear();
-    this.assignGroupId = '';
-    await this.reloadAll();
+  private showTemporaryActionMsg(msg: string, durationMs = 3000): void {
+    if (this.actionMsgTimer) {
+      clearTimeout(this.actionMsgTimer);
+      this.actionMsgTimer = null;
+    }
+    this.actionMsg = msg;
+    this.actionMsgTimer = setTimeout(() => {
+      if (this.actionMsg === msg) {
+        this.actionMsg = '';
+      }
+      this.actionMsgTimer = null;
+    }, durationMs);
+  }
+
+  async assignSelectedToGroup(groupId: string, groupName?: string): Promise<void> {
+    if (!groupId || this.selectedUsernames.size === 0 || this.assigningGroup) return;
+    this.assigningGroup = true;
+    this.actionErr = '';
+    this.actionMsg = '';
+    const count = this.selectedUsernames.size;
+    try {
+      await this.adminService.addGroupMembers(groupId, Array.from(this.selectedUsernames));
+      this.selectedUsernames.clear();
+      this.assignMenuOpen = false;
+      this.assignGroupQuery = '';
+      const msg = groupName
+        ? `${count} ${count === 1 ? 'student' : 'students'} added to "${groupName}".`
+        : `${count} ${count === 1 ? 'student' : 'students'} added to the group.`;
+      this.showTemporaryActionMsg(msg, 3000);
+      await this.reloadAll();
+    } catch (e: any) {
+      this.actionErr = e?.error?.detail || 'Failed to add students to the group.';
+    } finally {
+      this.assigningGroup = false;
+    }
+  }
+
+  openCreateGroupFromAssign(): void {
+    this.assignMenuOpen = false;
+    this.assignAfterGroupCreate = true;
+    this.newGroupInitialName = this.assignGroupQuery.trim();
+    this.assignGroupQuery = '';
+    this.openGroupModal(null);
+  }
+
+  closeGroupModal(): void {
+    this.showGroupModal = false;
+    this.newGroupInitialName = '';
+    this.assignAfterGroupCreate = false;
+  }
+
+  async onGroupCreated(group: GroupRow): Promise<void> {
+    if (this.assignAfterGroupCreate && this.selectedUsernames.size > 0 && group?.group_id) {
+      this.assignAfterGroupCreate = false;
+      await this.assignSelectedToGroup(group.group_id, group.name);
+      return;
+    }
+    this.assignAfterGroupCreate = false;
   }
 
   openAddStudent(groupId: string | null, groupName: string | null): void {
@@ -597,12 +824,12 @@ export class AdminStudentsComponent implements OnInit, OnChanges {
   formatStudentScheduleBadge(ss?: StudentRow['schedule_summary']): string {
     if (!ss || ss.slot_status === 'no_timetable' || ss.slot_status === 'consumed') return 'No Slot';
     const modeMap: Record<string, string> = {
-      web_portal: 'Chrome',
+      web_portal: 'Web Portal',
       zoom: 'Zoom',
       google_meet: 'Meet',
       teams: 'Teams',
     };
-    const m = modeMap[ss.conferencing_provider || 'web_portal'] || 'Chrome';
+    const m = modeMap[ss.conferencing_provider || 'web_portal'] || 'Web Portal';
     if (ss.slot_status === 'missed') return `${m} · Missed`;
     if (ss.slot_status === 'inactive') return `${m} · Inactive`;
     return `${m} · ${ss.booked_by === 'student' ? 'Self-Booked' : 'Scheduled'}`;

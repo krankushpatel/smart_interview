@@ -49,6 +49,7 @@ from app.services.question_service import (
     delete_question_record,
     get_question_availability_counts,
     get_scoped_category_metadata,
+    remove_question_from_group,
     save_question_image,
     update_question_record,
 )
@@ -1096,6 +1097,21 @@ async def update_question(
         image_url=image_url,
         clear_image=clear_image,
     )
+    return {"success": True, "question": updated}
+
+
+class RemoveQuestionFromGroupPayload(BaseModel):
+    group_id: str
+
+
+@router.post("/questions/{question_id}/remove-from-group")
+def remove_question_from_group_route(
+    question_id: int,
+    body: RemoveQuestionFromGroupPayload,
+    admin: dict = Depends(require_admin),
+):
+    db = get_db()
+    updated = remove_question_from_group(db, admin["tenant_id"], question_id, body.group_id)
     return {"success": True, "question": updated}
 
 

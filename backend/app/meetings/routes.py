@@ -876,7 +876,7 @@ _PROVIDER_LABELS = {
     "google_meet": "Google Meet",
     "teams": "Microsoft Teams",
     "microsoft_teams": "Microsoft Teams",
-    "web_portal": "Chrome (Web Portal)",
+    "web_portal": "Web Portal",
 }
 
 

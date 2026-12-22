@@ -124,12 +124,12 @@ export class StudentPage implements OnInit, OnDestroy {
 
   get providerLabel(): string {
     const map: Record<string, string> = {
-      web_portal: 'Chrome (Web Portal)',
+      web_portal: 'Web Portal',
       zoom: 'Zoom Meeting',
       google_meet: 'Google Meet',
       teams: 'Microsoft Teams',
     };
-    return map[this.scheduledProvider] || 'Chrome (Web Portal)';
+    return map[this.scheduledProvider] || 'Web Portal';
   }
 
   get studentName(): string {
@@ -232,7 +232,7 @@ export class StudentPage implements OnInit, OnDestroy {
 
   get selectedBookingModeLabel(): string {
     const found = this.slotModes.find((m: any) => m.id === this.selectedBookingMode);
-    return found?.label || 'Chrome (Web Portal)';
+    return found?.label || 'Web Portal';
   }
 
   get workingDaysSummary(): string {

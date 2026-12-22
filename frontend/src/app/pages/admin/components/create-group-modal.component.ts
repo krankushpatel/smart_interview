@@ -37,8 +37,10 @@ import { AdminService, GroupRow } from '../../../services/admin.service';
 export class CreateGroupModalComponent implements OnChanges {
   @Input() open = false;
   @Input() group: GroupRow | null = null;
+  @Input() initialName = '';
   @Output() closed = new EventEmitter<void>();
   @Output() saved = new EventEmitter<void>();
+  @Output() created = new EventEmitter<GroupRow>();
 
   private adminService = inject(AdminService);
 
@@ -50,7 +52,7 @@ export class CreateGroupModalComponent implements OnChanges {
 
   ngOnChanges(): void {
     if (this.open) {
-      this.name = this.group?.name || '';
+      this.name = this.group ? (this.group.name || '') : (this.initialName || '');
       this.description = this.group?.description || '';
       this.topics = (this.group?.topics || []).join(', ');
       this.err = '';
@@ -73,7 +75,10 @@ export class CreateGroupModalComponent implements OnChanges {
       if (this.group) {
         await this.adminService.updateGroup(this.group.group_id, payload);
       } else {
-        await this.adminService.createGroup(payload);
+        const res = await this.adminService.createGroup(payload);
+        if (res?.group) {
+          this.created.emit(res.group);
+        }
       }
       this.saved.emit();
       this.closed.emit();

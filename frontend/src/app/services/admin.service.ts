@@ -106,6 +106,7 @@ export interface QuestionRow {
   class_name: string;
   group_id?: string | null;
   group_name?: string | null;
+  excluded_group_ids?: string[];
   image_url?: string | null;
   hide_from_student?: boolean;
   send_text_only_to_ai?: boolean;
@@ -280,6 +281,15 @@ export class AdminService {
 
   deleteQuestion(questionId: number) {
     return lastValueFrom(this.http.delete(`${this.base}/questions/${questionId}`));
+  }
+
+  removeQuestionFromGroup(questionId: number, groupId: string) {
+    return lastValueFrom(
+      this.http.post<{ success: boolean; question: QuestionRow }>(
+        `${this.base}/questions/${questionId}/remove-from-group`,
+        { group_id: groupId }
+      )
+    );
   }
 
   getQuestionAvailability(payload: {

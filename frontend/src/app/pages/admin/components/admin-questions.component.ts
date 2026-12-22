@@ -58,7 +58,7 @@ import { environment } from '../../../../environments/environment';
           placeholder="All Difficulties"
         ></app-ui-select>
         <app-reset-filter-button *ngIf="hasActiveFilters" (resetClicked)="resetFilters()"></app-reset-filter-button>
-        <button type="button" class="btn-primary" (click)="openAdd()">+ Add Question</button>
+        <button type="button" class="btn-primary" *ngIf="!lockedGroupId" (click)="openAdd()">+ Add Question</button>
       </div>
       <div class="scope-bar" *ngIf="lockedGroupId">
         <span>Showing <strong>{{ filtered.length }}</strong> question{{ filtered.length === 1 ? '' : 's' }} for <strong>{{ lockedGroupName || lockedGroupId }}</strong></span>
@@ -66,16 +66,6 @@ import { environment } from '../../../../environments/environment';
           <input type="checkbox" [(ngModel)]="includeOrgWideInGroup" (ngModelChange)="onFilterChange()" />
           <span>Also include Org-Wide questions</span>
         </label>
-      </div>
-      <div class="tags-bar" *ngIf="!lockedGroupId">
-        <div class="inline-add">
-          <input type="text" [(ngModel)]="newCategory" placeholder="New category..." />
-          <button type="button" class="btn-sm" (click)="addCategory()">Add Category</button>
-        </div>
-        <div class="inline-add">
-          <input type="text" [(ngModel)]="newClass" placeholder="New class/subject..." />
-          <button type="button" class="btn-sm" (click)="addClass()">Add Class</button>
-        </div>
       </div>
     </div>
 
@@ -99,7 +89,7 @@ import { environment } from '../../../../environments/environment';
       <ng-container *ngIf="filtered.length > 0">
         <div class="pagination-bar">
           <div class="page-left">
-            <label class="sel-all-check">
+            <label class="sel-all-check" *ngIf="!lockedGroupId">
               <input
                 type="checkbox"
                 [checked]="allPagedSelected"
@@ -143,7 +133,7 @@ import { environment } from '../../../../environments/environment';
           </div>
         </div>
 
-        <div class="bulk-bar" *ngIf="selectedQuestionIds.size > 0">
+        <div class="bulk-bar" *ngIf="!lockedGroupId && selectedQuestionIds.size > 0">
           <span>{{ selectedQuestionIds.size }} selected</span>
           <button type="button" class="btn-sm danger-solid" (click)="askBulkDelete()">
             Delete Selected
@@ -157,9 +147,9 @@ import { environment } from '../../../../environments/environment';
           <div
             class="item-card"
             *ngFor="let q of pagedQuestions; let i = index"
-            [class.selected]="selectedQuestionIds.has(q.question_id)"
+            [class.selected]="!lockedGroupId && selectedQuestionIds.has(q.question_id)"
           >
-            <label class="sel-check">
+            <label class="sel-check" *ngIf="!lockedGroupId">
               <input
                 type="checkbox"
                 [checked]="selectedQuestionIds.has(q.question_id)"
@@ -181,6 +171,15 @@ import { environment } from '../../../../environments/environment';
             <div class="item-actions">
               <button type="button" class="btn-sm primary" *ngIf="q.image_url" (click)="openImagePreview(q.image_url!)">Image</button>
               <button type="button" class="btn-sm" (click)="openEdit(q)">Edit</button>
+              <button
+                type="button"
+                class="btn-sm"
+                *ngIf="lockedGroupId"
+                [disabled]="removingQuestionId === q.question_id"
+                (click)="removeFromGroup(q)"
+              >
+                {{ removingQuestionId === q.question_id ? 'Removing...' : 'Remove' }}
+              </button>
             </div>
           </div>
         </div>
@@ -233,8 +232,6 @@ import { environment } from '../../../../environments/environment';
     .search-box { flex: 1.4; min-width: 200px; padding: 9px 10px; border-radius: 10px; border: 1px solid var(--border-color); background: var(--bg-primary); color: var(--text-primary); }
     .scope-bar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border-color); font-size: 0.85rem; color: var(--text-secondary); }
     .scope-check { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; font-weight: 600; input { width: auto; } }
-    .tags-bar { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 12px; }
-    .inline-add { display: flex; gap: 8px; input { padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border-color); background: var(--bg-primary); color: var(--text-primary); } }
     .list-grid { display: grid; gap: 10px; }
     .bulk-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 10px 14px; margin-bottom: 12px; border-radius: 10px; background: rgba(59,130,246,0.1); border: 1px solid rgba(59,130,246,0.3); font-size: 0.88rem; font-weight: 600; }
     .msg-err { margin-bottom: 12px; padding: 10px 12px; border-radius: 8px; background: rgba(239,68,68,0.14); color: var(--danger); font-size: 0.86rem; }
@@ -294,8 +291,6 @@ export class AdminQuestionsComponent implements OnInit, OnChanges {
   filterClass = '';
   filterCategory = '';
   filterDifficulty = '';
-  newCategory = '';
-  newClass = '';
   pageSize = 50;
   currentPage = 1;
 
@@ -304,10 +299,14 @@ export class AdminQuestionsComponent implements OnInit, OnChanges {
   previewImageUrl: string | null = null;
   confirmDeleteOpen = false;
   deletingBusy = false;
+  removingQuestionId: number | null = null;
   deleteErr = '';
   selectedQuestionIds = new Set<number>();
 
   ngOnChanges(changes: SimpleChanges): void {
+    if (this.lockedGroupId && this.selectedQuestionIds.size > 0) {
+      this.selectedQuestionIds.clear();
+    }
     if (changes['questions'] && this.selectedQuestionIds.size > 0) {
       const validIds = new Set(this.questions.map((q) => q.question_id));
       for (const id of Array.from(this.selectedQuestionIds)) {
@@ -331,6 +330,7 @@ export class AdminQuestionsComponent implements OnInit, OnChanges {
     const qLower = this.searchText.trim().toLowerCase();
     return this.questions.filter((q) => {
       if (this.lockedGroupId) {
+        if ((q.excluded_group_ids || []).includes(this.lockedGroupId)) return false;
         if (this.includeOrgWideInGroup) {
           if (q.group_id && q.group_id !== this.lockedGroupId) return false;
         } else {
@@ -435,6 +435,20 @@ export class AdminQuestionsComponent implements OnInit, OnChanges {
     this.showModal = true;
   }
 
+  async removeFromGroup(q: QuestionRow): Promise<void> {
+    if (!this.lockedGroupId) return;
+    this.deleteErr = '';
+    this.removingQuestionId = q.question_id;
+    try {
+      await this.adminService.removeQuestionFromGroup(q.question_id, this.lockedGroupId);
+      this.changed.emit();
+    } catch (e: any) {
+      this.deleteErr = e?.error?.detail || 'Could not remove question from this group.';
+    } finally {
+      this.removingQuestionId = null;
+    }
+  }
+
   openImagePreview(imagePath: string): void {
     this.previewImageUrl = this.auth.mediaUrl(imagePath);
   }
@@ -517,19 +531,5 @@ export class AdminQuestionsComponent implements OnInit, OnChanges {
     } finally {
       this.deletingBusy = false;
     }
-  }
-
-  async addCategory(): Promise<void> {
-    if (!this.newCategory.trim()) return;
-    await this.adminService.addCategory(this.newCategory.trim());
-    this.newCategory = '';
-    this.changed.emit();
-  }
-
-  async addClass(): Promise<void> {
-    if (!this.newClass.trim()) return;
-    await this.adminService.addClass(this.newClass.trim());
-    this.newClass = '';
-    this.changed.emit();
   }
 }
