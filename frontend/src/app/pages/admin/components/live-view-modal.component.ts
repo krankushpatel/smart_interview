@@ -382,6 +382,9 @@ export class LiveViewModalComponent implements OnChanges, OnDestroy {
     if (this.cameraStream) {
       const camEl = this.camVideoRef?.nativeElement;
       const camLive = this.cameraStream.getVideoTracks().some((t) => t.readyState === 'live');
+      if (camLive && camEl && camEl.paused && camEl.srcObject) {
+        void camEl.play().catch(() => {});
+      }
       this.camVideoReady = Boolean(camLive && camEl && camEl.readyState >= 2 && camEl.videoWidth > 0);
     } else {
       this.camVideoReady = false;
@@ -389,6 +392,9 @@ export class LiveViewModalComponent implements OnChanges, OnDestroy {
     if (this.screenStream) {
       const scrEl = this.screenVideoRef?.nativeElement;
       const scrLive = this.screenStream.getVideoTracks().some((t) => t.readyState === 'live');
+      if (scrLive && scrEl && scrEl.paused && scrEl.srcObject) {
+        void scrEl.play().catch(() => {});
+      }
       this.screenVideoReady = Boolean(scrLive && scrEl && scrEl.readyState >= 2 && scrEl.videoWidth > 0);
     } else {
       this.screenVideoReady = false;

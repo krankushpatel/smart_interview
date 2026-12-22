@@ -6,6 +6,7 @@ import base64
 import io
 import json
 import logging
+import os
 import re
 import shutil
 import sys
@@ -374,7 +375,6 @@ class BrowserWorker:
         args = [
             "--mute-audio",
             "--use-fake-ui-for-media-stream",
-            "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
             "--autoplay-policy=no-user-gesture-required",
             "--disable-blink-features=AutomationControlled",
             "--disable-infobars",
@@ -385,6 +385,11 @@ class BrowserWorker:
             "--disable-backgrounding-occluded-windows",
             "--disable-renderer-backgrounding",
         ]
+        # Only restrict WebRTC non-proxied UDP when an outbound proxy is active (prevents proxy IP leak)
+        # so direct Docker -> Admin P2P WebRTC video streaming can negotiate ICE normally when proxy is OFF.
+        has_proxy = bool(self._proxy_cfg or build_sticky_proxy_config(self.config, self.session_id))
+        if has_proxy:
+            args.insert(2, "--force-webrtc-ip-handling-policy=disable_non_proxied_udp")
         insecure_origins: list[str] = []
         raw_be = (getattr(self.config, "backend_url", "") or "").strip()
         if raw_be.startswith("http://"):
@@ -622,6 +627,33 @@ class BrowserWorker:
         if video_js:
             await self._context.add_init_script(video_js)
         if intercom_js:
+            raw_ice = os.getenv("WEBRTC_ICE_SERVERS_JSON", "").strip()
+            turn_url = os.getenv("WEBRTC_TURN_URL", "").strip()
+            rtc_ice_servers: Optional[List[Dict[str, Any]]] = None
+            if raw_ice:
+                try:
+                    parsed_ice = json.loads(raw_ice)
+                    if isinstance(parsed_ice, list) and parsed_ice:
+                        rtc_ice_servers = parsed_ice
+                except Exception:
+                    rtc_ice_servers = None
+            elif turn_url:
+                turn_entry: Dict[str, Any] = {"urls": turn_url}
+                turn_user = os.getenv("WEBRTC_TURN_USERNAME", "").strip()
+                turn_cred = os.getenv("WEBRTC_TURN_CREDENTIAL", "").strip()
+                if turn_user:
+                    turn_entry["username"] = turn_user
+                if turn_cred:
+                    turn_entry["credential"] = turn_cred
+                rtc_ice_servers = [
+                    {"urls": "stun:stun.l.google.com:19302"},
+                    {"urls": "stun:stun1.l.google.com:19302"},
+                    turn_entry,
+                ]
+            if rtc_ice_servers:
+                await self._context.add_init_script(
+                    f"window.__AI_BOT_RTC_CONFIG__ = {json.dumps({'iceServers': rtc_ice_servers})};"
+                )
             await self._context.add_init_script(intercom_js)
 
         self.page = await self._context.new_page()
@@ -1401,7 +1433,7 @@ class BrowserWorker:
 
                 res = await self._cdp_session.send(
                     "Page.captureScreenshot",
-                    {"format": "jpeg", "quality": 78, "clip": {"x": 0, "y": 0, "width": 1280, "height": 720, "scale": scale}},
+                    {"format": "jpeg", "quality": 60, "clip": {"x": 0, "y": 0, "width": 1280, "height": 720, "scale": scale}},
                 )
                 b64 = res.get("data")
                 if b64:
@@ -1415,7 +1447,7 @@ class BrowserWorker:
                         except Exception:
                             pass
 
-                    direct_fresh = (now_m - self._last_direct_frame_ts) < 2.5
+                    direct_fresh = (now_m - self._last_direct_frame_ts) < 5.0
                     if not direct_fresh:
                         self._last_snapshot_b64 = cam_url
 

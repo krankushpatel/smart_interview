@@ -472,6 +472,8 @@ class TestIssues9To12UiAndShare(unittest.IsolatedAsyncioTestCase):
           },
           __onBotWebRtcSignal: () => {},
         };
+        const emitted = [];
+        sandbox.__onBotWebRtcSignal = (sig) => emitted.push(sig);
         sandbox.window = sandbox;
         sandbox.HTMLMediaElement.prototype = {};
         vm.runInNewContext(canvasCode, sandbox);
@@ -482,15 +484,22 @@ class TestIssues9To12UiAndShare(unittest.IsolatedAsyncioTestCase):
           const activeBeforeStop = sandbox.window.__AI_INTERVIEWER_DISPLAY__.getState().displayShareActive;
           const stoppedInfo = sandbox.window.__AI_INTERVIEWER_DISPLAY__.stopDisplayShare();
           const activeAfterStop = sandbox.window.__AI_INTERVIEWER_DISPLAY__.getState().displayShareActive;
+          const liveDisp = sandbox.window.__AI_INTERVIEWER_DISPLAY__.getLiveDisplayStream();
 
           const attached = sandbox.window.__AI_INTERVIEWER_DISPLAY__.attachTalkAudioStream({ id: 'adm', getAudioTracks: () => [] });
           sandbox.window.__AI_INTERVIEWER_DISPLAY__.setTalkActive(true);
           await sandbox.window.__AI_BOT_INTERCOM__.handleSignal({ type: 'request-offer' });
+          const offerSig = emitted.find((s) => s && s.type === 'offer') || null;
           const talkAfterReneg = sandbox.window.__AI_INTERVIEWER_DISPLAY__.getState().talkActive;
           await sandbox.window.__AI_BOT_INTERCOM__.handleSignal({ type: 'admin-left' });
           const talkAfterLeft = sandbox.window.__AI_INTERVIEWER_DISPLAY__.getState().talkActive;
 
-          console.log(JSON.stringify({ activeBeforeStop, stoppedInfo, activeAfterStop, attached, appendedLen: appended.length, talkAfterReneg, talkAfterLeft }));
+          console.log(JSON.stringify({
+            activeBeforeStop, stoppedInfo, activeAfterStop, attached,
+            appendedLen: appended.length, talkAfterReneg, talkAfterLeft,
+            liveDispIsBot: Boolean(liveDisp && liveDisp.__isAiInterviewerBot),
+            offerHasScreenStreamId: Boolean(offerSig && offerSig.screenStreamId),
+          }));
         })();
         """
         out = subprocess.check_output(["node", "-e", probe, str(canvas_js_path), str(bridge_js_path)], text=True)
@@ -502,6 +511,8 @@ class TestIssues9To12UiAndShare(unittest.IsolatedAsyncioTestCase):
         self.assertGreaterEqual(res["appendedLen"], 1)
         self.assertTrue(res["talkAfterReneg"], "request-offer closePeer() must NOT silence active Admin Talk")
         self.assertFalse(res["talkAfterLeft"])
+        self.assertTrue(res["liveDispIsBot"])
+        self.assertTrue(res["offerHasScreenStreamId"])
 
 
 if __name__ == "__main__":

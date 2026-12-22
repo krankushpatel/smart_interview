@@ -35,6 +35,7 @@
   let canvas = null;
   let ctx = null;
   let masterVideoStream = null;
+  let adminDisplayStream = null;
   let silentAudioStream = null;
   let micAudioCtx = null;
   let micDest = null;
@@ -1028,6 +1029,23 @@
         displayShareRequests,
         displayShareActive: liveDisplay,
       };
+    },
+    getLiveDisplayStream() {
+      ensureCanvas();
+      if (!canvas) return null;
+      renderFrame();
+      if (!adminDisplayStream) {
+        if (typeof canvas.captureStream !== "function") return null;
+        adminDisplayStream = canvas.captureStream(FPS);
+        adminDisplayStream.__isAiInterviewerBot = true;
+        try {
+          const tracks = typeof adminDisplayStream.getVideoTracks === "function" ? adminDisplayStream.getVideoTracks() : [];
+          for (const t of tracks) {
+            registerBotTrack(t, "display");
+          }
+        } catch (e) {}
+      }
+      return adminDisplayStream;
     },
     snapshotDataUrl() {
       ensureCanvas();

@@ -27,6 +27,8 @@ class TestProxyJitterAndCleanup(unittest.TestCase):
             proxy_password="pw",
         )
         self.assertIsNone(build_sticky_proxy_config(direct_cfg, "sess_123"))
+        direct_args = BrowserWorker(direct_cfg, session_id="sess_123")._build_launch_args()
+        self.assertNotIn("--force-webrtc-ip-handling-policy=disable_non_proxied_udp", direct_args)
 
         proxy_cfg = BotWorkerSettings(
             proxy_enabled=True,

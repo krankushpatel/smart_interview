@@ -84,7 +84,7 @@ class LiveScreenManager:
         disconnected: List[WebSocket] = []
         for ws in list(viewers):
             try:
-                await ws.send_text(frame_data)
+                await asyncio.wait_for(ws.send_text(frame_data), timeout=1.5)
             except Exception:
                 disconnected.append(ws)
         for ws in disconnected:
