@@ -758,11 +758,12 @@ export class AdminSettingsComponent {
   }
 
   get zoomDurationWarning(): string {
-    if (this.settings.conferencing_provider !== 'zoom') return '';
     const totalQ = Number(this.settings.total_questions || 10);
-    const timerSec = Number(this.settings.question_timer_sec || 300);
-    const totalMin = Math.round((totalQ * timerSec) / 60);
-    if (totalMin <= 35) return '';
+    const timerSec = Number(this.settings.question_timer_sec ?? 300);
+    if (!Number.isFinite(timerSec) || timerSec <= 0) return '';
+    const exactMin = (totalQ * timerSec) / 60;
+    if (exactMin <= 35) return '';
+    const totalMin = Math.max(36, Math.round(exactMin));
     return `Estimated max exam time (${totalQ} questions × ${timerSec}s ≈ ${totalMin} min) exceeds Zoom's 35-minute limit. Zoom calls will auto-conclude at 35 min and score only displayed questions; reduce timer per question / student if needed or use Web Portal.`;
   }
 

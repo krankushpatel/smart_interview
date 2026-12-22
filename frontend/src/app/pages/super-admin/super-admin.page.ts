@@ -567,10 +567,23 @@ export class SuperAdminPage implements OnInit, OnDestroy {
     }
   }
 
+  private settingsTouched = new Set<string>();
+  private focusedSettingsFields: Record<string, boolean> = {};
+
+  onSettingsFieldFocus(key: 'smtp_user'): void {
+    this.focusedSettingsFields[key] = true;
+  }
+
+  onSettingsFieldBlur(key: 'smtp_user'): void {
+    this.focusedSettingsFields[key] = false;
+    this.settingsTouched.add(key);
+  }
+
   isSecretMissing(
     secretKey: 'gemini_api_key' | 'deepgram_api_key' | 'openrouter_api_key' | 'smtp_password'
   ): boolean {
     if (!this.secretsLoaded) return false;
+    if (!this.settingsTouched.has(secretKey) || this.focusedSecrets[secretKey]) return false;
     const typed = String(this.platformSettings?.[secretKey] || '').trim();
     if (typed) return false;
     const serverHas = Boolean(this.secretsStatus?.[secretKey]);
@@ -580,6 +593,7 @@ export class SuperAdminPage implements OnInit, OnDestroy {
 
   isFieldMissing(key: 'smtp_user'): boolean {
     if (!this.secretsLoaded) return false;
+    if (!this.settingsTouched.has(key) || this.focusedSettingsFields[key]) return false;
     return !String(this.platformSettings?.[key] || '').trim();
   }
 
@@ -1254,6 +1268,8 @@ export class SuperAdminPage implements OnInit, OnDestroy {
     this.clearSecrets = {};
     this.dirtySecrets = {};
     this.focusedSecrets = {};
+    this.focusedSettingsFields = {};
+    this.settingsTouched.clear();
     this.revealedSecrets = {};
     this.secretSources = {};
     this.revealingSecrets = {};
@@ -1314,6 +1330,7 @@ export class SuperAdminPage implements OnInit, OnDestroy {
 
   onSecretBlur(field: string): void {
     this.focusedSecrets[field] = false;
+    this.settingsTouched.add(field);
   }
 
   onSecretInputChange(field: string, value: string): void {
@@ -1372,6 +1389,7 @@ export class SuperAdminPage implements OnInit, OnDestroy {
     const next = !this.clearSecrets[field];
     this.clearSecrets[field] = next;
     if (next) {
+      this.settingsTouched.add(field);
       delete this.dirtySecrets[field];
       delete this.revealedSecrets[field];
       delete this.secretSources[field];

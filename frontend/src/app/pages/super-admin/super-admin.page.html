@@ -382,31 +382,6 @@
         </div>
       </div>
 
-      <!-- Secret Status Summary -->
-      <div class="secrets-bar">
-        <span class="secret-pill" [class.ok]="secretsStatus.gemini_api_key">
-          Gemini API Key: {{ secretsStatus.gemini_api_key ? 'Set' : 'Not Set' }}
-        </span>
-        <span class="secret-pill" [class.ok]="secretsStatus.deepgram_api_key">
-          Deepgram Key: {{ secretsStatus.deepgram_api_key ? 'Set' : 'Not Set' }}
-        </span>
-        <span class="secret-pill" [class.ok]="secretsStatus.openrouter_api_key">
-          OpenRouter Key: {{ secretsStatus.openrouter_api_key ? 'Set' : 'Not Set' }}
-        </span>
-        <span class="secret-pill" [class.ok]="secretsStatus.smtp_configured">
-          SMTP Email: {{ secretsStatus.smtp_configured ? 'Set' : 'Not Set' }}
-        </span>
-        <span class="secret-pill" [class.ok]="secretsStatus.zoom_configured">
-          Zoom OAuth: {{ secretsStatus.zoom_configured ? 'Set' : 'Not Set' }}
-        </span>
-        <span class="secret-pill" [class.ok]="secretsStatus.zoom_meeting_sdk_configured">
-          Zoom SDK: {{ secretsStatus.zoom_meeting_sdk_configured ? 'Set' : 'Not Set' }}
-        </span>
-        <span class="secret-pill" [class.ok]="secretsStatus.google_meet_bot_session_configured">
-          Meet Bot Session: {{ secretsStatus.google_meet_bot_session_configured ? (secretsStatus.google_meet_bot_session_count + ' Active') : 'Not Set' }}
-        </span>
-      </div>
-
       <div class="settings-cards-stack">
         <!-- BOX 1: Branding & Notifications -->
         <div class="settings-card">
@@ -474,6 +449,8 @@
                 <input
                   type="email"
                   [(ngModel)]="platformSettings.smtp_user"
+                  (focus)="onSettingsFieldFocus('smtp_user')"
+                  (blur)="onSettingsFieldBlur('smtp_user')"
                   [class.is-missing]="isFieldMissing('smtp_user')"
                   placeholder="your-email@gmail.com"
                 />
