@@ -34,7 +34,7 @@ import { ResetFilterButtonComponent } from './reset-filter-button.component';
           <span class="kpi-lbl">Questions Answered</span>
         </div>
         <div class="kpi-card clickable" (click)="showAlertsOnly = !showAlertsOnly" [class.alert]="mismatchCount > 0">
-          <span class="kpi-val" [class.red]="mismatchCount > 0" [class.green]="mismatchCount === 0">{{ mismatchCount }}</span>
+          <span class="kpi-val red">{{ mismatchCount }}</span>
           <span class="kpi-lbl">{{ showAlertsOnly ? 'Showing Alerts Only (Click to Reset)' : 'Identity Alerts' }}</span>
         </div>
       </div>

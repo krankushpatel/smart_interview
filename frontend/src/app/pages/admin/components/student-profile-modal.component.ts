@@ -228,25 +228,28 @@ import { UiNumberInputComponent } from '../../../components/ui-number-input/ui-n
             <div *ngIf="data.history.length === 0" class="muted">No exam attempts recorded yet.</div>
             <div class="history-list" *ngIf="data.history.length > 0">
               <div class="hist-row" *ngFor="let h of data.history; let i = index">
-                <div>
+                <div class="hist-left">
                   <strong>Attempt {{ getAttemptDisplayNumber(h, i) }}</strong>
                   <div class="muted">
                     {{ h.submitted_at ? (h.submitted_at | date:'medium') : 'Completed' }}
-                    <ng-container *ngIf="h.total_questions">
-                      &middot; {{ h.questions_attempted ?? h.questions_answered ?? 0 }}/{{ h.total_questions }} Attempted
-                      &middot; {{ h.questions_skipped ?? 0 }} Skipped
-                    </ng-container>
+                  </div>
+                  <div class="muted" *ngIf="h.total_questions">
+                    {{ h.questions_attempted ?? h.questions_answered ?? 0 }}/{{ h.total_questions }} Attempted
+                    &middot; {{ h.questions_skipped ?? 0 }} Skipped
                   </div>
                 </div>
                 <div class="hist-right">
-                  <span class="pill danger" *ngIf="h.status === 'terminated'">Terminated</span>
-                  <span class="pill" [class.danger]="(h.proctoring_count || 0) > 0" *ngIf="(h.proctoring_count || 0) > 0">
-                    {{ h.proctoring_count }} Proctor
-                  </span>
-                  <span class="pill info" *ngIf="h.score !== null && h.score !== undefined">Score: {{ h.score }}%</span>
-                  <span class="pill" [class.ok]="h.decision === 'Selected'" [class.danger]="h.decision === 'Rejected'">
-                    {{ h.decision || 'Submitted' }}
-                  </span>
+                  <span class="pill danger" *ngIf="isTerminatedAttempt(h); else normalAttemptPills">Terminated</span>
+                  <ng-template #normalAttemptPills>
+                    <span class="pill info" *ngIf="h.score !== null && h.score !== undefined">Score: {{ h.score }}%</span>
+                    <span
+                      class="pill"
+                      [class.ok]="h.decision === 'Selected'"
+                      [class.danger]="h.decision === 'Rejected'"
+                    >
+                      {{ h.decision || 'Submitted' }}
+                    </span>
+                  </ng-template>
                   <button type="button" class="btn-sm" (click)="openAttemptPreview(h, getAttemptDisplayNumber(h, i))">Preview</button>
                   <button type="button" class="btn-sm" (click)="downloadAttemptReport(h, getAttemptDisplayNumber(h, i))">Report</button>
                   <button type="button" class="btn-sm primary" [disabled]="evaluatingSid === (h.session_id || 'default')" (click)="askReEvaluate(h, getAttemptDisplayNumber(h, i))">
@@ -304,7 +307,7 @@ import { UiNumberInputComponent } from '../../../components/ui-number-input/ui-n
   `,
   styles: [`
     .modal-backdrop { position: fixed; inset: 0; background: rgba(2,6,23,0.75); display: flex; align-items: center; justify-content: center; padding: 16px; z-index: 230; }
-    .modal-box { width: 100%; max-width: 760px; max-height: 90vh; overflow-y: auto; background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: 16px; padding: 22px; }
+    .modal-box { width: 100%; max-width: 820px; max-height: 90vh; overflow-y: auto; background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: 16px; padding: 22px; }
     .modal-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; h3 { margin: 0; } }
     .head-actions { display: flex; gap: 8px; flex-wrap: wrap; }
     .loading-box { padding: 36px; text-align: center; color: var(--text-secondary); }
@@ -336,9 +339,11 @@ import { UiNumberInputComponent } from '../../../components/ui-number-input/ui-n
     .chip { padding: 5px 12px; border-radius: 999px; border: 1px solid var(--border-color); background: var(--bg-secondary); color: var(--text-secondary); font-size: 0.82rem; font-weight: 600; cursor: pointer; &.selected { background: var(--accent); color: #fff; border-color: var(--accent); } }
     .sched-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px; font-size: 0.86rem; color: var(--text-secondary); }
     .history-list { display: grid; gap: 8px; }
-    .hist-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 9px; background: var(--bg-secondary); border: 1px solid var(--border-color); }
-    .hist-right { display: flex; gap: 6px; align-items: center; }
-    .pill { font-size: 0.74rem; font-weight: 600; padding: 2px 9px; border-radius: 999px; background: rgba(245,158,11,0.14); color: #f59e0b; &.ok { background: rgba(16,185,129,0.14); color: #10b981; } &.info { background: rgba(59,130,246,0.14); color: var(--accent); } &.danger { background: rgba(239,68,68,0.14); color: var(--danger); } }
+    .hist-row { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px 14px; padding: 10px 12px; border-radius: 9px; background: var(--bg-secondary); border: 1px solid var(--border-color); }
+    .hist-left { flex: 1; min-width: 210px; display: flex; flex-direction: column; gap: 2px; }
+    .hist-right { display: flex; gap: 6px; align-items: center; flex-wrap: nowrap; flex-shrink: 0; .btn-sm { white-space: nowrap; flex-shrink: 0; } }
+    @media (max-width: 680px) { .hist-right { flex-wrap: wrap; } }
+    .pill { font-size: 0.74rem; font-weight: 600; padding: 2px 9px; border-radius: 999px; white-space: nowrap; flex-shrink: 0; background: rgba(245,158,11,0.14); color: #f59e0b; &.ok { background: rgba(16,185,129,0.14); color: #10b981; } &.info { background: rgba(59,130,246,0.14); color: var(--accent); } &.danger { background: rgba(239,68,68,0.14); color: var(--danger); } }
     .muted { font-size: 0.84rem; color: var(--text-muted); }
     .btn-sm { padding: 6px 12px; border: 1px solid var(--border-color); border-radius: 7px; background: var(--bg-secondary); color: var(--text-primary); font-weight: 600; cursor: pointer; font-size: 0.82rem; &.primary { background: var(--accent); color: #fff; border-color: var(--accent); } &.danger { border-color: rgba(239,68,68,0.35); color: var(--danger); } &:disabled { opacity: 0.6; cursor: not-allowed; } }
   `],
@@ -713,6 +718,13 @@ export class StudentProfileModalComponent implements OnChanges {
     } finally {
       this.deleting = false;
     }
+  }
+
+  isTerminatedAttempt(item: { status?: string; decision?: string } | null | undefined): boolean {
+    return (
+      String(item?.status || '').trim().toLowerCase() === 'terminated' ||
+      String(item?.decision || '').trim().toLowerCase() === 'terminated'
+    );
   }
 
   getAttemptDisplayNumber(item: { attempt_number?: number }, index: number): number {
