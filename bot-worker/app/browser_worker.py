@@ -352,6 +352,7 @@ class BrowserWorker:
         self._verify_page_ready = False
         self._last_verify_ts = 0.0
         self._verifying_identity = False
+        self._identity_monitoring_enabled = True
         self._verify_task: Optional[asyncio.Task] = None
         self._active_video_target: Optional[Path] = None
         self._active_video_token: str = ""
@@ -506,7 +507,11 @@ class BrowserWorker:
             if storage_obj is not None:
                 ctx_kwargs["storage_state"] = storage_obj
 
-            use_persistent = hasattr(self._pw.chromium, "launch_persistent_context")
+            # Use standard new_context(storage_state=...) whenever a signed-in storage_state is supplied
+            # so Playwright loads BOTH cookies and origins (localStorage) natively without dropping session data.
+            use_persistent = hasattr(self._pw.chromium, "launch_persistent_context") and (
+                storage_obj is None or not hasattr(self._pw.chromium, "launch")
+            )
             for ch in channels:
                 try:
                     if use_persistent:
@@ -530,7 +535,7 @@ class BrowserWorker:
                             try:
                                 await self._context.add_cookies(storage_obj["cookies"])
                             except Exception as ck_exc:
-                                log.debug("[BrowserWorker] Failed applying cookies to persistent profile: %s", ck_exc)
+                                log.warning("[BrowserWorker] Failed applying cookies to persistent profile: %s", ck_exc)
                     else:
                         kw: Dict[str, Any] = {
                             "headless": self.config.headless,
@@ -607,6 +612,9 @@ class BrowserWorker:
             """)
             await self._context.add_init_script(_FACE_API_BUNDLE.read_text(encoding="utf-8"))
 
+        await self._context.add_init_script(
+            f"window.__AI_BOT_IDENTITY_ACTIVE__ = {'true' if self._identity_monitoring_enabled else 'false'};"
+        )
         await self._context.add_init_script(canvas_js)
         await self._context.add_init_script(audio_js)
         if video_js:
@@ -657,6 +665,7 @@ class BrowserWorker:
                     asyncio.create_task(self._on_frame_cb(frame_data, ""))
             if (
                 frame_data
+                and self._identity_monitoring_enabled
                 and not self._verifying_identity
                 and (now_m - self._last_verify_ts) >= self.config.identity_verify_interval_sec
             ):
@@ -1268,6 +1277,21 @@ class BrowserWorker:
                 continue
         return None
 
+    async def set_identity_monitoring_enabled(self, enabled: bool) -> None:
+        """Gate face-api identity checks off during pre-call/joining to avoid starving software WebGL in containers."""
+        self._identity_monitoring_enabled = bool(enabled)
+        if not self.page:
+            return
+        flag = self._identity_monitoring_enabled
+        for frame in self.page.frames:
+            try:
+                await asyncio.wait_for(
+                    frame.evaluate("(v) => { window.__AI_BOT_IDENTITY_ACTIVE__ = v; }", flag),
+                    timeout=2.0,
+                )
+            except Exception:
+                continue
+
     async def start_screencast_stream(self) -> None:
         if not self.page or self._screencast_active or not self._context:
             return
@@ -1402,7 +1426,12 @@ class BrowserWorker:
                     if self._on_frame_cb:
                         await self._on_frame_cb("" if direct_fresh else cam_url, full_url)
 
-                    if not direct_fresh and not self._verifying_identity and (now_m - self._last_verify_ts) >= self.config.identity_verify_interval_sec:
+                    if (
+                        not direct_fresh
+                        and self._identity_monitoring_enabled
+                        and not self._verifying_identity
+                        and (now_m - self._last_verify_ts) >= self.config.identity_verify_interval_sec
+                    ):
                         self._last_verify_ts = now_m
                         self._verify_task = asyncio.create_task(self._verify_camera_frame_identity(cam_url))
             except Exception as exc:
@@ -1474,8 +1503,9 @@ class BrowserWorker:
                 return
             threshold = float(getattr(self.config, "face_match_threshold_continuous", 0.44) or 0.44)
             try:
-                res = await self._verify_page.evaluate(
-                """async ({ imgUrl, expected, threshold }) => {
+                res = await asyncio.wait_for(
+                    self._verify_page.evaluate(
+                        """async ({ imgUrl, expected, threshold }) => {
                     return new Promise((resolve) => {
                         const img = new Image();
                         img.onload = async () => {
@@ -1588,6 +1618,8 @@ class BrowserWorker:
                     });
                 }""",
                     {"imgUrl": frame_data, "expected": self._expected_descriptor or [], "threshold": threshold},
+                    ),
+                    timeout=20.0,
                 )
             except Exception as exc:
                 log.debug("Frame identity evaluate skipped/interrupted: %s", exc)

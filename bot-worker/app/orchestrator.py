@@ -422,6 +422,8 @@ class InterviewOrchestrator:
             self.status = "joining"
             self._session_mono_start = time.monotonic()
             await self._emit({"event": "status", "status": "joining"})
+            if hasattr(self.worker, "set_identity_monitoring_enabled"):
+                await self.worker.set_identity_monitoring_enabled(False)
             await self.worker.start()
             if self._start_control_cb:
                 try:
@@ -454,6 +456,7 @@ class InterviewOrchestrator:
             await self.worker.show_welcome(self.candidate_name, len(self.questions), topic=first_topic)
 
             join_target_url = self.sdk_bot_url or self.meeting_url
+            log.info("[Orchestrator:%s] Adapter join starting (provider=%s)", self.session_id, self.provider)
             joined = await self.adapter.join(
                 join_target_url,
                 bot_name=self.config.bot_name,
@@ -479,11 +482,30 @@ class InterviewOrchestrator:
                 })
                 return InterviewResult(self.tenant_id, self.username, self.session_id, self.candidate_name, self.provider, final_status, error=err_msg, started_at=started_at, finished_at=time.time())
 
-            await self.worker.show_welcome(self.candidate_name, len(self.questions), topic=first_topic)
-            shared = await self._sync_visual_feed(try_share=True)
+            log.info("[Orchestrator:%s] Adapter joined call; preparing welcome feed & chat", self.session_id)
+            try:
+                await asyncio.wait_for(
+                    self.worker.show_welcome(self.candidate_name, len(self.questions), topic=first_topic),
+                    timeout=8.0,
+                )
+            except Exception as exc:
+                log.warning("[Orchestrator:%s] show_welcome timed out/skipped: %s", self.session_id, exc)
+            try:
+                shared = bool(await asyncio.wait_for(self._sync_visual_feed(try_share=True), timeout=18.0))
+            except Exception as exc:
+                log.warning("[Orchestrator:%s] _sync_visual_feed timed out/skipped: %s", self.session_id, exc)
+                shared = False
             self._screen_share_active = shared
-            await self.adapter.open_chat()
-            await self.worker.start_screencast_stream()
+            log.info("[Orchestrator:%s] Visual feed synced (screen_share=%s)", self.session_id, shared)
+            try:
+                await asyncio.wait_for(self.adapter.open_chat(), timeout=8.0)
+            except Exception as exc:
+                log.warning("[Orchestrator:%s] open_chat timed out/skipped: %s", self.session_id, exc)
+            try:
+                await asyncio.wait_for(self.worker.start_screencast_stream(), timeout=10.0)
+            except Exception as exc:
+                log.warning("[Orchestrator:%s] start_screencast_stream timed out/skipped: %s", self.session_id, exc)
+            log.info("[Orchestrator:%s] Emitting status=waiting_for_candidate", self.session_id)
             await self._emit({"event": "status", "status": "waiting_for_candidate"})
             await self._emit_webrtc({"type": "peer-status", "role": "bot", "status": "online", "username": self.username})
 
@@ -535,6 +557,8 @@ class InterviewOrchestrator:
             await asyncio.sleep(min(8.0, float(self.config.ready_buffer_sec)))
 
             self.status = "in_progress"
+            if hasattr(self.worker, "set_identity_monitoring_enabled"):
+                await self.worker.set_identity_monitoring_enabled(True)
             await self.worker.start_live_pcm_stream()
             if self._intercom_listeners_active:
                 await self.worker.set_intercom_pcm_enabled(True)

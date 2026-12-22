@@ -217,6 +217,97 @@
     }
   }
 
+  const rawTrackLabelGetter = (() => {
+    try {
+      if (typeof MediaStreamTrack !== "undefined" && MediaStreamTrack.prototype) {
+        const desc = Object.getOwnPropertyDescriptor(MediaStreamTrack.prototype, "label");
+        return desc && typeof desc.get === "function" ? desc.get : null;
+      }
+    } catch (e) {}
+    return null;
+  })();
+
+  const botTrackIds = (() => {
+    if (typeof Set === "undefined") return null;
+    if (!window.__AI_BOT_TRACK_IDS__) window.__AI_BOT_TRACK_IDS__ = new Set();
+    return window.__AI_BOT_TRACK_IDS__;
+  })();
+
+  const botTrackLabels = (() => {
+    if (typeof Set === "undefined") return null;
+    if (!window.__AI_BOT_TRACK_LABELS__) window.__AI_BOT_TRACK_LABELS__ = new Set();
+    return window.__AI_BOT_TRACK_LABELS__;
+  })();
+
+  function registerBotTrack(t, surface = "camera") {
+    if (!t) return t;
+    const isDisplay = surface === "display";
+    const desiredLabel = isDisplay ? "AI Interviewer Question Screen" : "AI Interviewer Display Camera";
+    try {
+      if (rawTrackLabelGetter) {
+        const nativeLbl = String(rawTrackLabelGetter.call(t) || "").trim();
+        if (nativeLbl && nativeLbl.toLowerCase() !== "remote video" && botTrackLabels) {
+          botTrackLabels.add(nativeLbl);
+        }
+      }
+    } catch (e) {}
+    try {
+      if (t.id && botTrackIds) botTrackIds.add(String(t.id));
+    } catch (e) {}
+    try {
+      t.__isAiInterviewerBot = true;
+    } catch (e) {}
+    try {
+      Object.defineProperty(t, "label", {
+        value: desiredLabel,
+        writable: false,
+        configurable: true,
+      });
+      Object.defineProperty(t, "__isAiInterviewerBot", {
+        value: true,
+        writable: false,
+        configurable: true,
+      });
+    } catch (e) {}
+    return t;
+  }
+
+  function isKnownBotTrack(t) {
+    if (!t) return false;
+    if (t.__isAiInterviewerBot) return true;
+    if (t.id && botTrackIds && botTrackIds.has(String(t.id))) return true;
+    try {
+      const lbl = String(t.label || "");
+      if (lbl.includes("AI Interviewer")) return true;
+      if (lbl && lbl.toLowerCase() !== "remote video" && botTrackLabels && botTrackLabels.has(lbl)) return true;
+    } catch (e) {}
+    try {
+      const st = typeof t.getSettings === "function" ? t.getSettings() : null;
+      if (st && st.deviceId === "ai-interviewer-virtual-cam") return true;
+    } catch (e) {}
+    return false;
+  }
+
+  try {
+    if (
+      typeof MediaStreamTrack !== "undefined" &&
+      MediaStreamTrack.prototype &&
+      typeof MediaStreamTrack.prototype.clone === "function" &&
+      !window.__AI_BOT_CLONE_PATCHED__
+    ) {
+      window.__AI_BOT_CLONE_PATCHED__ = true;
+      const origTrackClone = MediaStreamTrack.prototype.clone;
+      MediaStreamTrack.prototype.clone = function () {
+        const clonedTrack = origTrackClone.apply(this, arguments);
+        if (this && isKnownBotTrack(this) && clonedTrack) {
+          const isDisp = String(this.label || "").includes("Question Screen");
+          registerBotTrack(clonedTrack, isDisp ? "display" : "camera");
+        }
+        return clonedTrack;
+      };
+    }
+  } catch (e) {}
+
   function getCanvasVideoTrack(surface = "camera") {
     ensureCanvas();
     if (!canvas) return null;
@@ -228,9 +319,8 @@
     }
     const track = masterVideoStream.getVideoTracks()[0];
     if (!track) return null;
-    track.__isAiInterviewerBot = true;
+    registerBotTrack(track, surface);
     const cloned = track.clone();
-    cloned.__isAiInterviewerBot = true;
     const isDisplay = surface === "display";
     try {
       cloned.contentHint = isDisplay ? "text" : "detail";
@@ -249,18 +339,7 @@
     if (typeof cloned.applyConstraints === "function") {
       cloned.applyConstraints = async () => {};
     }
-    try {
-      Object.defineProperty(cloned, "label", {
-        value: isDisplay ? "AI Interviewer Question Screen" : "AI Interviewer Display Camera",
-        writable: false,
-        configurable: true,
-      });
-      Object.defineProperty(cloned, "__isAiInterviewerBot", {
-        value: true,
-        writable: false,
-        configurable: true,
-      });
-    } catch (e) {}
+    registerBotTrack(cloned, surface);
     return cloned;
   }
 
@@ -804,7 +883,7 @@
       if (origSrcObjectDesc && origSrcObjectDesc.set) {
         Object.defineProperty(HTMLMediaElement.prototype, "srcObject", {
           set(val) {
-            if (val && (val.__isAiInterviewerBot || (val.getVideoTracks && val.getVideoTracks().some(t => t.__isAiInterviewerBot || (t.label || "").includes("AI Interviewer"))))) {
+            if (val && (val.__isAiInterviewerBot || (val.getVideoTracks && val.getVideoTracks().some(t => isKnownBotTrack(t))))) {
               try {
                 this.setAttribute("data-ai-bot-virtual-preview", "true");
                 this.__isAiInterviewerBot = true;

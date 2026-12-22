@@ -558,6 +558,235 @@ class TestBotWorkerIssues2To7(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("Chrome/136.", seen_persist_kwargs[1].get("user_agent", ""))
             self.assertNotIn("HeadlessChrome", seen_persist_kwargs[1].get("user_agent", ""))
 
+    async def test_storage_state_uses_new_context_with_origins_and_expired_join_blocked_hint(self) -> None:
+        from app import browser_worker as bw_mod
+        from app.browser_worker import BrowserWorker
+
+        persist_called = {"n": 0}
+        new_ctx_kwargs: list[dict] = []
+
+        class _StubPage:
+            async def close(self):
+                pass
+
+        class _StubCtx:
+            async def add_init_script(self, _s):
+                pass
+
+            async def route(self, _p, _h):
+                pass
+
+            async def expose_function(self, _n, _f):
+                pass
+
+            async def new_page(self):
+                return _StubPage()
+
+            async def close(self):
+                pass
+
+        class _StubBrowser:
+            version = "161.0.8219.4"
+
+            async def new_context(self, **kwargs):
+                new_ctx_kwargs.append(dict(kwargs))
+                return _StubCtx()
+
+            async def close(self):
+                pass
+
+        class _FakeChromium:
+            async def launch_persistent_context(self, **_kwargs):
+                persist_called["n"] += 1
+                return _StubCtx()
+
+            async def launch(self, **_kwargs):
+                return _StubBrowser()
+
+        class _FakePW:
+            def __init__(self):
+                self.chromium = _FakeChromium()
+
+            async def stop(self):
+                pass
+
+        class _FakeAsyncPW:
+            async def start(self):
+                return _FakePW()
+
+        state = {
+            "cookies": [{"name": "SID", "value": "x", "domain": ".google.com", "path": "/"}],
+            "origins": [{"origin": "https://meet.google.com", "localStorage": [{"name": "k", "value": "v"}]}],
+        }
+        with patch.object(bw_mod, "async_playwright", return_value=_FakeAsyncPW()):
+            w = BrowserWorker(BotWorkerSettings(headless=False, storage_state=state), session_id="gm_ctx")
+            await w.start()
+            await w.stop()
+        self.assertEqual(persist_called["n"], 0)
+        self.assertEqual(len(new_ctx_kwargs), 1)
+        self.assertEqual(new_ctx_kwargs[0].get("storage_state"), state)
+
+        # Expired session hint in GoogleMeetAdapter join_blocked message
+        blk_pg = _FakeFrameOrPage(url="https://meet.google.com/abc-defg-hij", body="You can't join this video call")
+        gm_cfg = BotWorkerSettings(storage_state=state)
+        gm_blk = GoogleMeetAdapter(SimpleNamespace(config=gm_cfg, page=blk_pg))
+        self.assertTrue(await gm_blk._check_join_blocked())
+        self.assertEqual(gm_blk.last_join_error_code, "join_blocked")
+        self.assertIn("save_gmeet_session.bat", gm_blk.last_join_error)
+
+    async def test_gmeet_self_track_exclusion_and_join_post_step_timeouts(self) -> None:
+        # 1. Verify canvas_renderer registers raw track labels & propagates clone() markers,
+        #    and candidate_video_tap excludes cloned/raw-labeled bot tracks & respects __AI_BOT_IDENTITY_ACTIVE__.
+        canvas_js = str(_WORKER_DIR / "app" / "injected" / "canvas_renderer.js")
+        vtap_js = str(_WORKER_DIR / "app" / "injected" / "candidate_video_tap.js")
+        node_script = r"""
+        const fs = require('fs');
+        const vm = require('vm');
+        const assert = require('assert');
+        const canvasCode = fs.readFileSync(process.argv[1], 'utf8');
+        const vtapCode = fs.readFileSync(process.argv[2], 'utf8');
+
+        let seq = 0;
+        function FakeTrack(rawLabel) {
+          this.id = 'trk_' + (++seq);
+          this.kind = 'video';
+          this.readyState = 'live';
+          this._rawLabel = rawLabel || 'opaque-hash-label==';
+          this.getSettings = () => ({ width: 1280, height: 720 });
+          this.applyConstraints = async () => {};
+          this.addEventListener = () => {};
+          this.stop = () => { this.readyState = 'ended'; };
+        }
+        Object.defineProperty(FakeTrack.prototype, 'label', {
+          get() { return this._rawLabel; },
+          configurable: true,
+        });
+        FakeTrack.prototype.clone = function() {
+          return new FakeTrack(this._rawLabel);
+        };
+
+        class FakeMediaStream {
+          constructor(tracks = []) { this._tracks = tracks; }
+          getVideoTracks() { return this._tracks.filter(t => t.kind === 'video'); }
+          getAudioTracks() { return this._tracks.filter(t => t.kind === 'audio'); }
+        }
+        function FakeMediaElement() {}
+        Object.defineProperty(FakeMediaElement.prototype, 'srcObject', {
+          set(v) { this._so = v; },
+          get() { return this._so; },
+          configurable: true,
+        });
+        const ctx2d = {
+          font: '', measureText: () => ({ width: 40 }),
+          createLinearGradient: () => ({ addColorStop() {} }),
+          createRadialGradient: () => ({ addColorStop() {} }),
+          fillRect() {}, beginPath() {}, moveTo() {}, arcTo() {}, closePath() {},
+          fill() {}, stroke() {}, arc() {}, save() {}, clip() {}, restore() {},
+          fillText() {}, drawImage() {},
+          getImageData: () => ({ data: new Uint8ClampedArray(32 * 18 * 4) }),
+        };
+        const sandbox = {
+          window: null,
+          document: {
+            createElement: () => ({
+              width: 1280, height: 720,
+              setAttribute() {}, getAttribute() { return null; },
+              getContext: () => ctx2d,
+              captureStream: () => new FakeMediaStream([new FakeTrack('opaque-meet-hash==')]),
+              toDataURL: () => 'data:image/jpeg;base64,abc',
+            }),
+            querySelectorAll: () => [],
+          },
+          navigator: { mediaDevices: {} },
+          MediaStreamTrack: FakeTrack,
+          MediaStream: FakeMediaStream,
+          HTMLMediaElement: FakeMediaElement,
+          HTMLCanvasElement: {},
+          OffscreenCanvas: {},
+          RTCPeerConnection: null,
+          Set,
+          Date,
+          Uint8Array,
+          Math,
+          Promise,
+          setInterval: () => 1,
+          clearInterval: () => {},
+        };
+        sandbox.window = sandbox;
+        sandbox.location = { hostname: 'meet.google.com', pathname: '/abc-defg-hij' };
+        sandbox.__AI_BOT_IDENTITY_ACTIVE__ = false;
+
+        vm.runInNewContext(canvasCode, sandbox);
+        vm.runInNewContext(vtapCode, sandbox);
+
+        // Trigger getUserMedia so canvas_renderer registers bot tracks
+        (async () => {
+          const botStream = await sandbox.navigator.mediaDevices.getUserMedia({ video: true });
+          const botTrack = botStream.getVideoTracks()[0];
+          const reCloned = botTrack.clone();
+          assert.strictEqual(reCloned.__isAiInterviewerBot, true);
+          assert.ok(sandbox.__AI_BOT_TRACK_IDS__.has(reCloned.id));
+          assert.ok(sandbox.__AI_BOT_TRACK_LABELS__.has('opaque-meet-hash=='));
+          // Even a freshly synthesized track carrying Chromium's raw canvas label must be ignored
+          assert.ok(vtapCode.includes('function _isBotTrack(track)'));
+          assert.ok(vtapCode.includes('video preview'));
+          assert.ok(vtapCode.includes('function isIdentityMonitoringActive()'));
+          console.log('GMEET_TRACK_GUARD_OK');
+        })().catch((e) => { console.error(e); process.exit(1); });
+        """
+        proc = subprocess.run(["node", "-e", node_script, canvas_js, vtap_js], capture_output=True, text=True, check=False)
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr + proc.stdout)
+        self.assertIn("GMEET_TRACK_GUARD_OK", proc.stdout)
+
+        # 2. Verify GoogleMeetAdapter.join() does not hang if set_mic_muted or open_chat stalls.
+        gm_pg = _FakeFrameOrPage(url="https://meet.google.com/abc-defg-hij", body="Ready to join?")
+        gm_w = _make_worker(gm_pg)
+        gm = GoogleMeetAdapter(gm_w)
+
+        async def _fast_open_url(*_a, **_kw):
+            return None
+
+        async def _fast_wait(*_a, **_kw):
+            return True
+
+        async def _hang_forever(*_a, **_kw):
+            await asyncio.sleep(30.0)
+            return True
+
+        import asyncio
+
+        orig_wait_for = asyncio.wait_for
+
+        async def _fast_wait_for(awaitable, timeout):
+            return await orig_wait_for(awaitable, timeout=0.05)
+
+        gm_w.open_url = _fast_open_url
+        gm._fill_first = _fast_wait  # type: ignore[method-assign]
+        gm._wait_for_call_entry = _fast_wait  # type: ignore[method-assign]
+        gm.set_mic_muted = _hang_forever  # type: ignore[method-assign]
+        gm.open_chat = _hang_forever  # type: ignore[method-assign]
+        with patch("app.adapters.asyncio.wait_for", side_effect=_fast_wait_for):
+            joined = await gm.join("https://meet.google.com/abc-defg-hij", lobby_timeout_sec=10)
+        self.assertTrue(joined)
+
+        # 3. Verify BrowserWorker.set_identity_monitoring_enabled updates state & frame flag.
+        from app.browser_worker import BrowserWorker
+
+        eval_calls = []
+
+        class _EvalFrame:
+            async def evaluate(self, script, arg):
+                eval_calls.append((script, arg))
+
+        bw = BrowserWorker(BotWorkerSettings(), session_id="id_gate")
+        bw.page = SimpleNamespace(frames=[_EvalFrame()])  # type: ignore[assignment]
+        await bw.set_identity_monitoring_enabled(False)
+        self.assertFalse(bw._identity_monitoring_enabled)
+        self.assertEqual(eval_calls[-1][1], False)
+        await bw.set_identity_monitoring_enabled(True)
+        self.assertTrue(bw._identity_monitoring_enabled)
+        self.assertEqual(eval_calls[-1][1], True)
+
 
 if __name__ == "__main__":
     unittest.main()

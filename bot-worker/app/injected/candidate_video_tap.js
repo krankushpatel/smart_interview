@@ -156,7 +156,18 @@
     return Number.isFinite(continuous) && continuous > 0 ? continuous : 0.44;
   }
 
+  function isIdentityMonitoringActive() {
+    try {
+      if (window.__AI_BOT_IDENTITY_ACTIVE__ === false) return false;
+      if (typeof window.top !== "undefined" && window.top && window.top !== window && window.top.__AI_BOT_IDENTITY_ACTIVE__ === false) {
+        return false;
+      }
+    } catch (_) {}
+    return true;
+  }
+
   async function runIdentityCheckIfNeeded(forceCheck = false, presenceOnly = false) {
+    if (!isIdentityMonitoringActive()) return;
     const expected = window.__EXPECTED_FACE_DESCRIPTOR__;
     const hasExpected = Array.isArray(expected) && expected.length > 0;
     if (identityCheckRunning || !canvas || !hasActiveCandidateStream || !canvasPixelsValid) return;
@@ -475,10 +486,32 @@
     return /screen|display|window|monitor|presentation|share|bot|canvas/i.test(String(label || ""));
   }
 
+  function _isBotTrack(track) {
+    if (!track) return false;
+    if (track.__isAiInterviewerBot) return true;
+    try {
+      const ids = window.__AI_BOT_TRACK_IDS__ || (window.top && window.top.__AI_BOT_TRACK_IDS__);
+      if (ids && typeof ids.has === "function" && track.id && ids.has(String(track.id))) return true;
+    } catch (_) {}
+    try {
+      const lbl = String(track.label || "");
+      if (lbl.includes("AI Interviewer")) return true;
+      const labels = window.__AI_BOT_TRACK_LABELS__ || (window.top && window.top.__AI_BOT_TRACK_LABELS__);
+      if (lbl && lbl.toLowerCase() !== "remote video" && labels && typeof labels.has === "function" && labels.has(lbl)) {
+        return true;
+      }
+    } catch (_) {}
+    try {
+      const st = typeof track.getSettings === "function" ? track.getSettings() : null;
+      if (st && st.deviceId === "ai-interviewer-virtual-cam") return true;
+    } catch (_) {}
+    return false;
+  }
+
   function captureRemoteVideoTrack(event) {
     try {
       if (!event || !event.track || event.track.kind !== "video") return;
-      if (event.track.__isAiInterviewerBot) return;
+      if (_isBotTrack(event.track)) return;
       if (_isScreenTrackLabel(event.track.label)) return;
 
       const stream = event.streams && event.streams[0] ? event.streams[0] : new MediaStream([event.track]);
@@ -576,9 +609,8 @@
             const isVirtualCam = v.srcObject && (
               v.srcObject.__isAiInterviewerBot ||
               (v.srcObject.getVideoTracks && v.srcObject.getVideoTracks().some(t =>
-                t.__isAiInterviewerBot ||
-                _isScreenTrackLabel(t.label) ||
-                (t.label || "").includes("AI Interviewer")
+                _isBotTrack(t) ||
+                _isScreenTrackLabel(t.label)
               ))
             );
             if (isVirtualCam) continue;
@@ -591,14 +623,16 @@
             const ariaLower = (v.getAttribute("aria-label") || "").toLowerCase();
             const labeledAncestor = v.closest("[aria-label]");
             const ancestorAria = (labeledAncestor ? (labeledAncestor.getAttribute("aria-label") || "") : "").toLowerCase();
-            const parentSelf = v.closest("[data-self-name], [data-is-self='true'], [aria-label*='Your presentation'], .self-view, [class*='self-view'], [class*='self-video'], [class*='local-video']");
+            const parentSelf = v.closest("[data-self-name], [data-is-self='true'], [aria-label*='Your presentation'], [aria-label*='video preview' i], .self-view, [class*='self-view'], [class*='self-video'], [class*='local-video']");
             const classSelf = (v.className && typeof v.className === "string" && (v.className.includes("self") || v.className.includes("local")));
             const ariaSelf = /\byou\b/.test(ariaLower)
               || ariaLower.includes("your camera")
+              || ariaLower.includes("video preview")
               || ariaLower.includes("self view")
               || /ai\s*interviewer/.test(ariaLower)
               || /\byou\b/.test(ancestorAria)
               || ancestorAria.includes("your camera")
+              || ancestorAria.includes("video preview")
               || ancestorAria.includes("self view")
               || /ai\s*interviewer/.test(ancestorAria);
             const isSelfView = !!(parentSelf || classSelf || ariaSelf);
@@ -743,21 +777,23 @@
       try {
         const allVids = Array.from(document.querySelectorAll("video"));
         const allCanvas = Array.from(document.querySelectorAll("canvas"));
-        const vidInfo = allVids.map(v => ({
-          id: v.id, cls: (v.className||"").substring(0,50),
-          ready: v.readyState, w: v.videoWidth, h: v.videoHeight,
-          isBot: !!(v.__isAiInterviewerBot || v.hasAttribute("data-ai-bot-virtual-preview")),
-          src: v.src ? v.src.substring(0,30) : (v.srcObject ? "MediaStream" : "none")
-        }));
-        const canvasInfo = allCanvas.map(c => ({
-          id: c.id, cls: (c.className||"").substring(0,50),
-          w: c.clientWidth || c.width, h: c.clientHeight || c.height,
-          isBot: !!(c.__isAiInterviewerBot || c.getAttribute("data-ai-bot-display")==="true")
-        }));
-        console.log("[CandidateVideoTap] DIAG: tappedRemote=" + (tappedRemoteVideo ? ("readyState="+tappedRemoteVideo.readyState+",w="+tappedRemoteVideo.videoWidth) : "null") +
-          " | videos=" + JSON.stringify(vidInfo) +
-          " | canvases=" + JSON.stringify(canvasInfo) +
-          " | target=" + (targetEl ? (targetEl.tagName + "#" + targetEl.id) : "null"));
+        if (allVids.length > 0 || allCanvas.length > 0 || tappedRemoteVideo || targetEl) {
+          const vidInfo = allVids.map(v => ({
+            id: v.id, cls: (v.className||"").substring(0,50),
+            ready: v.readyState, w: v.videoWidth, h: v.videoHeight,
+            isBot: !!(v.__isAiInterviewerBot || v.hasAttribute("data-ai-bot-virtual-preview")),
+            src: v.src ? v.src.substring(0,30) : (v.srcObject ? "MediaStream" : "none")
+          }));
+          const canvasInfo = allCanvas.map(c => ({
+            id: c.id, cls: (c.className||"").substring(0,50),
+            w: c.clientWidth || c.width, h: c.clientHeight || c.height,
+            isBot: !!(c.__isAiInterviewerBot || c.getAttribute("data-ai-bot-display")==="true")
+          }));
+          console.log("[CandidateVideoTap] DIAG: tappedRemote=" + (tappedRemoteVideo ? ("readyState="+tappedRemoteVideo.readyState+",w="+tappedRemoteVideo.videoWidth) : "null") +
+            " | videos=" + JSON.stringify(vidInfo) +
+            " | canvases=" + JSON.stringify(canvasInfo) +
+            " | target=" + (targetEl ? (targetEl.tagName + "#" + targetEl.id) : "null"));
+        }
       } catch(e) {}
     }
 

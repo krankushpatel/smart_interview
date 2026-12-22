@@ -46,8 +46,13 @@ class GoogleMeetAdapter(BasePlatformAdapter):
             )
             self._set_join_error("auth_required", msg)
             return True
+        join_blocked_msg = (
+            "Google Meet blocked the bot from joining this video call (uploaded Google session may be expired or signed out — re-upload via save_gmeet_session.bat and click Test Bot Session)."
+            if self._has_google_session_configured()
+            else "Google Meet blocked the bot from joining this video call (upload a signed-in Google Meet session JSON in Super Admin)."
+        )
         fatal_phrases = (
-            ("you can't join this video call", "join_blocked", "Google Meet blocked the bot from joining this video call."),
+            ("you can't join this video call", "join_blocked", join_blocked_msg),
             ("asking to be let in isn't available", "auth_required", "Google Meet disabled guest knocking; signed-in account required."),
             ("no one responded to your request", "admit_denied", "No host admitted the bot into the Google Meet call."),
             ("your request to join was denied", "admit_denied", "Host denied the bot's request to join Google Meet."),
@@ -80,6 +85,7 @@ class GoogleMeetAdapter(BasePlatformAdapter):
         self.bot_name = bot_name or self.worker.config.bot_name
         self.last_join_error = ""
         self.last_join_error_code = ""
+        log.info("[GoogleMeet] Opening meeting URL: %s", meeting_url)
         await self.worker.open_url(meeting_url)
         await asyncio.sleep(1.5)
         if await self._check_join_blocked():
@@ -123,16 +129,32 @@ class GoogleMeetAdapter(BasePlatformAdapter):
         if self._is_aborted() or await self._check_join_blocked():
             return False
 
-        await self._click_first(join_btn_selectors, timeout_ms=5000)
+        clicked_join = await self._click_first(join_btn_selectors, timeout_ms=5000)
+        log.info("[GoogleMeet] Join button clicked=%s; waiting for call entry (timeout=%ss)", clicked_join, lobby_timeout_sec)
         if not await self._wait_for_call_entry(timeout_sec=lobby_timeout_sec):
             return False
+        log.info("[GoogleMeet] Entered call UI successfully")
         await asyncio.sleep(1.0)
-        await self._click_first(
-            ['button:has-text("Got it")', 'button:has-text("Dismiss")', 'button[aria-label="Close" i][jsname="plIjzf"]'],
-            timeout_ms=1200,
-        )
-        await self.set_mic_muted(True)
-        await self.open_chat()
+        try:
+            await asyncio.wait_for(
+                self._click_first(
+                    ['button:has-text("Got it")', 'button:has-text("Dismiss")', 'button[aria-label="Close" i][jsname="plIjzf"]'],
+                    timeout_ms=1200,
+                ),
+                timeout=6.0,
+            )
+        except Exception as exc:
+            log.warning("[GoogleMeet] Post-join dismiss timed out/skipped: %s", exc)
+        try:
+            muted_ok = await asyncio.wait_for(self.set_mic_muted(True), timeout=8.0)
+            log.info("[GoogleMeet] Initial mic mute ok=%s", muted_ok)
+        except Exception as exc:
+            log.warning("[GoogleMeet] Initial mic mute timed out/skipped: %s", exc)
+        try:
+            chat_ok = await asyncio.wait_for(self.open_chat(), timeout=8.0)
+            log.info("[GoogleMeet] Initial open_chat ok=%s", chat_ok)
+        except Exception as exc:
+            log.warning("[GoogleMeet] Initial open_chat timed out/skipped: %s", exc)
         return True
 
     async def is_in_call(self) -> bool:
