@@ -83,7 +83,6 @@ export interface AttemptSubmissionItem {
               <span class="badge muted" *ngIf="!isAttemptTerminated(s) && s.status === 'abandoned'">Abandoned</span>
               <span class="badge" *ngFor="let cat of s.categories.slice(0, 2)">{{ cat }}</span>
               <span class="badge muted" *ngIf="s.categories.length > 2">+{{ s.categories.length - 2 }}</span>
-              <span class="badge terminated" *ngIf="(s.proctoring_count || 0) > 0">⚠ {{ s.proctoring_count }} Proctor</span>
               <span class="badge" [class.vid]="s.has_video">{{ s.has_video ? '🎥 Video' : 'No video' }}</span>
             </div>
             <span class="sub-line">
@@ -93,9 +92,6 @@ export interface AttemptSubmissionItem {
               <ng-template #basicSubCount>
                 {{ s.questions.length }} question{{ s.questions.length === 1 ? '' : 's' }} submitted
               </ng-template>
-              <ng-container *ngIf="s.questions[0]?.question_text || s.questions[0]?.question">
-                &middot; {{ s.questions[0].question_text || s.questions[0].question }}
-              </ng-container>
             </span>
             <small class="meta">Score: <strong>{{ formatScorePercent(s.score) }}</strong> &middot; {{ s.submitted_at | date:'medium' }}</small>
           </div>
@@ -117,9 +113,41 @@ export interface AttemptSubmissionItem {
         </div>
 
         <div class="attempt-meta-bar">
-          <div>
-            <strong>{{ att.student_name || att.username }}</strong>
-            <span class="meta-uname">(&#64;{{ att.username }})</span>
+          <div class="meta-top-row">
+            <div class="meta-student">
+              <strong>{{ att.student_name || att.username }}</strong>
+              <span class="meta-uname">(&#64;{{ att.username }})</span>
+            </div>
+            <div class="meta-actions">
+              <button
+                type="button"
+                class="btn-sm"
+                (click)="openAttemptPreview(att)"
+              >
+                🔍 Preview &amp; Proctor Logs
+              </button>
+              <button
+                type="button"
+                class="btn-sm"
+                [disabled]="downloadingReport"
+                (click)="downloadAttemptReport(att)"
+              >
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                  <polyline points="7 10 12 15 17 10"></polyline>
+                  <line x1="12" y1="15" x2="12" y2="3"></line>
+                </svg>
+                <span>{{ downloadingReport ? 'Generating...' : 'Report PDF' }}</span>
+              </button>
+              <button
+                type="button"
+                class="btn-sm primary"
+                *ngIf="att.video_file"
+                (click)="playVideo(att.video_file)"
+              >
+                ▶ Play Video
+              </button>
+            </div>
           </div>
           <div class="attempt-meta-pills">
             <span class="meta-chip" *ngIf="att.total_questions; else subModalCount">
@@ -132,44 +160,33 @@ export interface AttemptSubmissionItem {
               ⚠ {{ att.proctoring_count }} Proctor Alert{{ att.proctoring_count === 1 ? '' : 's' }}
             </span>
             <span class="meta-chip score" [ngClass]="getScoreGradeClass(att)">Score: {{ formatScorePercent(att.score) }}</span>
-            <button
-              type="button"
-              class="btn-sm"
-              (click)="openAttemptPreview(att)"
-            >
-              🔍 Preview &amp; Proctor Logs
-            </button>
-            <button
-              type="button"
-              class="btn-sm"
-              [disabled]="downloadingReport"
-              (click)="downloadAttemptReport(att)"
-            >
-              {{ downloadingReport ? 'Generating...' : '📄 Report PDF' }}
-            </button>
-            <button
-              type="button"
-              class="btn-sm primary"
-              *ngIf="att.video_file"
-              (click)="playVideo(att.video_file)"
-            >
-              ▶ Play Video
-            </button>
           </div>
         </div>
-        <div class="term-reason-banner" *ngIf="att.termination_reason">
+        <div class="term-reason-banner" *ngIf="att.questions.length > 0 && att.termination_reason">
           <strong>Termination Reason:</strong> {{ att.termination_reason }}
         </div>
 
         <div class="qa-list">
-          <div class="empty-state" *ngIf="att.questions.length === 0">
+          <div class="terminated-empty-card" *ngIf="att.questions.length === 0 && isAttemptTerminated(att)">
+            <svg class="term-empty-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
+              <line x1="12" y1="9" x2="12" y2="13"></line>
+              <line x1="12" y1="17" x2="12.01" y2="17"></line>
+            </svg>
+            <div class="term-empty-body">
+              <strong class="term-empty-title">Attempt Terminated</strong>
+              <p class="term-empty-reason" *ngIf="att.termination_reason">
+                Reason: {{ att.termination_reason }}
+              </p>
+              <p class="term-empty-sub">No answers were submitted before this attempt ended.</p>
+            </div>
+          </div>
+          <div class="empty-state" *ngIf="att.questions.length === 0 && !isAttemptTerminated(att)">
             <p class="empty-msg">
               {{
-                isAttemptTerminated(att)
-                  ? 'Attempt was terminated before any answers were submitted.'
-                  : att.status === 'abandoned'
-                    ? 'Attempt was abandoned or superseded before any answers were submitted.'
-                    : 'No question answers were submitted in this attempt.'
+                att.status === 'abandoned'
+                  ? 'Attempt was abandoned or superseded before any answers were submitted.'
+                  : 'No question answers were submitted in this attempt.'
               }}
             </p>
             <p class="empty-msg" *ngIf="att.termination_reason" style="margin-top: 6px;">
@@ -232,26 +249,29 @@ export interface AttemptSubmissionItem {
     .sub-line { display: block; font-size: 0.86rem; color: var(--text-secondary); margin-bottom: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 720px; }
     .meta { color: var(--text-muted); }
     .badge { font-size: 0.74rem; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: var(--accent-soft); color: var(--accent-text); &.attempt { background: rgba(59,130,246,0.18); border: 1px solid rgba(59,130,246,0.35); color: var(--accent-text); } &.terminated { background: rgba(239,68,68,0.14); border: 1px solid rgba(239,68,68,0.35); color: var(--danger); } &.muted { background: var(--bg-secondary); border: 1px solid var(--border-color); color: var(--text-secondary); } &.vid { background: rgba(16,185,129,0.14); color: #10b981; } }
-    .btn-sm { padding: 6px 12px; border: 1px solid var(--border-color); border-radius: 7px; background: var(--bg-secondary); color: var(--text-primary); font-weight: 600; cursor: pointer; &.primary { background: var(--accent); color: #fff; border-color: var(--accent); } }
+    .btn-sm { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border: 1px solid var(--border-color); border-radius: 7px; background: var(--bg-secondary); color: var(--text-primary); font-weight: 600; cursor: pointer; &.primary { background: var(--accent); color: #fff; border-color: var(--accent); } }
     .btn-xs { padding: 3px 9px; border: 1px solid var(--border-color); border-radius: 6px; font-size: 0.74rem; font-weight: 600; cursor: pointer; &.primary { background: var(--accent); color: #fff; border-color: var(--accent); } }
     .btn-primary { padding: 9px 18px; border: none; border-radius: 8px; background: var(--accent); color: #fff; font-weight: 600; cursor: pointer; }
     .empty-state { padding: 26px; text-align: center; color: var(--text-muted); border: 1px dashed var(--border-color); border-radius: 10px; }
     .empty-msg { margin: 0; }
     .empty-reset-btn { margin-top: 12px; }
     .modal-backdrop { position: fixed; inset: 0; background: rgba(2,6,23,0.72); display: flex; align-items: center; justify-content: center; padding: 16px; z-index: 200; }
-    .modal-box { width: 100%; max-width: 680px; background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: 14px; padding: 22px; max-height: 88vh; display: flex; flex-direction: column; }
-    .modal-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; flex-shrink: 0; }
+    .modal-box { width: 100%; max-width: 720px; background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: 14px; padding: 22px; max-height: 88vh; display: flex; flex-direction: column; }
+    .modal-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-bottom: 14px; margin-bottom: 16px; border-bottom: 1px solid var(--border-color); flex-shrink: 0; }
     .modal-title-row { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; h3 { margin: 0; font-size: 1.12rem; } }
     .attempt-pill-top { display: inline-flex; align-items: center; padding: 4px 11px; border-radius: 999px; background: var(--accent-soft); border: 1px solid rgba(59,130,246,0.35); color: var(--accent-text); font-size: 0.8rem; font-weight: 700; }
     .terminated-pill-top { display: inline-flex; align-items: center; padding: 4px 11px; border-radius: 999px; background: rgba(239,68,68,0.14); border: 1px solid rgba(239,68,68,0.38); color: var(--danger); font-size: 0.8rem; font-weight: 700; }
-    .close-x { width: 30px; height: 30px; border-radius: 8px; border: 1px solid var(--border-color); background: var(--bg-primary); color: var(--text-secondary); font-size: 1.15rem; line-height: 1; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; &:hover { color: var(--text-primary); } }
-    .attempt-meta-bar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; padding: 10px 12px; margin-bottom: 14px; border-radius: 10px; background: var(--bg-primary); border: 1px solid var(--border-color); flex-shrink: 0; }
-    .meta-uname { margin-left: 6px; font-size: 0.84rem; color: var(--text-muted); }
+    .close-x { width: 32px; height: 32px; border-radius: 999px; border: 1px solid var(--border-color); background: var(--bg-elevated, var(--bg-primary)); color: var(--text-secondary); font-size: 1.15rem; line-height: 1; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; &:hover { color: var(--text-primary); } }
+    .attempt-meta-bar { display: flex; flex-direction: column; align-items: stretch; gap: 12px; padding: 14px 16px; margin-bottom: 14px; border-radius: 12px; background: var(--bg-primary); border: 1px solid var(--border-color); flex-shrink: 0; }
+    .meta-top-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; }
+    .meta-student { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px; font-size: 0.98rem; }
+    .meta-uname { font-size: 0.86rem; color: var(--text-muted); }
+    .meta-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
     .attempt-meta-pills { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
     .meta-chip {
       font-size: 0.78rem;
       font-weight: 600;
-      padding: 3px 9px;
+      padding: 4px 11px;
       border-radius: 999px;
       background: var(--bg-secondary);
       border: 1px solid var(--border-color);
@@ -262,6 +282,12 @@ export interface AttemptSubmissionItem {
       &.score.is-flagged, &.is-flagged { background: rgba(239, 68, 68, 0.14); border-color: rgba(239, 68, 68, 0.35); color: var(--danger); }
     }
     .term-reason-banner { padding: 8px 12px; border-radius: 8px; background: rgba(239, 68, 68, 0.12); border: 1px solid rgba(239, 68, 68, 0.35); color: var(--danger); font-size: 0.84rem; margin-bottom: 10px; flex-shrink: 0; }
+    .terminated-empty-card { display: flex; align-items: flex-start; gap: 12px; padding: 16px 18px; border-radius: 12px; background: rgba(239, 68, 68, 0.08); border: 1px solid rgba(239, 68, 68, 0.28); }
+    .term-empty-icon { width: 22px; height: 22px; color: var(--danger); flex-shrink: 0; margin-top: 1px; }
+    .term-empty-body { display: flex; flex-direction: column; gap: 4px; }
+    .term-empty-title { font-size: 0.95rem; font-weight: 700; color: var(--danger); }
+    .term-empty-reason { margin: 0; font-size: 0.86rem; color: var(--danger); }
+    .term-empty-sub { margin: 0; font-size: 0.84rem; color: var(--text-muted); }
     .qa-list { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; padding-right: 2px; }
     .qa-card { padding: 12px 14px; border-radius: 10px; background: var(--bg-primary); border: 1px solid var(--border-color); }
     .qa-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
