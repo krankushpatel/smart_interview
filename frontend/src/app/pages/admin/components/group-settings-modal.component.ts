@@ -41,9 +41,9 @@ import { UiNumberInputComponent } from '../../../components/ui-number-input/ui-n
           <span>Allow typed answers (only for this group)</span>
         </label>
 
-        <div class="field">
-          <label>Question Categories for This Group</label>
+        <div class="config-boxes">
           <app-category-picker
+            title="Question Categories for This Group"
             [options]="categoryOptions"
             [(selected)]="settings.selected_categories"
             (selectedChange)="onCategoriesChanged($event)"
@@ -83,6 +83,7 @@ import { UiNumberInputComponent } from '../../../components/ui-number-input/ui-n
     .pill { font-size: 0.78rem; font-weight: 600; padding: 4px 10px; border-radius: 999px; background: rgba(59,130,246,0.14); color: var(--accent); }
     .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; }
     .field { margin-bottom: 12px; label { display: block; font-size: 0.84rem; font-weight: 600; color: var(--text-secondary); margin-bottom: 5px; } input { width: 100%; box-sizing: border-box; padding: 9px 11px; border-radius: 8px; border: 1px solid var(--border-color); background: var(--bg-primary); color: var(--text-primary); } }
+    .config-boxes { display: flex; flex-direction: column; gap: 12px; margin-bottom: 14px; }
     .check-row { display: flex; align-items: center; gap: 8px; font-size: 0.86rem; color: var(--text-secondary); margin: 4px 0 14px; cursor: pointer; }
     .chips { display: flex; flex-wrap: wrap; gap: 8px; }
     .chip { padding: 5px 12px; border-radius: 999px; border: 1px solid var(--border-color); background: var(--bg-primary); color: var(--text-secondary); font-size: 0.82rem; font-weight: 600; cursor: pointer; &.selected { background: var(--accent); color: #fff; border-color: var(--accent); } }

@@ -120,6 +120,7 @@ import { UiNumberInputComponent } from '../../../components/ui-number-input/ui-n
               <span class="pill info" *ngIf="hasQuestionOverride">Custom Student Override</span>
             </div>
             <app-category-picker
+              style="display: block; margin-bottom: 10px;"
               [options]="categoryOptions"
               [(selected)]="selectedCatsList"
               (selectedChange)="onCategoriesChanged($event)"

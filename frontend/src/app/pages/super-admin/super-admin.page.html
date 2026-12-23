@@ -373,7 +373,6 @@
           <button type="button" class="settings-card-head" (click)="toggleSettingsCard('branding')" [attr.aria-expanded]="settingsCardOpen['branding']">
             <div class="settings-card-head-left">
               <h3 class="settings-card-title">Branding &amp; Notifications</h3>
-              <p class="settings-card-sub">Platform name, brand logo, session limit policy, and centralized SMTP email sender.</p>
             </div>
             <div class="settings-card-head-right">
               <span class="secret-pill" [class.ok]="secretsStatus.smtp_configured">
@@ -521,7 +520,6 @@
           <button type="button" class="settings-card-head" (click)="toggleSettingsCard('tunnel')" [attr.aria-expanded]="settingsCardOpen['tunnel']">
             <div class="settings-card-head-left">
               <h3 class="settings-card-title">Public HTTPS Tunnel &amp; Verification Links</h3>
-              <p class="settings-card-sub">Ngrok domain and public HTTPS base URL used in candidate verification invites.</p>
             </div>
             <div class="settings-card-head-right">
               <span class="secret-pill" [class.ok]="secretsStatus.ngrok_configured">
@@ -584,7 +582,6 @@
           <button type="button" class="settings-card-head" (click)="toggleSettingsCard('ai')" [attr.aria-expanded]="settingsCardOpen['ai']">
             <div class="settings-card-head-left">
               <h3 class="settings-card-title">AI &amp; Speech API Keys &amp; Models</h3>
-              <p class="settings-card-sub">Gemini LLM, Deepgram STT, OpenRouter fallbacks, and custom provider endpoints.</p>
             </div>
             <div class="settings-card-head-right">
               <span class="secret-pill" [class.ok]="secretsStatus.gemini_api_key && secretsStatus.deepgram_api_key">
@@ -781,7 +778,6 @@
           <button type="button" class="settings-card-head" (click)="toggleSettingsCard('zoom')" [attr.aria-expanded]="settingsCardOpen['zoom']">
             <div class="settings-card-head-left">
               <h3 class="settings-card-title">Zoom Integration</h3>
-              <p class="settings-card-sub">Server-to-Server OAuth, Meeting/Video SDKs, Auto-Host Pool &amp; 37-minute Basic guard.</p>
             </div>
             <div class="settings-card-head-right">
               <span class="secret-pill" [class.ok]="secretsStatus.zoom_configured">
@@ -1010,7 +1006,6 @@
           <button type="button" class="settings-card-head" (click)="toggleSettingsCard('meet')" [attr.aria-expanded]="settingsCardOpen['meet']">
             <div class="settings-card-head-left">
               <h3 class="settings-card-title">Google Meet Integration</h3>
-              <p class="settings-card-sub">Google Workspace REST OAuth credentials and signed-in bot session JSON pool.</p>
             </div>
             <div class="settings-card-head-right">
               <span class="secret-pill" [class.ok]="secretsStatus.google_meet_configured">
@@ -1187,7 +1182,6 @@
           <button type="button" class="settings-card-head" (click)="toggleSettingsCard('teams')" [attr.aria-expanded]="settingsCardOpen['teams']">
             <div class="settings-card-head-left">
               <h3 class="settings-card-title">Microsoft Teams Integration</h3>
-              <p class="settings-card-sub">Microsoft Entra Graph API credentials for automated Teams meeting creation.</p>
             </div>
             <div class="settings-card-head-right">
               <span class="secret-pill" [class.ok]="secretsStatus.teams_configured">
@@ -1262,7 +1256,6 @@
           <button type="button" class="settings-card-head" (click)="toggleSettingsCard('bot')" [attr.aria-expanded]="settingsCardOpen['bot']">
             <div class="settings-card-head-left">
               <h3 class="settings-card-title">Bot Worker Pool &amp; Sticky Proxy Routing</h3>
-              <p class="settings-card-sub">Concurrent bot pool limits, candidate timeouts, and per-bot residential sticky IP routing.</p>
             </div>
             <div class="settings-card-head-right">
               <span class="secret-pill" [class.ok]="secretsStatus.proxy_configured">

@@ -28,7 +28,7 @@ import { BulkDropzoneComponent } from '../../../components/ui-file-picker/bulk-d
         <!-- INDIVIDUAL TAB -->
         <div class="tab-body" *ngIf="mode === 'individual' && !createdCreds">
           <p class="hint">
-            Organization (<strong>{{ tenantId }}</strong>), username, password, and default max attempts are assigned automatically.
+            Fill in the details below to add a new candidate.
           </p>
           <div class="field">
             <label>Student Name *</label>

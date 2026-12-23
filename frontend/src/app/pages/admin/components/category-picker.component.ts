@@ -9,19 +9,39 @@ import { UiSelectComponent, UiSelectOption } from '../../../components/ui-select
   standalone: true,
   imports: [CommonModule, FormsModule, UiSelectComponent],
   template: `
-    <div class="picker-wrap">
-      <div class="summary-bar">
-        <div class="selected-list">
-          <span class="muted" *ngIf="selected.length === 0">All eligible topics (No restriction)</span>
-          <span class="sel-chip" *ngFor="let c of selected">
-            {{ c }}
-            <span class="out-scope" *ngIf="!isInScope(c)" title="Outside current group/org scope">(out of scope)</span>
-            <button type="button" class="rm-btn" (click)="removeOne(c)" title="Remove">&times;</button>
-          </span>
+    <div class="picker-card" [class.is-expanded]="expanded">
+      <div class="picker-head" (click)="expanded = !expanded">
+        <div class="picker-head-left">
+          <strong class="picker-title">{{ title }}</strong>
+          <div class="picker-sub" *ngIf="selected.length === 0">All eligible topics (No restriction)</div>
+          <div class="selected-list" *ngIf="selected.length > 0 && !expanded" (click)="$event.stopPropagation()">
+            <span class="sel-chip" *ngFor="let c of selected">
+              <span>{{ c }}</span>
+              <span class="out-scope" *ngIf="!isInScope(c)" title="Outside current group/org scope">(out of scope)</span>
+              <button type="button" class="rm-btn" (click)="removeOne(c)" title="Remove">&times;</button>
+            </span>
+          </div>
+          <div class="picker-sub" *ngIf="selected.length > 0 && expanded">
+            {{ selected.length }} topic{{ selected.length === 1 ? '' : 's' }} selected
+          </div>
         </div>
-        <div class="bar-actions">
-          <button type="button" class="btn-sm" (click)="expanded = !expanded">
-            {{ expanded ? 'Hide Picker' : (selected.length > 0 ? 'Edit Categories' : 'Select Categories') }}
+        <div class="bar-actions" (click)="$event.stopPropagation()">
+          <button type="button" class="btn-toggle" (click)="expanded = !expanded" [attr.aria-expanded]="expanded">
+            <span>{{ expanded ? 'Done' : 'Edit' }}</span>
+            <svg
+              width="14"
+              height="14"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2.2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              [class.rotated]="expanded"
+              aria-hidden="true"
+            >
+              <polyline points="6 9 12 15 18 9"></polyline>
+            </svg>
           </button>
           <button type="button" class="btn-sm primary" *ngIf="showSaveButton" [disabled]="saving" (click)="saveClicked.emit(selected)">
             {{ saving ? 'Saving...' : 'Save' }}
@@ -38,15 +58,17 @@ import { UiSelectComponent, UiSelectOption } from '../../../components/ui-select
             [prefixOptions]="classPrefixOptions"
             placeholder="All Classes / Subjects"
           ></app-ui-select>
-          <input type="text" [(ngModel)]="search" placeholder="Search category..." />
+          <div class="search-input-wrap">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="11" cy="11" r="8"></circle>
+              <path d="m21 21-4.3-4.3"></path>
+            </svg>
+            <input type="text" [(ngModel)]="search" placeholder="Search category..." />
+          </div>
         </div>
 
         <div class="quick-row">
           <span class="count-txt">Showing {{ filteredOptions.length }} of {{ options.length }}</span>
-          <div class="quick-btns">
-            <button type="button" class="link-btn" (click)="selectAllVisible()">Select All Visible</button>
-            <button type="button" class="link-btn" (click)="clearAll()">Clear All</button>
-          </div>
         </div>
 
         <div *ngIf="filteredOptions.length === 0" class="muted" style="padding: 10px 0;">
@@ -61,31 +83,124 @@ import { UiSelectComponent, UiSelectOption } from '../../../components/ui-select
             [class.selected]="selectedSet.has(opt.name)"
             (click)="toggle(opt.name)"
           >
-            {{ opt.name }}
+            <span>{{ opt.name }}</span>
+            <span class="chip-x" *ngIf="selectedSet.has(opt.name)" aria-hidden="true">&times;</span>
           </button>
         </div>
       </div>
     </div>
   `,
   styles: [`
-    .summary-bar { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; flex-wrap: wrap; }
-    .selected-list { flex: 1; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; min-height: 28px; }
-    .sel-chip { display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; border-radius: 999px; background: rgba(59,130,246,0.14); border: 1px solid rgba(59,130,246,0.35); color: var(--accent); font-size: 0.78rem; font-weight: 600; }
+    .picker-card {
+      padding: 14px 16px;
+      border-radius: 12px;
+      background: var(--bg-primary);
+      border: 1px solid var(--border-color);
+      transition: border-color 0.15s ease, box-shadow 0.15s ease;
+      &.is-expanded {
+        border-color: var(--accent);
+        box-shadow: 0 0 0 1px var(--accent-soft);
+      }
+    }
+    .picker-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 12px;
+      cursor: pointer;
+    }
+    .picker-head-left {
+      flex: 1;
+      min-width: 0;
+    }
+    .picker-title {
+      display: block;
+      font-size: 0.9rem;
+      font-weight: 700;
+      color: var(--text-primary);
+      margin-bottom: 3px;
+    }
+    .picker-sub {
+      font-size: 0.8rem;
+      color: var(--text-muted);
+    }
+    .selected-list { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 6px; }
+    .sel-chip { display: inline-flex; align-items: center; gap: 5px; padding: 3px 10px; border-radius: 999px; background: var(--accent-soft); border: 1px solid rgba(59,130,246,0.35); color: var(--accent-text); font-size: 0.78rem; font-weight: 600; }
     .out-scope { font-size: 0.7rem; color: #f59e0b; font-weight: 500; }
     .rm-btn { border: none; background: transparent; color: inherit; font-weight: 700; cursor: pointer; padding: 0 2px; line-height: 1; }
     .bar-actions { display: flex; gap: 6px; flex-shrink: 0; }
-    .picker-drawer { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border-color); }
-    .filter-row { display: grid; grid-template-columns: 1fr 1.2fr; gap: 8px; margin-bottom: 8px; select, input { width: 100%; box-sizing: border-box; padding: 7px 10px; border-radius: 8px; border: 1px solid var(--border-color); background: var(--bg-secondary); color: var(--text-primary); font-size: 0.84rem; } }
-    .quick-row { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; font-size: 0.76rem; color: var(--text-muted); }
-    .quick-btns { display: flex; gap: 10px; }
-    .link-btn { border: none; background: transparent; color: var(--accent); font-weight: 600; font-size: 0.78rem; cursor: pointer; padding: 0; }
-    .chips-scroll { max-height: 210px; overflow-y: auto; display: flex; flex-wrap: wrap; gap: 7px; padding-right: 4px; }
-    .chip { padding: 4px 11px; border-radius: 999px; border: 1px solid var(--border-color); background: var(--bg-secondary); color: var(--text-secondary); font-size: 0.8rem; font-weight: 600; cursor: pointer; &.selected { background: var(--accent); color: #fff; border-color: var(--accent); } }
+    .btn-toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 12px;
+      border: 1px solid var(--border-color);
+      border-radius: 8px;
+      background: var(--bg-secondary);
+      color: var(--text-primary);
+      font-weight: 600;
+      font-size: 0.8rem;
+      cursor: pointer;
+      transition: background-color 0.15s ease, border-color 0.15s ease;
+      &:hover { background: var(--bg-elevated); border-color: rgba(59,130,246,0.45); }
+      svg { transition: transform 0.15s ease; }
+      svg.rotated { transform: rotate(180deg); }
+    }
+    .picker-drawer { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--border-color); }
+    .filter-row {
+      display: grid;
+      grid-template-columns: 1fr 1.15fr;
+      gap: 10px;
+      margin-bottom: 10px;
+      @media (max-width: 500px) { grid-template-columns: 1fr; }
+    }
+    .search-input-wrap {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 0 11px;
+      border-radius: 8px;
+      border: 1px solid var(--border-color);
+      background: var(--bg-secondary);
+      color: var(--text-muted);
+      &:focus-within { border-color: var(--focus-border); }
+      svg { flex-shrink: 0; }
+      input {
+        width: 100%;
+        border: none !important;
+        background: transparent !important;
+        color: var(--text-primary);
+        font-size: 0.84rem;
+        padding: 7px 0 !important;
+        outline: none;
+        box-shadow: none !important;
+      }
+    }
+    .quick-row { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; font-size: 0.78rem; color: var(--text-muted); }
+    .chips-scroll { max-height: 210px; overflow-y: auto; display: flex; flex-wrap: wrap; gap: 8px; padding-right: 4px; }
+    .chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 12px;
+      border-radius: 999px;
+      border: 1px solid var(--border-color);
+      background: var(--bg-secondary);
+      color: var(--text-secondary);
+      font-size: 0.8rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+      &:hover:not(.selected) { background: var(--bg-elevated); border-color: rgba(59,130,246,0.45); color: var(--text-primary); }
+      &.selected { background: var(--accent); color: #fff; border-color: var(--accent); }
+    }
+    .chip-x { font-size: 0.92rem; line-height: 1; opacity: 0.9; }
     .muted { font-size: 0.82rem; color: var(--text-muted); }
     .btn-sm { padding: 5px 11px; border: 1px solid var(--border-color); border-radius: 7px; background: var(--bg-secondary); color: var(--text-primary); font-weight: 600; font-size: 0.8rem; cursor: pointer; &.primary { background: var(--accent); color: #fff; border-color: var(--accent); } &:disabled { opacity: 0.6; } }
   `],
 })
 export class CategoryPickerComponent implements OnChanges {
+  @Input() title = 'Question Categories';
   @Input() options: CategoryOption[] = [];
   @Input() selected: string[] = [];
   @Input() showSaveButton = true;
@@ -137,16 +252,6 @@ export class CategoryPickerComponent implements OnChanges {
 
   removeOne(cat: string): void {
     this.selectedSet.delete(cat);
-    this.emitSelection();
-  }
-
-  selectAllVisible(): void {
-    for (const o of this.filteredOptions) this.selectedSet.add(o.name);
-    this.emitSelection();
-  }
-
-  clearAll(): void {
-    this.selectedSet.clear();
     this.emitSelection();
   }
 

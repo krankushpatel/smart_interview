@@ -42,33 +42,48 @@ export function getQuestionDistributionError(
   standalone: true,
   imports: [CommonModule, FormsModule, UiNumberInputComponent],
   template: `
-    <div class="level-wrap">
-      <!-- Compact Toggle Bar (default collapsed to keep modal UI clean) -->
-      <div class="compact-bar">
-        <div class="compact-status">
-          <ng-container *ngIf="levelSum > 0; else mixTpl">
-            <span class="level-chip">
-              L1: {{ difficultyCounts.Easy }} &middot; L2: {{ difficultyCounts.Medium }} &middot; L3: {{ difficultyCounts.Hard }}
-              (Total: {{ totalQuestions }})
-            </span>
-          </ng-container>
-          <ng-template #mixTpl>
-            <span class="muted-summary">
-              {{ showTotalInput ? ('Total: ' + totalQuestions + ' Qs · ') : '' }}All difficulties from selected categories
+    <div class="level-card" [class.is-expanded]="expanded">
+      <div class="level-head-bar" (click)="expanded = !expanded">
+        <div class="level-head-left">
+          <strong class="level-title">Difficulty Level Distribution (L1 / L2 / L3)</strong>
+          <div class="level-sub-summary">
+            <ng-container *ngIf="levelSum > 0; else allLevelsTpl">
+              <span class="level-chip">
+                L1: {{ difficultyCounts.Easy }} &middot; L2: {{ difficultyCounts.Medium }} &middot; L3: {{ difficultyCounts.Hard }} (Total: {{ totalQuestions }})
+              </span>
+              <span *ngIf="availability" style="margin-left: 8px;">
+                &middot; DB Total: {{ loadingAvailability ? '...' : availability.total }}
+              </span>
+            </ng-container>
+            <ng-template #allLevelsTpl>
+              {{ showTotalInput ? ('Total: ' + totalQuestions + ' Qs · ') : '' }}All levels
               <ng-container *ngIf="availability">
-                &middot; DB: <strong>{{ loadingAvailability ? '...' : availability.total }}</strong>
+                &middot; DB Total: {{ loadingAvailability ? '...' : availability.total }}
               </ng-container>
-            </span>
-          </ng-template>
+            </ng-template>
+          </div>
         </div>
-
         <button
           type="button"
-          class="classify-btn"
-          [class.active]="expanded"
-          (click)="expanded = !expanded"
+          class="btn-toggle"
+          (click)="$event.stopPropagation(); expanded = !expanded"
+          [attr.aria-expanded]="expanded"
         >
-          {{ expanded ? 'Hide Classification' : 'Classification' }}
+          <span>{{ expanded ? 'Done' : 'Edit' }}</span>
+          <svg
+            width="14"
+            height="14"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2.2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            [class.rotated]="expanded"
+            aria-hidden="true"
+          >
+            <polyline points="6 9 12 15 18 9"></polyline>
+          </svg>
         </button>
       </div>
 
@@ -85,18 +100,9 @@ export function getQuestionDistributionError(
         </button>
       </div>
 
-      <!-- Expandable Classification Drawer -->
-      <div class="level-card" *ngIf="expanded">
-        <div class="level-head">
-          <div>
-            <strong>Difficulty Level Distribution (L1 / L2 / L3)</strong>
-            <small>
-              Classify how many questions to pick from L1 (Easy), L2 (Medium), and L3 (Hard) within selected categories. Leave all 0 to pick from selected categories across all levels.
-            </small>
-          </div>
-          <span class="db-pill" *ngIf="availability">
-            {{ loadingAvailability ? 'Checking DB...' : ('DB Total: ' + availability.total) }}
-          </span>
+      <div class="level-body" *ngIf="expanded">
+        <div class="level-body-note">
+          Classify how many questions to pick from L1 (Easy), L2 (Medium), and L3 (Hard) within selected categories. Leave all 0 to pick from selected categories across all levels.
         </div>
 
         <div class="total-row" *ngIf="showTotalInput">
@@ -192,76 +198,82 @@ export function getQuestionDistributionError(
     </div>
   `,
   styles: [`
-    .level-wrap { margin-top: 10px; }
-    .compact-bar {
+    .level-card {
+      padding: 14px 16px;
+      border-radius: 12px;
+      border: 1px solid var(--border-color);
+      background: var(--bg-primary);
+      transition: border-color 0.15s ease, box-shadow 0.15s ease;
+      &.is-expanded {
+        border-color: var(--accent);
+        box-shadow: 0 0 0 1px var(--accent-soft);
+      }
+    }
+    .level-head-bar {
       display: flex;
       justify-content: space-between;
       align-items: center;
-      gap: 10px;
-      flex-wrap: wrap;
-      padding-top: 10px;
-      border-top: 1px dashed var(--border-color);
+      gap: 12px;
+      cursor: pointer;
     }
-    .compact-status {
+    .level-head-left {
       flex: 1;
-      min-width: 180px;
+      min-width: 0;
     }
-    .muted-summary {
-      font-size: 0.79rem;
+    .level-title {
+      display: block;
+      font-size: 0.9rem;
+      font-weight: 700;
+      color: var(--text-primary);
+      margin-bottom: 3px;
+    }
+    .level-sub-summary {
+      font-size: 0.8rem;
       color: var(--text-muted);
-      strong { color: var(--text-secondary); }
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 4px;
     }
     .level-chip {
       display: inline-flex;
       align-items: center;
-      padding: 3px 10px;
+      padding: 2px 9px;
       border-radius: 999px;
-      background: rgba(59,130,246,0.14);
+      background: var(--accent-soft);
       border: 1px solid rgba(59,130,246,0.35);
-      color: var(--accent);
-      font-size: 0.77rem;
+      color: var(--accent-text);
+      font-size: 0.76rem;
       font-weight: 700;
     }
-    .classify-btn {
-      padding: 5px 12px;
+    .btn-toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 12px;
       border: 1px solid var(--border-color);
-      border-radius: 7px;
+      border-radius: 8px;
       background: var(--bg-secondary);
       color: var(--text-primary);
       font-weight: 600;
       font-size: 0.8rem;
       cursor: pointer;
       flex-shrink: 0;
-      &.active {
-        border-color: var(--accent);
-        color: var(--accent);
-        background: rgba(59,130,246,0.1);
-      }
+      transition: background-color 0.15s ease, border-color 0.15s ease;
+      &:hover { background: var(--bg-elevated); border-color: rgba(59,130,246,0.45); }
+      svg { transition: transform 0.15s ease; }
+      svg.rotated { transform: rotate(180deg); }
     }
-    .level-card {
-      margin-top: 10px;
-      padding: 12px 14px;
-      border-radius: 10px;
-      border: 1px solid var(--border-color);
-      background: var(--bg-primary);
+    .level-body {
+      margin-top: 14px;
+      padding-top: 14px;
+      border-top: 1px solid var(--border-color);
     }
-    .level-head {
-      display: flex;
-      justify-content: space-between;
-      align-items: flex-start;
-      gap: 10px;
-      margin-bottom: 10px;
-      strong { display: block; font-size: 0.86rem; margin-bottom: 2px; }
-      small { display: block; font-size: 0.76rem; color: var(--text-muted); line-height: 1.35; }
-    }
-    .db-pill {
-      flex-shrink: 0;
-      padding: 3px 10px;
-      border-radius: 999px;
-      background: rgba(59,130,246,0.14);
-      color: var(--accent);
-      font-size: 0.75rem;
-      font-weight: 700;
+    .level-body-note {
+      font-size: 0.78rem;
+      color: var(--text-muted);
+      line-height: 1.4;
+      margin-bottom: 12px;
     }
     .total-row { margin-bottom: 10px; }
     .field-mini {
