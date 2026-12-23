@@ -1025,14 +1025,8 @@ export class SuperAdminPage implements OnInit, OnDestroy {
     if (passwordBad) {
       parts.push('password must be at least 6 characters');
     }
-    if (botsBad) {
-      parts.push(
-        this.isCreateBotsOverPool
-          ? `max concurrent bots cannot exceed remaining pool capacity (${this.createRemainingBots})`
-          : this.isCreateSingleOverGlobal
-            ? `single org cannot exceed Global Bot Pool (${this.globalPoolMaxBots})`
-            : 'max concurrent bots must be between 1 and 5000'
-      );
+    if (botsBad && !this.isCreateBotsOverPool && !this.isCreateSingleOverGlobal) {
+      parts.push('enter max concurrent bots');
     }
     return this.formatMandatorySummary(parts);
   }
@@ -1186,7 +1180,7 @@ export class SuperAdminPage implements OnInit, OnDestroy {
           ? `max concurrent bots cannot exceed available pool capacity (${this.editRemainingBots})`
           : this.isEditSingleOverGlobal
             ? `single org cannot exceed Global Bot Pool (${this.globalPoolMaxBots})`
-            : 'max concurrent bots must be between 1 and 5000'
+            : 'enter max concurrent bots'
       );
     }
     return this.formatMandatorySummary(parts);

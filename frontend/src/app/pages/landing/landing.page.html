@@ -18,7 +18,7 @@
       <div class="hero-right">
         <div class="hero-preview-frame">
           <img
-            src="assets/hero-interview-session.jpg"
+            [src]="theme.theme() === 'light' ? 'assets/hero-interview-session-light.jpg' : 'assets/hero-interview-session.jpg'"
             alt="Live Interview Session Preview"
             class="hero-preview-img"
           />

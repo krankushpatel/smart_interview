@@ -225,7 +225,6 @@ import { ResetFilterButtonComponent } from './reset-filter-button.component';
                 </div>
               </div>
               <div class="item-actions" (click)="$event.stopPropagation()">
-                <button type="button" class="btn-sm" (click)="openGroupDetail(g, 'questions')">Questions</button>
                 <button type="button" class="btn-sm" (click)="openSchedule(g.group_id, g.name, 'group')">Schedule</button>
                 <button type="button" class="btn-sm" (click)="openGroupSettings(g)">Setting</button>
                 <button type="button" class="btn-sm" (click)="openGroupModal(g)">Edit</button>
@@ -396,7 +395,18 @@ import { ResetFilterButtonComponent } from './reset-filter-button.component';
   styles: [`
     .panel { background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: 14px; padding: 18px 20px; }
     .subtab-bar { display: flex; gap: 8px; margin-bottom: 14px; border-bottom: 1px solid var(--border-color); padding-bottom: 10px; }
-    .subtab { padding: 8px 16px; border: 1px solid var(--border-color); border-radius: 8px; background: var(--bg-primary); color: var(--text-secondary); font-weight: 600; cursor: pointer; &.active { background: var(--accent); color: #fff; border-color: var(--accent); } }
+    .subtab {
+      padding: 8px 16px;
+      border: 1px solid var(--border-color);
+      border-radius: 8px;
+      background: var(--bg-primary);
+      color: var(--text-secondary);
+      font-weight: 600;
+      cursor: pointer;
+      transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+      &:hover:not(.active) { background: var(--bg-elevated); border-color: rgba(59,130,246,0.45); color: var(--text-primary); }
+      &.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+    }
     .panel-top { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 14px; }
     .search-wrap { position: relative; flex: 1; min-width: 200px; display: flex; align-items: center; }
     .search-input { width: 100%; padding: 9px 34px 9px 12px; border-radius: 8px; border: 1px solid var(--border-color); background: var(--bg-primary); color: var(--text-primary); }
@@ -541,9 +551,50 @@ import { ResetFilterButtonComponent } from './reset-filter-button.component';
     .match-chip { font-size: 0.74rem; font-weight: 600; padding: 3px 9px; border-radius: 999px; background: rgba(59,130,246,0.14); border: 1px solid rgba(59,130,246,0.35); color: var(--accent); cursor: pointer; }
     .pill { font-size: 0.74rem; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: rgba(245,158,11,0.14); color: #f59e0b; &.ok { background: rgba(16,185,129,0.14); color: #10b981; } &.info { background: rgba(59,130,246,0.14); color: var(--accent); } &.danger { background: rgba(239,68,68,0.14); color: var(--danger); } }
     .item-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-    .btn-primary { padding: 10px 18px; border: none; border-radius: 8px; background: var(--accent); color: #fff; font-weight: 600; cursor: pointer; }
-    .btn-secondary { padding: 10px 18px; border: 1px solid var(--border-color); border-radius: 8px; background: var(--bg-primary); color: var(--text-primary); font-weight: 600; cursor: pointer; }
-    .btn-sm { padding: 6px 12px; border: 1px solid var(--border-color); border-radius: 7px; background: var(--bg-secondary); color: var(--text-primary); font-weight: 600; cursor: pointer; &.primary { background: var(--accent); color: #fff; border-color: var(--accent); } &.danger { border-color: rgba(239,68,68,0.35); color: var(--danger); } }
+    .btn-primary {
+      padding: 10px 18px;
+      border: none;
+      border-radius: 8px;
+      background: var(--accent);
+      color: #fff;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background-color 0.15s ease;
+      &:hover:not(:disabled) { background: var(--accent-hover); }
+    }
+    .btn-secondary {
+      padding: 10px 18px;
+      border: 1px solid var(--border-color);
+      border-radius: 8px;
+      background: var(--bg-primary);
+      color: var(--text-primary);
+      font-weight: 600;
+      cursor: pointer;
+      transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+      &:hover:not(:disabled) { background: var(--bg-elevated); border-color: rgba(59,130,246,0.45); }
+    }
+    .btn-sm {
+      padding: 6px 12px;
+      border: 1px solid var(--border-color);
+      border-radius: 7px;
+      background: var(--bg-secondary);
+      color: var(--text-primary);
+      font-weight: 600;
+      cursor: pointer;
+      transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+      &:hover:not(:disabled) { background: var(--bg-elevated); border-color: rgba(59,130,246,0.45); }
+      &.primary {
+        background: var(--accent);
+        color: #fff;
+        border-color: var(--accent);
+        &:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); color: #fff; }
+      }
+      &.danger {
+        border-color: rgba(239,68,68,0.35);
+        color: var(--danger);
+        &:hover:not(:disabled) { background: rgba(239,68,68,0.07); border-color: rgba(239,68,68,0.65); color: var(--danger); }
+      }
+    }
     .empty-state { padding: 26px; text-align: center; color: var(--text-muted); border: 1px dashed var(--border-color); border-radius: 10px; }
     .empty-msg { margin: 0; }
     .empty-reset-btn { margin-top: 12px; }

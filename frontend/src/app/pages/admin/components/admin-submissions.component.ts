@@ -249,7 +249,26 @@ export interface AttemptSubmissionItem {
     .sub-line { display: block; font-size: 0.86rem; color: var(--text-secondary); margin-bottom: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 720px; }
     .meta { color: var(--text-muted); }
     .badge { font-size: 0.74rem; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: var(--accent-soft); color: var(--accent-text); &.attempt { background: rgba(59,130,246,0.18); border: 1px solid rgba(59,130,246,0.35); color: var(--accent-text); } &.terminated { background: rgba(239,68,68,0.14); border: 1px solid rgba(239,68,68,0.35); color: var(--danger); } &.muted { background: var(--bg-secondary); border: 1px solid var(--border-color); color: var(--text-secondary); } &.vid { background: rgba(16,185,129,0.14); color: #10b981; } }
-    .btn-sm { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border: 1px solid var(--border-color); border-radius: 7px; background: var(--bg-secondary); color: var(--text-primary); font-weight: 600; cursor: pointer; &.primary { background: var(--accent); color: #fff; border-color: var(--accent); } }
+    .btn-sm {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 12px;
+      border: 1px solid var(--border-color);
+      border-radius: 7px;
+      background: var(--bg-secondary);
+      color: var(--text-primary);
+      font-weight: 600;
+      cursor: pointer;
+      transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+      &:hover:not(:disabled) { background: var(--bg-elevated); border-color: rgba(59,130,246,0.45); }
+      &.primary {
+        background: var(--accent);
+        color: #fff;
+        border-color: var(--accent);
+        &:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); color: #fff; }
+      }
+    }
     .btn-xs { padding: 3px 9px; border: 1px solid var(--border-color); border-radius: 6px; font-size: 0.74rem; font-weight: 600; cursor: pointer; &.primary { background: var(--accent); color: #fff; border-color: var(--accent); } }
     .btn-primary { padding: 9px 18px; border: none; border-radius: 8px; background: var(--accent); color: #fff; font-weight: 600; cursor: pointer; }
     .empty-state { padding: 26px; text-align: center; color: var(--text-muted); border: 1px dashed var(--border-color); border-radius: 10px; }

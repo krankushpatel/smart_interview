@@ -297,21 +297,6 @@
         </button>
       </div>
 
-      <div class="secrets-bar" style="margin-bottom: 12px;">
-        <span class="secret-pill" [class.ok]="botQuotaMode === 'shared'">
-          Mode: {{ botQuotaMode === 'shared' ? 'Shared Pool' : 'Strict Quota' }}
-        </span>
-        <span class="secret-pill ok">Global Bot Pool: {{ globalPoolMaxBots }}</span>
-        <span class="secret-pill" [class.ok]="!isPoolOverAllotted" [class.warn]="isPoolOverAllotted && botQuotaMode === 'shared'">
-          Allotted (Active Orgs): {{ activeAllottedBotsTotal }}
-        </span>
-        <span class="secret-pill" [class.ok]="remainingPoolBots > 0 && !isPoolOverAllotted" [class.warn]="isPoolOverAllotted">
-          {{ isPoolOverAllotted ? ('Over-Subscribed By: ' + overSubscribedBots) : ('Remaining Pool Capacity: ' + remainingPoolBots) }}
-        </span>
-        <span class="secret-pill" [class.ok]="botSummary.worker_online">
-          Live Bots: {{ botSummary.active_bots }} ({{ botSummary.worker_online ? 'Worker Online' : 'Worker Offline' }})
-        </span>
-      </div>
       <div class="msg-warn" *ngIf="isPoolOverAllotted && botQuotaMode === 'shared'" style="margin-bottom: 12px;">
         Shared Pool Advisory: Active organizations allot <strong>{{ activeAllottedBotsTotal }}</strong> bots across a Global Pool of <strong>{{ globalPoolMaxBots }}</strong> (+{{ overSubscribedBots }} over-subscribed). Staggered schedules and Chrome (Web Portal) interviews share capacity seamlessly; if simultaneous Zoom/Meet/Teams demand reaches <strong>{{ globalPoolMaxBots }}</strong>, excess launches wait until a live bot finishes.
       </div>
@@ -351,9 +336,9 @@
               title="Edit organization details"
               aria-label="Edit organization details"
             >
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M12 20h9"></path>
-                <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"></path>
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"></path>
+                <path d="m15 5 4 4"></path>
               </svg>
             </button>
           </div>
@@ -1526,7 +1511,6 @@
         <div class="preview-head">
           <div>
             <strong>Create Company / Institution Login</strong>
-            <small class="modal-sub">Each organization gets its own isolated ID, admin account, and student namespace.</small>
           </div>
           <button type="button" class="close-btn" (click)="closeCreateTenantModal()" [disabled]="creating">&times;</button>
         </div>
@@ -1603,13 +1587,16 @@
               [invalid]="(isCreateTouched('bots') && isCreateBotsInvalid) || isCreateSingleOverGlobal || isCreateBotsOverPool"
               [(ngModel)]="maxConcurrentBots"
             ></app-ui-number-input>
-            <small [style.color]="(isCreateSingleOverGlobal || isCreateBotsOverPool) ? 'var(--danger)' : 'var(--text-muted)'" style="font-size: 0.75rem;">
+            <small
+              *ngIf="isCreateSingleOverGlobal || isCreateBotsOverPool"
+              style="color: var(--danger); font-size: 0.75rem;"
+            >
               {{
                 botQuotaMode === 'shared'
-                  ? 'Shared Pool mode: up to ' + globalPoolMaxBots + ' bot(s) per org (' + activeAllottedBotsTotal + ' total allotted across active orgs).'
+                  ? 'Max ' + globalPoolMaxBots + (globalPoolMaxBots === 1 ? ' bot allowed.' : ' bots allowed.')
                   : (createRemainingBots === 0
-                      ? 'Strict Quota: no remaining bots in Global Pool (' + activeAllottedBotsTotal + '/' + globalPoolMaxBots + ' allotted).'
-                      : 'Strict Quota remaining pool capacity: ' + createRemainingBots + ' / ' + globalPoolMaxBots + ' bot(s)')
+                      ? 'No bots available in pool.'
+                      : 'Max ' + createRemainingBots + (createRemainingBots === 1 ? ' bot available.' : ' bots available.'))
               }}
             </small>
           </div>
