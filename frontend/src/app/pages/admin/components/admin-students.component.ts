@@ -140,7 +140,7 @@ import { ResetFilterButtonComponent } from './reset-filter-button.component';
             </label>
             <div class="item-main">
               <div class="title-row">
-                <strong>{{ s.name }} <small>({{ s.username }})</small></strong>
+                <strong>{{ s.name }}</strong>
                 <span class="pill" [class.ok]="s.face_registered">{{ s.face_registered ? 'Face ID Registered' : 'Face ID Pending' }}</span>
                 <span class="pill danger" *ngIf="s.is_terminated">Terminated</span>
                 <span
@@ -274,7 +274,7 @@ import { ResetFilterButtonComponent } from './reset-filter-button.component';
               <div class="item-card group-row" *ngFor="let s of groupMembers" (click)="openProfile(s.username)">
                 <div class="item-main">
                   <div class="title-row">
-                    <strong>{{ s.name }} <small>({{ s.username }})</small></strong>
+                    <strong>{{ s.name }}</strong>
                     <span class="pill" [class.ok]="s.face_registered">{{ s.face_registered ? 'Face ID Registered' : 'Face ID Pending' }}</span>
                     <span class="pill danger" *ngIf="s.is_terminated">Terminated</span>
                     <span
@@ -362,9 +362,14 @@ import { ResetFilterButtonComponent } from './reset-filter-button.component';
       [open]="confirmOpen"
       [title]="confirmTitle"
       [message]="confirmMessage"
+      [messageBefore]="confirmMessageBefore"
+      [highlightText]="confirmHighlightText"
+      [messageAfter]="confirmMessageAfter"
       [confirmLabel]="confirmLabel"
       [busyLabel]="confirmBusyLabel"
       [checkboxLabel]="confirmCheckboxLabel"
+      [requireCheckbox]="confirmRequireCheckbox"
+      [showDangerIcon]="confirmShowDangerIcon"
       [(checked)]="confirmChecked"
       [busy]="confirmBusy"
       (cancelled)="confirmOpen = false"
@@ -651,10 +656,15 @@ export class AdminStudentsComponent implements OnInit, OnChanges {
   confirmOpen = false;
   confirmTitle = '';
   confirmMessage = '';
+  confirmMessageBefore = '';
+  confirmHighlightText = '';
+  confirmMessageAfter = '';
   confirmLabel = 'Delete';
   confirmBusyLabel = 'Deleting...';
   confirmCheckboxLabel: string | null = null;
   confirmChecked = false;
+  confirmRequireCheckbox = false;
+  confirmShowDangerIcon = false;
   confirmBusy = false;
   actionMsg = '';
   actionErr = '';
@@ -904,9 +914,14 @@ export class AdminStudentsComponent implements OnInit, OnChanges {
   askDeleteGroup(group: GroupRow): void {
     this.confirmTitle = 'Delete Group';
     this.confirmMessage = `Delete group "${group.name}"? By default, member students will move to Individual.`;
+    this.confirmMessageBefore = '';
+    this.confirmHighlightText = '';
+    this.confirmMessageAfter = '';
     this.confirmLabel = 'Delete';
     this.confirmBusyLabel = 'Deleting...';
-    this.confirmCheckboxLabel = 'Also delete all students from this group?';
+    this.confirmCheckboxLabel = 'Also permanently delete all students and their history';
+    this.confirmRequireCheckbox = false;
+    this.confirmShowDangerIcon = false;
     this.confirmChecked = false;
     this.pendingDeleteAction = async () => {
       await this.adminService.deleteGroup(group.group_id, this.confirmChecked);
@@ -919,11 +934,20 @@ export class AdminStudentsComponent implements OnInit, OnChanges {
   }
 
   askDeleteStudent(student: StudentRow): void {
-    this.confirmTitle = 'Delete Student';
-    this.confirmMessage = `Permanently delete "${student.name}" (${student.username})? This action cannot be undone.`;
-    this.confirmLabel = 'Delete';
+    const attempts = Math.max(0, Number(student.attempts_taken || 0));
+    const attemptPhrase = attempts > 0
+      ? `all ${attempts} ${attempts === 1 ? 'attempt' : 'attempts'}, `
+      : '';
+    this.confirmTitle = 'Delete Student Permanently?';
+    this.confirmMessage = '';
+    this.confirmMessageBefore = 'This will permanently remove ';
+    this.confirmHighlightText = student.name;
+    this.confirmMessageAfter = ` along with ${attemptPhrase}proctor logs, and PDF reports. This action cannot be undone.`;
+    this.confirmLabel = 'Delete Permanently';
     this.confirmBusyLabel = 'Deleting...';
-    this.confirmCheckboxLabel = null;
+    this.confirmCheckboxLabel = 'I understand this deletes all attempt history.';
+    this.confirmRequireCheckbox = true;
+    this.confirmShowDangerIcon = true;
     this.confirmChecked = false;
     this.pendingDeleteAction = async () => {
       await this.adminService.deleteStudent(student.username);
@@ -935,9 +959,14 @@ export class AdminStudentsComponent implements OnInit, OnChanges {
   askResetAttempts(student: StudentRow): void {
     this.confirmTitle = 'Reset Exam Attempts?';
     this.confirmMessage = `Reset attempts counter and clear any termination lock for "${student.name}" (${student.username})? Existing scores/recordings remain untouched.`;
+    this.confirmMessageBefore = '';
+    this.confirmHighlightText = '';
+    this.confirmMessageAfter = '';
     this.confirmLabel = 'Yes, Reset';
     this.confirmBusyLabel = 'Resetting...';
     this.confirmCheckboxLabel = null;
+    this.confirmRequireCheckbox = false;
+    this.confirmShowDangerIcon = false;
     this.confirmChecked = false;
     this.pendingDeleteAction = async () => {
       await this.adminService.resetStudent(student.username);

@@ -30,7 +30,7 @@ import { UiNumberInputComponent } from '../../../components/ui-number-input/ui-n
           <h3>Student Profile</h3>
           <div class="head-actions">
             <button type="button" class="btn-sm" *ngIf="data?.profile" (click)="editRequested.emit(data!.profile)">Edit</button>
-            <button type="button" class="btn-sm danger" *ngIf="data?.profile" (click)="confirmDeleteOpen = true">Delete</button>
+            <button type="button" class="btn-sm danger" *ngIf="data?.profile" (click)="openDeleteConfirm()">Delete</button>
             <button type="button" class="btn-sm" (click)="closed.emit()">✕ Close</button>
           </div>
         </div>
@@ -266,8 +266,16 @@ import { UiNumberInputComponent } from '../../../components/ui-number-input/ui-n
 
     <app-confirm-delete-modal
       [open]="confirmDeleteOpen"
-      title="Delete Student"
-      [message]="'Permanently delete ' + (data?.profile?.name || '') + ' (' + (data?.profile?.username || '') + ')? This action cannot be undone.'"
+      title="Delete Student Permanently?"
+      [showDangerIcon]="true"
+      [requireCheckbox]="true"
+      checkboxLabel="I understand this deletes all attempt history."
+      confirmLabel="Delete Permanently"
+      busyLabel="Deleting..."
+      [(checked)]="confirmDeleteChecked"
+      messageBefore="This will permanently remove "
+      [highlightText]="data?.profile?.name || ''"
+      [messageAfter]="deleteStudentConfirmMessageAfter"
       [busy]="deleting"
       (cancelled)="confirmDeleteOpen = false"
       (confirmed)="deleteStudent()"
@@ -369,6 +377,7 @@ export class StudentProfileModalComponent implements OnChanges {
   actionErr = '';
   savingCats = false;
   confirmDeleteOpen = false;
+  confirmDeleteChecked = false;
   deleting = false;
   previewOpen = false;
   previewSessionId = '';
@@ -702,6 +711,21 @@ export class StudentProfileModalComponent implements OnChanges {
     if (Array.isArray(detail) && detail[0]?.msg) return String(detail[0].msg);
     if (typeof detail === 'string' && detail.trim()) return detail;
     return fallback;
+  }
+
+  openDeleteConfirm(): void {
+    this.confirmDeleteChecked = false;
+    this.confirmDeleteOpen = true;
+  }
+
+  get deleteStudentConfirmMessageAfter(): string {
+    const p = this.data?.profile;
+    if (!p) return '';
+    const attempts = Math.max(0, Number(p.attempts_taken || 0));
+    const attemptPhrase = attempts > 0
+      ? `all ${attempts} ${attempts === 1 ? 'attempt' : 'attempts'}, `
+      : '';
+    return ` along with ${attemptPhrase}proctor logs, and PDF reports. This action cannot be undone.`;
   }
 
   async deleteStudent(): Promise<void> {

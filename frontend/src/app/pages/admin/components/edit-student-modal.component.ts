@@ -90,11 +90,16 @@ export class EditStudentModalComponent implements OnChanges {
 
   async save(): Promise<void> {
     if (!this.student) return;
+    const cleanName = this.name.trim();
+    if (cleanName.length < 2) {
+      this.err = 'Full Name must be at least 2 characters.';
+      return;
+    }
     this.err = '';
     this.saving = true;
     try {
       await this.adminService.updateStudent(this.student.username, {
-        name: this.name.trim(),
+        name: cleanName,
         email: this.email.trim(),
         group_id: this.groupId ? this.groupId : null,
         reset_attempts: this.resetAttempts,

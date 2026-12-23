@@ -297,6 +297,18 @@ def update_student_record(
     if unset_fields:
         update_ops["$unset"] = unset_fields
     db.users.update_one({"tenant_id": tenant_id, "username": username, "role": "student"}, update_ops)
+    if "name" in set_fields:
+        new_name = set_fields["name"]
+        for col_name in ("submissions", "exam_sessions", "evaluations", "live_exams"):
+            coll = getattr(db, col_name, None)
+            if coll is not None:
+                coll.update_many({"tenant_id": tenant_id, "username": username}, {"$set": {"student_name": new_name}})
+        tt_col = getattr(db, "timetables", None)
+        if tt_col is not None:
+            tt_col.update_many(
+                {"tenant_id": tenant_id, "target_id": username, "target_type": "student"},
+                {"$set": {"target_label": new_name}},
+            )
     if reset_attempts:
         _clear_student_exam_records(db, tenant_id, username)
     updated = db.users.find_one(
