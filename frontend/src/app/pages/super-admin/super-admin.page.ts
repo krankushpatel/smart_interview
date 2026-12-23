@@ -213,6 +213,13 @@ export class SuperAdminPage implements OnInit, OnDestroy {
     teams: true,
     bot: true,
   };
+  showAdvancedSmtp = false;
+
+  get smtpServerSummary(): string {
+    const host = String(this.platformSettings?.smtp_host || 'smtp.gmail.com').trim() || 'smtp.gmail.com';
+    const port = String(this.platformSettings?.smtp_port || '587').trim() || '587';
+    return `${host}:${port}`;
+  }
   private readonly SECRET_FIELDS = [
     'smtp_password',
     'ngrok_authtoken',

@@ -417,15 +417,7 @@
                 <label>Single Session Per User</label>
                 <app-ui-select [(ngModel)]="platformSettings.single_session_per_user" [options]="singleSessionOptions"></app-ui-select>
               </div>
-              <div class="field">
-                <label>SMTP Host</label>
-                <input type="text" [(ngModel)]="platformSettings.smtp_host" placeholder="smtp.gmail.com" />
-              </div>
-              <div class="field">
-                <label>SMTP Port</label>
-                <input type="text" [(ngModel)]="platformSettings.smtp_port" placeholder="587" />
-              </div>
-              <div class="field">
+              <div class="field field-full">
                 <label>From Email</label>
                 <input type="email" [(ngModel)]="platformSettings.from_email" placeholder="noreply@yourdomain.com" />
               </div>
@@ -493,9 +485,33 @@
               >
                 {{ smtpTesting ? 'Testing SMTP...' : 'Test Centralized SMTP' }}
               </button>
+              <button
+                type="button"
+                class="btn-advanced-smtp"
+                (click)="showAdvancedSmtp = !showAdvancedSmtp"
+                [attr.aria-expanded]="showAdvancedSmtp"
+              >
+                <span>Advanced SMTP</span>
+                <span class="smtp-summary-tag">{{ smtpServerSummary }}</span>
+                <span class="settings-card-chevron" [class.open]="showAdvancedSmtp">▾</span>
+              </button>
               <span *ngIf="smtpTestResult" class="test-result-msg" [class.ok]="smtpTestResult.success">
                 {{ smtpTestResult.message }}
               </span>
+            </div>
+            <div class="settings-sub-card" *ngIf="showAdvancedSmtp">
+              <div class="settings-sub-card-title">Custom SMTP Server (Optional)</div>
+              <div class="form-grid">
+                <div class="field">
+                  <label>SMTP Host</label>
+                  <input type="text" [(ngModel)]="platformSettings.smtp_host" placeholder="smtp.gmail.com" />
+                </div>
+                <div class="field">
+                  <label>SMTP Port (STARTTLS)</label>
+                  <input type="text" [(ngModel)]="platformSettings.smtp_port" placeholder="587" />
+                </div>
+              </div>
+              <p class="smtp-adv-hint">Default is Gmail / Google Workspace (<code>smtp.gmail.com:587</code>). Change only if using Outlook, Zoho, SendGrid, Brevo, or Amazon SES.</p>
             </div>
           </div>
         </div>

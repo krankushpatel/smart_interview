@@ -1643,3 +1643,48 @@
 .settings-save-footer {
   margin-top: 20px;
 }
+
+.field-full {
+  grid-column: 1 / -1;
+}
+
+.btn-advanced-smtp {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border-radius: 8px;
+  border: 1px dashed var(--border-color);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 0.82rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.16s ease, color 0.16s ease, background 0.16s ease;
+
+  &:hover {
+    border-color: var(--accent);
+    color: var(--text-primary);
+    background: var(--bg-secondary);
+  }
+}
+
+.smtp-summary-tag {
+  font-family: monospace;
+  font-size: 0.74rem;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--bg-secondary);
+  color: var(--text-muted);
+}
+
+.smtp-adv-hint {
+  margin: 0;
+  font-size: 0.78rem;
+  color: var(--text-muted);
+
+  code {
+    font-size: 0.76rem;
+    color: var(--text-secondary);
+  }
+}
