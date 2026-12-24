@@ -988,6 +988,18 @@
   font-weight: 600;
 }
 
+.tenant-foot {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-color);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.78rem;
+  color: var(--text-muted);
+}
+
 .logo-upload-row {
   display: flex;
   gap: 8px;

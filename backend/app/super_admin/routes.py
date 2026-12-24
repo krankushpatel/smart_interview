@@ -167,7 +167,10 @@ class UpdateTenantRequest(BaseModel):
 
 
 def _iso(val: Any) -> str:
-    return val.isoformat() if isinstance(val, datetime) else str(val or "")
+    if isinstance(val, datetime):
+        dt = val if val.tzinfo is not None else val.replace(tzinfo=timezone.utc)
+        return dt.isoformat()
+    return str(val or "")
 
 
 def _serialize_tenant(doc: Dict[str, Any], admin_user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
@@ -566,6 +569,7 @@ async def create_tenant(body: CreateTenantRequest):
         "max_concurrent_bots": body.max_concurrent_bots,
         "is_active": True,
         "created_at": now,
+        "updated_at": now,
     }
     db.tenants.insert_one(tenant_doc)
 
@@ -593,6 +597,8 @@ async def create_tenant(body: CreateTenantRequest):
             "admin_photo_path": "",
             "max_concurrent_bots": body.max_concurrent_bots,
             "is_active": True,
+            "created_at": now.isoformat(),
+            "updated_at": now.isoformat(),
         },
     }
 

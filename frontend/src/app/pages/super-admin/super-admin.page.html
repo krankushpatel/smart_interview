@@ -365,6 +365,11 @@
           <div class="tenant-inactive-note" *ngIf="t.is_active === false">
             Organization is inactive - all logins and interviews are disabled.
           </div>
+          <div class="tenant-foot" *ngIf="t.created_at || t.updated_at">
+            <span *ngIf="t.created_at">Created: {{ t.created_at | date:'MMM d, y' }}</span>
+            <span class="foot-sep" *ngIf="t.created_at">&middot;</span>
+            <span>Last Update: {{ (t.updated_at || t.created_at) | date:'MMM d, y, h:mm a' }}</span>
+          </div>
         </div>
       </div>
     </section>

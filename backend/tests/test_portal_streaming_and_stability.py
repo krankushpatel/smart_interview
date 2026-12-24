@@ -948,6 +948,72 @@ class TestPortalStreamingAndStability(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([h["attempt_number"] for h in hist], [4, 3, 2, 1])
         self.assertEqual([h["session_id"] for h in hist], ["s_r3", "s_r2", "s_r1", "s_old"])
 
+    def test_student_profile_history_matches_all_submissions_count_and_attempt_numbers(self) -> None:
+        from app.admin.routes import _group_submissions_by_attempt
+        from app.services.student_service import get_student_full_profile
+
+        class _Cursor:
+            def __init__(self, rows):
+                self._rows = list(rows)
+
+            def sort(self, key, direction=1):
+                self._rows.sort(key=lambda d: str(d.get(key) or ""), reverse=(direction < 0))
+                return self
+
+            def __iter__(self):
+                return iter(self._rows)
+
+        class _Col:
+            def __init__(self, rows=None):
+                self.rows = list(rows or [])
+
+            def find_one(self, filt, proj=None):
+                for doc in self.rows:
+                    if all(doc.get(k) == v for k, v in filt.items()):
+                        return dict(doc)
+                return None
+
+            def find(self, filt, proj=None):
+                return _Cursor([dict(doc) for doc in self.rows if all(doc.get(k) == v for k, v in filt.items())])
+
+        db = type("_Db", (), {})()
+        db.users = _Col([{"tenant_id": "t1", "username": "Doraemon", "name": "Doraemon", "role": "student", "attempts_taken": 6, "max_attempts": 10}])
+        db.exam_sessions = _Col([
+            {"tenant_id": "t1", "username": "Doraemon", "session_id": "s1", "attempt_number": 1, "status": "completed", "started_at": "2026-12-20T01:00:00Z", "ended_at": "2026-12-20T01:10:00Z"},
+            {"tenant_id": "t1", "username": "Doraemon", "session_id": "s2", "attempt_number": 2, "status": "completed", "started_at": "2026-12-20T02:00:00Z", "ended_at": "2026-12-20T02:10:00Z"},
+            {"tenant_id": "t1", "username": "Doraemon", "session_id": "s3", "attempt_number": 3, "status": "completed", "started_at": "2026-12-20T03:00:00Z", "ended_at": "2026-12-20T03:10:00Z"},
+            {"tenant_id": "t1", "username": "Doraemon", "session_id": "s_ref", "attempt_number": 4, "status": "abandoned", "attempt_refunded": True, "started_at": "2026-12-20T04:00:00Z", "ended_at": "2026-12-20T04:01:00Z"},
+            {"tenant_id": "t1", "username": "Doraemon", "session_id": "s4", "attempt_number": 4, "status": "completed", "started_at": "2026-12-20T05:00:00Z", "ended_at": "2026-12-20T05:10:00Z"},
+            {"tenant_id": "t1", "username": "Doraemon", "session_id": "s5", "attempt_number": 5, "status": "terminated", "started_at": "2026-12-20T06:00:00Z", "ended_at": "2026-12-20T06:10:00Z"},
+            {"tenant_id": "t1", "username": "Doraemon", "session_id": "s6", "attempt_number": 6, "status": "completed", "started_at": "2026-12-20T07:00:00Z", "ended_at": "2026-12-20T07:10:00Z"},
+            {"tenant_id": "t1", "username": "Doraemon", "session_id": "s_started", "attempt_number": 7, "status": "started", "started_at": "2026-12-20T08:00:00Z"},
+        ])
+        db.submissions = _Col([
+            {"tenant_id": "t1", "username": "Doraemon", "session_id": f"s{i}", "question_id": 1, "answer": f"Ans {i}", "score": i * 10, "submitted_at": f"2026-12-20T0{i}:05:00Z"}
+            for i in range(1, 7)
+        ])
+        db.evaluations = _Col([])
+        db.proctoring_logs = _Col([])
+        db.categories = _Col([])
+
+        all_subs = _group_submissions_by_attempt(db, "t1")
+        with (
+            patch("app.services.student_service.resolve_student_timetable", return_value={"schedule": None}),
+            patch("app.services.student_service.get_scoped_category_metadata", return_value=[]),
+            patch("app.services.student_service.resolve_effective_student_settings", return_value={}),
+            patch("app.services.student_service.get_question_availability_counts", return_value={}),
+        ):
+            prof = get_student_full_profile(db, "t1", "Doraemon")
+
+        hist = prof["history"]
+        self.assertEqual(len(all_subs), 6)
+        self.assertEqual(len(hist), 6)
+        subs_map = {item["session_id"]: item["attempt_number"] for item in all_subs}
+        hist_map = {item["session_id"]: item["attempt_number"] for item in hist}
+        self.assertEqual(hist_map, subs_map)
+        self.assertEqual(hist_map["s5"], 5)
+        self.assertEqual([h["attempt_number"] for h in hist], [6, 5, 4, 3, 2, 1])
+
     def test_meeting_launch_requires_prejoin_voice_enroll_every_attempt_and_consumes_pass(self) -> None:
         import io
         import wave

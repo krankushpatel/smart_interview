@@ -61,6 +61,9 @@ from app.services.student_service import (
     delete_student_record,
     get_student_full_profile,
     get_tenant_default_max_attempts,
+    parse_attempt_number,
+    resolve_user_attempt_numbers,
+    should_include_attempt_session,
     update_student_record,
 )
 from app.services.template_service import get_template_path
@@ -559,7 +562,6 @@ def _group_submissions_by_attempt(db: Any, tid: str) -> List[Dict[str, Any]]:
                 users_by_uname[uname] = str(u.get("name") or uname).strip() or uname
 
     sessions_by_key: Dict[tuple[str, str], Dict[str, Any]] = {}
-    all_sessions_by_user: Dict[str, List[Dict[str, Any]]] = {}
     sessions_coll = getattr(db, "exam_sessions", None)
     if sessions_coll is not None:
         for sess in sessions_coll.find(
@@ -587,7 +589,6 @@ def _group_submissions_by_attempt(db: Any, tid: str) -> List[Dict[str, Any]]:
             sid = str(sess.get("session_id") or "").strip()
             if uname and sid:
                 sessions_by_key[(uname, sid)] = sess
-                all_sessions_by_user.setdefault(uname, []).append(sess)
 
     evals_by_key: Dict[tuple[str, str], Dict[str, Any]] = {}
     evals_coll = getattr(db, "evaluations", None)
@@ -621,10 +622,9 @@ def _group_submissions_by_attempt(db: Any, tid: str) -> List[Dict[str, Any]]:
 
     # Also include completed, terminated, and non-refunded abandoned/ended attempts even when 0 questions were answered
     for key, sess in sessions_by_key.items():
-        if key in grouped_raw or sess.get("attempt_refunded"):
+        if key in grouped_raw:
             continue
-        st = str(sess.get("status") or "").strip().lower()
-        if st in ("completed", "terminated", "abandoned", "ended"):
+        if should_include_attempt_session(sess, has_submissions=False, has_done_eval=(key in evals_by_key)):
             ev = evals_by_key.get(key) or {}
             ev_qs = ev.get("questions")
             grouped_raw[key] = list(ev_qs) if isinstance(ev_qs, list) else []
@@ -637,60 +637,33 @@ def _group_submissions_by_attempt(db: Any, tid: str) -> List[Dict[str, Any]]:
     if not grouped_raw:
         return []
 
-    # Resolve canonical sequential attempt_number per student across their sessions
+    # Resolve canonical sequential attempt_number per student across their included sessions
     resolved_attempt_num: Dict[tuple[str, str], int] = {}
     by_user_keys: Dict[str, List[tuple[str, str]]] = {}
     for key in grouped_raw.keys():
         by_user_keys.setdefault(key[0], []).append(key)
 
     for uname, keys in by_user_keys.items():
-        # Include any non-abandoned sessions in chronological map so attempt numbers stay aligned with Profile/Overview
-        chron_entries: List[Dict[str, Any]] = []
-        seen_sids = set()
-        for sess in all_sessions_by_user.get(uname, []):
-            st = str(sess.get("status") or "").strip().lower()
-            sid = str(sess.get("session_id") or "").strip()
-            if not sid or sess.get("attempt_refunded") or (st == "started" and (uname, sid) not in grouped_raw):
-                continue
-            seen_sids.add(sid)
-            raw_num = sess.get("attempt_number")
-            try:
-                parsed_num = int(raw_num) if raw_num is not None and int(raw_num) >= 1 else None
-            except (TypeError, ValueError):
-                parsed_num = None
-            chron_entries.append(
-                {
-                    "key": (uname, sid),
-                    "raw_num": parsed_num,
-                    "start_ts": str(sess.get("started_at") or sess.get("ended_at") or ""),
-                }
-            )
+        number_entries: List[Dict[str, Any]] = []
         for key in keys:
-            if key[1] in seen_sids:
-                continue
+            sid = key[1]
+            sess = sessions_by_key.get(key) or {}
             subs = grouped_raw[key]
-            earliest_sub = min(str(s.get("submitted_at") or "") for s in subs)
-            raw_num = subs[0].get("attempt_number")
-            try:
-                parsed_num = int(raw_num) if raw_num is not None and int(raw_num) >= 1 else None
-            except (TypeError, ValueError):
-                parsed_num = None
-            chron_entries.append(
+            earliest_sub = min((str(s.get("submitted_at") or "") for s in subs), default="")
+            raw_num = parse_attempt_number(
+                sess.get("attempt_number")
+                if sess.get("attempt_number") is not None
+                else (subs[0].get("attempt_number") if subs else None)
+            )
+            number_entries.append(
                 {
-                    "key": key,
-                    "raw_num": parsed_num,
-                    "start_ts": earliest_sub,
+                    "session_id": sid,
+                    "raw_num": raw_num,
+                    "start_ts": str(sess.get("started_at") or sess.get("ended_at") or earliest_sub or ""),
                 }
             )
-
-        explicit_nums = [e["raw_num"] for e in chron_entries]
-        if all(n is not None for n in explicit_nums) and len(explicit_nums) == len(set(explicit_nums)):
-            for e in chron_entries:
-                resolved_attempt_num[e["key"]] = int(e["raw_num"])
-        else:
-            chron_entries.sort(key=lambda e: (e["start_ts"], e["key"][1]))
-            for idx, e in enumerate(chron_entries, start=1):
-                resolved_attempt_num[e["key"]] = idx
+        for sid, num in resolve_user_attempt_numbers(number_entries).items():
+            resolved_attempt_num[(uname, sid)] = num
 
     out: List[Dict[str, Any]] = []
     for key, subs in grouped_raw.items():

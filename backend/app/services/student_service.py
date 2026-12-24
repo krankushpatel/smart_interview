@@ -25,6 +25,46 @@ from app.services.timetable_service import (
 )
 
 USERNAME_CLEAN_RE = re.compile(r"[^a-zA-Z0-9_.-]")
+TERMINAL_EMPTY_SESSION_STATUSES = ("completed", "terminated", "abandoned", "ended")
+
+
+def parse_attempt_number(raw_num: Any) -> Optional[int]:
+    """Return raw_num as a positive int (>= 1), or None if absent/invalid."""
+    try:
+        val = int(raw_num) if raw_num is not None else None
+    except (TypeError, ValueError):
+        return None
+    return val if val is not None and val >= 1 else None
+
+
+def should_include_attempt_session(
+    sess: Optional[Dict[str, Any]],
+    has_submissions: bool,
+    has_done_eval: bool,
+) -> bool:
+    """Return True if an attempt session belongs in All Submissions and Student Profile history."""
+    if has_submissions or has_done_eval:
+        return True
+    if not sess or sess.get("attempt_refunded"):
+        return False
+    status_val = str(sess.get("status") or "").strip().lower()
+    return status_val in TERMINAL_EMPTY_SESSION_STATUSES
+
+
+def resolve_user_attempt_numbers(entries: List[Dict[str, Any]]) -> Dict[str, int]:
+    """Resolve canonical 1-based attempt numbers per session for a single student.
+
+    Uses stored distinct positive attempt_numbers when all included sessions have one;
+    otherwise falls back to 1..N ordering by (start_ts, session_id).
+    """
+    if not entries:
+        return {}
+    explicit_nums = [e.get("raw_num") for e in entries]
+    if all(n is not None for n in explicit_nums) and len(explicit_nums) == len(set(explicit_nums)):
+        return {str(e["session_id"]): int(e["raw_num"]) for e in entries}
+
+    ordered = sorted(entries, key=lambda e: (str(e.get("start_ts") or ""), str(e["session_id"])))
+    return {str(e["session_id"]): idx for idx, e in enumerate(ordered, start=1)}
 
 
 def generate_unique_username(db: Any, tenant_id: str, full_name: str) -> str:
@@ -45,7 +85,8 @@ def generate_unique_username(db: Any, tenant_id: str, full_name: str) -> str:
 
 def get_tenant_default_max_attempts(db: Any, tenant_id: str) -> int:
     """Read the organization's default max attempts from tenant_settings (fallback 3)."""
-    doc = db.tenant_settings.find_one({"tenant_id": tenant_id}, {"_id": 0, "max_attempts_default": 1})
+    ts_coll = getattr(db, "tenant_settings", None)
+    doc = ts_coll.find_one({"tenant_id": tenant_id}, {"_id": 0, "max_attempts_default": 1}) if ts_coll is not None else None
     val = doc.get("max_attempts_default") if doc else None
     return int(val) if isinstance(val, int) and 1 <= val <= 20 else 3
 
@@ -466,16 +507,30 @@ def get_student_full_profile(db: Any, tenant_id: str, username: str) -> Dict[str
     all_sids = list(
         dict.fromkeys(list(sessions_by_sid.keys()) + list(grouped_subs.keys()) + list(evals_by_sid.keys()))
     )
-    chronological_items: List[tuple[str, Dict[str, Any]]] = []
+    included_items: List[Tuple[str, Dict[str, Any], Dict[str, Any]]] = []
+    number_entries: List[Dict[str, Any]] = []
     for sid in all_sids:
         sess = sessions_by_sid.get(sid) or {}
         ev = evals_by_sid.get(sid) or {}
         subs = grouped_subs.get(sid) or []
+        has_done_eval = bool(ev) and (str(ev.get("status") or "").strip().lower() == "done" or bool(ev.get("done")))
+        if not should_include_attempt_session(sess, has_submissions=bool(subs), has_done_eval=has_done_eval):
+            continue
+
         scored_vals = [float(s["score"]) for s in subs if isinstance(s.get("score"), (int, float))]
         avg_sub = round(sum(scored_vals) / len(scored_vals), 1) if scored_vals else None
         fin = ev.get("final_result") or {}
-        score_val = fin.get("adjusted_score") if fin.get("adjusted_score") is not None else avg_sub
-        decision_val = fin.get("decision") or (subs[0].get("decision") if subs else None) or sess.get("status")
+        score_val = (
+            fin.get("adjusted_score")
+            if fin.get("adjusted_score") is not None
+            else (sess.get("score") if sess.get("score") is not None else avg_sub)
+        )
+        decision_val = (
+            fin.get("decision")
+            or sess.get("decision")
+            or (subs[0].get("decision") if subs else None)
+            or sess.get("status")
+        )
         q_summary = summarize_attempt_questions(subs, ev, sess)["summary"]
         started_ts = (
             sess.get("started_at")
@@ -490,7 +545,24 @@ def get_student_full_profile(db: Any, tenant_id: str, username: str) -> Dict[str
             or sess.get("ended_at")
             or sess.get("started_at")
         )
-        chronological_items.append(
+        raw_num = parse_attempt_number(
+            sess.get("attempt_number")
+            if sess.get("attempt_number") is not None
+            else (subs[-1].get("attempt_number") if subs else None)
+        )
+        number_entries.append(
+            {
+                "session_id": sid,
+                "raw_num": raw_num,
+                "start_ts": str(
+                    sess.get("started_at")
+                    or sess.get("ended_at")
+                    or (subs[-1].get("submitted_at") if subs else "")
+                    or ""
+                ),
+            }
+        )
+        included_items.append(
             (
                 str(started_ts),
                 {
@@ -508,16 +580,19 @@ def get_student_full_profile(db: Any, tenant_id: str, username: str) -> Dict[str
                     "proctoring_count": proctor_counts.get(sid, 0),
                     "submitted_at": submitted_ts,
                 },
+                {"start_ts": str(started_ts)},
             )
         )
 
-    # Number attempts sequentially oldest -> newest so refunded/reset sessions never repeat the same number.
-    chronological_items.sort(key=lambda pair: (pair[0], str(pair[1]["session_id"])))
-    history: List[Dict[str, Any]] = []
-    for seq_idx, (_, entry) in enumerate(chronological_items, start=1):
-        entry["attempt_number"] = seq_idx
-        history.append(entry)
-    history.reverse()
+    resolved_nums = resolve_user_attempt_numbers(number_entries)
+    for _, entry, _ in included_items:
+        entry["attempt_number"] = resolved_nums.get(str(entry["session_id"]), 1)
+
+    included_items.sort(
+        key=lambda item: (int(item[1]["attempt_number"]), item[0], str(item[1]["session_id"])),
+        reverse=True,
+    )
+    history: List[Dict[str, Any]] = [entry for _, entry, _ in included_items]
     category_options = get_scoped_category_metadata(db, tenant_id, group_id=student.get("group_id"))
     categories = [c["name"] for c in category_options]
 

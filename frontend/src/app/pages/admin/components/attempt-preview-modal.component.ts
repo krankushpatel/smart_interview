@@ -1,4 +1,4 @@
-import { Component, EventEmitter, HostListener, Input, OnChanges, Output, inject } from '@angular/core';
+import { Component, EventEmitter, HostListener, Input, OnChanges, Output, SimpleChanges, inject } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { AdminService } from '../../../services/admin.service';
 import { AuthService } from '../../../services/auth.service';
@@ -24,7 +24,13 @@ import { environment } from '../../../../environments/environment';
               [disabled]="downloadingReport"
               (click)="downloadPdfReport()"
             >
-              {{ downloadingReport ? 'Generating PDF...' : '📄 Report PDF' }}
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+                <polyline points="14 2 14 8 20 8"></polyline>
+                <line x1="16" y1="13" x2="8" y2="13"></line>
+                <line x1="16" y1="17" x2="8" y2="17"></line>
+              </svg>
+              <span>{{ downloadingReport ? 'Generating PDF...' : 'Report PDF' }}</span>
             </button>
             <button type="button" class="btn-sm" (click)="closed.emit()">✕ Close</button>
           </div>
@@ -51,12 +57,35 @@ import { environment } from '../../../../environments/environment';
           <div class="term-banner" *ngIf="details.session?.termination_reason">
             <strong>Termination / Stop Reason:</strong> {{ details.session.termination_reason }}
           </div>
+          <div class="strip-divider"></div>
 
           <!-- 1. AI Evaluation -->
-          <div class="acc-card">
-            <button type="button" class="acc-head" (click)="sections.eval = !sections.eval">
-              <span>AI Evaluation</span>
-              <span>{{ sections.eval ? '▾' : '▸' }}</span>
+          <div class="acc-card" [class.is-open]="sections.eval">
+            <button type="button" class="acc-head" (click)="sections.eval = !sections.eval" [attr.aria-expanded]="sections.eval">
+              <div class="acc-head-left">
+                <span class="acc-title">AI Evaluation</span>
+                <span class="acc-inline" *ngIf="!sections.eval">
+                  <ng-container *ngIf="!details.result">
+                    <span class="acc-inline-muted">Not evaluated yet</span>
+                  </ng-container>
+                  <ng-container *ngIf="details.result && isEvalPending">
+                    <span class="pill warn">Evaluation in progress</span>
+                  </ng-container>
+                  <ng-container *ngIf="details.result && !isEvalPending">
+                    <span class="acc-inline-muted">Score: {{ details.result.final_result?.adjusted_score ?? 0 }}/100 &middot;</span>
+                    <span
+                      class="pill pill-inline"
+                      [class.ok]="details.result.final_result?.decision === 'Selected'"
+                      [class.danger]="details.result.final_result?.decision === 'Rejected'"
+                    >
+                      {{ details.result.final_result?.decision || 'Reviewed' }}
+                    </span>
+                  </ng-container>
+                </span>
+              </div>
+              <svg class="acc-chev" [class.rotated]="sections.eval" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="6 9 12 15 18 9"></polyline>
+              </svg>
             </button>
             <div class="acc-body" *ngIf="sections.eval">
               <div *ngIf="!details.result" class="muted">Evaluation results not found yet.</div>
@@ -83,12 +112,17 @@ import { environment } from '../../../../environments/environment';
           </div>
 
           <!-- 2. Student Answers -->
-          <div class="acc-card">
-            <button type="button" class="acc-head" (click)="sections.answers = !sections.answers">
-              <span>
-                Student Answers ({{ attemptCounts.attempted }} Attempted &middot; {{ attemptCounts.skipped }} Skipped of {{ attemptCounts.total }})
-              </span>
-              <span>{{ sections.answers ? '▾' : '▸' }}</span>
+          <div class="acc-card" [class.is-open]="sections.answers">
+            <button type="button" class="acc-head" (click)="sections.answers = !sections.answers" [attr.aria-expanded]="sections.answers">
+              <div class="acc-head-left">
+                <span class="acc-title">Student Answers</span>
+                <span class="acc-inline-muted" *ngIf="!sections.answers">
+                  {{ attemptCounts.attempted }} Attempted &middot; {{ attemptCounts.skipped }} Skipped of {{ attemptCounts.total }}
+                </span>
+              </div>
+              <svg class="acc-chev" [class.rotated]="sections.answers" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="6 9 12 15 18 9"></polyline>
+              </svg>
             </button>
             <div class="acc-body" *ngIf="sections.answers">
               <div *ngIf="answerRows.length === 0" class="muted">No question answers recorded.</div>
@@ -114,16 +148,36 @@ import { environment } from '../../../../environments/environment';
           </div>
 
           <!-- 3. Exam Media & Evidence -->
-          <div class="acc-card">
-            <button type="button" class="acc-head" (click)="sections.media = !sections.media">
-              <span>Exam Media &amp; Evidence</span>
-              <span>{{ sections.media ? '▾' : '▸' }}</span>
+          <div class="acc-card" [class.is-open]="sections.media">
+            <button type="button" class="acc-head" (click)="sections.media = !sections.media" [attr.aria-expanded]="sections.media">
+              <div class="acc-head-left">
+                <span class="acc-title">Exam Media &amp; Evidence</span>
+                <span class="acc-inline-muted" *ngIf="!sections.media">
+                  {{ mediaSummaryText }}
+                </span>
+              </div>
+              <svg class="acc-chev" [class.rotated]="sections.media" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="6 9 12 15 18 9"></polyline>
+              </svg>
             </button>
             <div class="acc-body" *ngIf="sections.media">
               <div class="media-grid">
                 <div class="media-card">
-                  <strong>Webcam Recording</strong>
-                  <span class="muted" *ngIf="!details.recordings?.length">No video (camera recording disabled or not uploaded)</span>
+                  <div class="media-card-head">
+                    <svg class="media-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <ng-container *ngIf="details.recordings?.length; else camOffIcon">
+                        <path d="m22 8-6 4 6 4V8Z"></path>
+                        <rect width="14" height="12" x="2" y="6" rx="2" ry="2"></rect>
+                      </ng-container>
+                      <ng-template #camOffIcon>
+                        <path d="M10.66 6H14a2 2 0 0 1 2 2v2.34l1 1L22 8v8"></path>
+                        <path d="M16 16a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h2l10 10Z"></path>
+                        <line x1="2" x2="22" y1="2" y2="22"></line>
+                      </ng-template>
+                    </svg>
+                    <strong>Webcam Recording</strong>
+                  </div>
+                  <span class="muted" *ngIf="!details.recordings?.length">No video available (camera recording disabled or not uploaded)</span>
                   <div class="rec-row" *ngFor="let v of details.recordings">
                     <div class="rec-meta">
                       <span>Duration: <strong>{{ formatDuration(v.duration_sec) }}</strong></span>
@@ -139,8 +193,15 @@ import { environment } from '../../../../environments/environment';
                   </div>
                 </div>
                 <div class="media-card">
-                  <strong>Screen Recording</strong>
-                  <span class="muted" *ngIf="!details.screen_recordings?.length">No recording</span>
+                  <div class="media-card-head">
+                    <svg class="media-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <rect width="20" height="14" x="2" y="3" rx="2"></rect>
+                      <line x1="8" x2="16" y1="21" y2="21"></line>
+                      <line x1="12" x2="12" y1="17" y2="21"></line>
+                    </svg>
+                    <strong>Screen Recording</strong>
+                  </div>
+                  <span class="muted" *ngIf="!details.screen_recordings?.length">No recording available</span>
                   <div class="rec-row" *ngFor="let v of details.screen_recordings">
                     <div class="rec-meta">
                       <span>Duration: <strong>{{ formatDuration(v.duration_sec) }}</strong></span>
@@ -174,10 +235,18 @@ import { environment } from '../../../../environments/environment';
           </div>
 
           <!-- 4. Proctoring Alerts -->
-          <div class="acc-card">
-            <button type="button" class="acc-head" (click)="sections.proctor = !sections.proctor">
-              <span>Proctoring Alerts ({{ details.proctoring?.length || 0 }})</span>
-              <span>{{ sections.proctor ? '▾' : '▸' }}</span>
+          <div class="acc-card" [class.is-open]="sections.proctor">
+            <button type="button" class="acc-head" (click)="sections.proctor = !sections.proctor" [attr.aria-expanded]="sections.proctor">
+              <div class="acc-head-left">
+                <span class="acc-title">Proctoring Alerts{{ sections.proctor ? ' (' + (details.proctoring?.length || 0) + ')' : '' }}</span>
+                <ng-container *ngIf="!sections.proctor">
+                  <span class="pill danger" *ngIf="proctorHeaderBadgeText">{{ proctorHeaderBadgeText }}</span>
+                  <span class="acc-inline-muted" *ngIf="!proctorHeaderBadgeText">No alerts detected</span>
+                </ng-container>
+              </div>
+              <svg class="acc-chev" [class.rotated]="sections.proctor" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="6 9 12 15 18 9"></polyline>
+              </svg>
             </button>
             <div class="acc-body" *ngIf="sections.proctor">
               <div class="behavior-bar" *ngIf="behaviorSummary?.events_count">
@@ -186,14 +255,23 @@ import { environment } from '../../../../environments/environment';
                 </span>
                 <span class="muted">
                   {{ behaviorSummary.reasoning }}
-                  <ng-container *ngIf="behaviorSummary.penalty_percentage"> &middot; Penalty: -{{ behaviorSummary.penalty_percentage }}%</ng-container>
+                  <ng-container *ngIf="behaviorSummary.penalty_percentage"> &middot; Penalty: -{{ behaviorSummary.penalty_percentage }}</ng-container>
                 </span>
               </div>
               <div *ngIf="!details.proctoring?.length" class="muted">No suspicious activity detected.</div>
               <div class="log-row" *ngFor="let p of details.proctoring">
-                <strong>{{ formatEventLabel(p.event) }}</strong>
-                <span>{{ p.detail }}</span>
-                <small class="muted">{{ p.timestamp | date:'mediumTime' }}</small>
+                <div class="log-left">
+                  <svg class="log-alert-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                    <circle cx="12" cy="12" r="11" fill="currentColor"></circle>
+                    <line x1="12" y1="7.5" x2="12" y2="12.5" stroke="#ffffff" stroke-width="2.3" stroke-linecap="round"></line>
+                    <circle cx="12" cy="16.45" r="1.25" fill="#ffffff"></circle>
+                  </svg>
+                  <div class="log-content">
+                    <strong>{{ formatEventLabel(p.event) }}</strong>
+                    <span class="log-detail" *ngIf="p.detail">{{ p.detail }}</span>
+                  </div>
+                </div>
+                <small class="log-time">{{ p.timestamp | date:'h:mm:ss' }}</small>
               </div>
             </div>
           </div>
@@ -216,15 +294,54 @@ import { environment } from '../../../../environments/environment';
   styles: [`
     .modal-backdrop { position: fixed; inset: 0; background: rgba(2,6,23,0.78); display: flex; align-items: center; justify-content: center; padding: 16px; z-index: 250; }
     .modal-box { width: 100%; max-width: 780px; max-height: 90vh; overflow-y: auto; background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: 16px; padding: 22px; }
-    .modal-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; h3 { margin: 0; } }
+    .modal-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; h3 { margin: 0; font-size: 1.15rem; font-weight: 700; } }
     .head-actions { display: flex; gap: 8px; align-items: center; }
-    .summary-strip { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+    .summary-strip { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+    .strip-divider { height: 1px; background: var(--border-color); margin-bottom: 14px; }
     .term-banner { padding: 9px 12px; border-radius: 9px; background: rgba(239,68,68,0.12); border: 1px solid rgba(239,68,68,0.35); color: var(--danger); font-size: 0.84rem; margin-bottom: 12px; }
     .warn-note { width: 100%; padding: 9px 11px; border-radius: 8px; background: rgba(245,158,11,0.12); border: 1px solid rgba(245,158,11,0.35); color: #f59e0b; font-size: 0.82rem; }
     .muted-center { padding: 30px; text-align: center; color: var(--text-muted); }
-    .acc-card { border: 1px solid var(--border-color); border-radius: 10px; background: var(--bg-primary); margin-bottom: 10px; overflow: hidden; }
-    .acc-head { width: 100%; display: flex; justify-content: space-between; padding: 12px 14px; border: none; background: transparent; color: var(--text-primary); font-weight: 700; font-size: 0.92rem; cursor: pointer; }
-    .acc-body { padding: 12px 14px; border-top: 1px solid var(--border-color); }
+    .acc-card {
+      border: 1px solid var(--border-color);
+      border-radius: 12px;
+      background: var(--bg-primary);
+      margin-bottom: 10px;
+      overflow: hidden;
+      transition: border-color 0.15s ease;
+      &:last-child { margin-bottom: 0; }
+      &.is-open { border-color: rgba(59,130,246,0.35); }
+    }
+    .acc-head {
+      width: 100%;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      padding: 13px 16px;
+      border: none;
+      background: transparent;
+      color: var(--text-primary);
+      font-weight: 700;
+      font-size: 0.92rem;
+      cursor: pointer;
+      text-align: left;
+      transition: background-color 0.15s ease;
+      &:hover { background: var(--bg-elevated); }
+    }
+    .acc-head-left {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 10px;
+      min-width: 0;
+    }
+    .acc-title { font-weight: 700; color: var(--text-primary); }
+    .acc-inline { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; font-weight: 500; }
+    .acc-inline-muted { font-size: 0.84rem; font-weight: 500; color: var(--text-muted); }
+    .pill-inline { font-size: 0.75rem; padding: 2px 9px; }
+    .acc-chev { color: var(--text-muted); flex-shrink: 0; transition: transform 0.18s ease; }
+    .acc-chev.rotated { transform: rotate(180deg); }
+    .acc-body { padding: 14px 16px; border-top: 1px solid var(--border-color); }
     .eval-box { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
     .score-big { font-size: 1.8rem; font-weight: 800; color: var(--accent); span { font-size: 0.95rem; color: var(--text-muted); } }
     .summary { width: 100%; margin: 4px 0 0; font-size: 0.86rem; color: var(--text-secondary); }
@@ -233,8 +350,10 @@ import { environment } from '../../../../environments/environment';
     .q-badges { display: flex; gap: 6px; flex-shrink: 0; }
     .a-row { color: var(--text-secondary); }
     .fb-row { margin-top: 4px; color: var(--accent); font-style: italic; }
-    .media-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
-    .media-card { padding: 12px; border-radius: 8px; background: var(--bg-secondary); border: 1px solid var(--border-color); display: flex; flex-direction: column; gap: 8px; }
+    .media-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+    .media-card { padding: 14px; border-radius: 10px; background: var(--bg-secondary); border: 1px solid var(--border-color); display: flex; flex-direction: column; gap: 8px; }
+    .media-card-head { display: flex; align-items: center; gap: 8px; color: var(--text-primary); strong { font-size: 0.9rem; } }
+    .media-icon { color: var(--text-muted); flex-shrink: 0; }
     .rec-row { display: flex; flex-direction: column; gap: 6px; }
     .rec-meta { font-size: 0.78rem; color: var(--text-secondary); }
     .aud-tag { color: #10b981; font-weight: 600; &.off { color: #f59e0b; } }
@@ -242,11 +361,46 @@ import { environment } from '../../../../environments/environment';
     .ev-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; margin-top: 8px; }
     .ev-card { padding: 8px; border-radius: 8px; background: var(--bg-secondary); border: 1px solid var(--border-color); text-align: center; img { width: 100%; margin-top: 6px; border-radius: 6px; cursor: pointer; } }
     .ev-title { font-size: 0.76rem; font-weight: 700; color: var(--danger); }
-    .behavior-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; padding-bottom: 8px; border-bottom: 1px solid var(--border-color); }
-    .log-row { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; padding: 6px 0; border-bottom: 1px dashed var(--border-color); font-size: 0.84rem; }
-    .pill { font-size: 0.75rem; font-weight: 700; padding: 3px 9px; border-radius: 999px; background: rgba(148,163,184,0.16); color: var(--text-secondary); &.ok { background: rgba(16,185,129,0.16); color: #10b981; } &.info { background: rgba(59,130,246,0.16); color: var(--accent-text); } &.warn { background: rgba(245,158,11,0.16); color: #f59e0b; } &.danger { background: rgba(239,68,68,0.16); color: var(--danger); } }
+    .behavior-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; padding-bottom: 10px; border-bottom: 1px solid var(--border-color); }
+    .log-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 12px;
+      padding: 10px 0;
+      border-bottom: 1px solid var(--border-color);
+      font-size: 0.85rem;
+      &:last-child { border-bottom: none; padding-bottom: 2px; }
+    }
+    .log-left { display: flex; align-items: flex-start; gap: 10px; min-width: 0; flex: 1; }
+    .log-alert-icon { color: var(--danger); flex-shrink: 0; margin-top: 2px; }
+    .log-content { display: flex; flex-direction: column; gap: 2px; min-width: 0; strong { color: var(--text-primary); font-weight: 700; } }
+    .log-detail { font-size: 0.8rem; color: var(--text-muted); line-height: 1.4; }
+    .log-time { font-size: 0.78rem; color: var(--text-muted); flex-shrink: 0; font-variant-numeric: tabular-nums; margin-top: 2px; }
+    .pill { font-size: 0.75rem; font-weight: 700; padding: 3px 10px; border-radius: 999px; background: rgba(148,163,184,0.16); color: var(--text-secondary); &.ok { background: rgba(16,185,129,0.16); color: #10b981; } &.info { background: rgba(59,130,246,0.16); color: var(--accent-text); } &.warn { background: rgba(245,158,11,0.16); color: #f59e0b; } &.danger { background: rgba(239,68,68,0.16); color: var(--danger); } }
     .muted { font-size: 0.84rem; color: var(--text-muted); }
-    .btn-sm { padding: 6px 12px; border: 1px solid var(--border-color); border-radius: 7px; background: var(--bg-secondary); color: var(--text-primary); font-weight: 600; cursor: pointer; &.primary { background: var(--accent); color: #fff; border-color: var(--accent); } &:disabled { opacity: 0.6; cursor: not-allowed; } }
+    .btn-sm {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 7px 13px;
+      border: 1px solid var(--border-color);
+      border-radius: 8px;
+      background: var(--bg-secondary);
+      color: var(--text-primary);
+      font-weight: 600;
+      font-size: 0.84rem;
+      cursor: pointer;
+      transition: background-color 0.15s ease, border-color 0.15s ease;
+      &:hover:not(:disabled) { background: var(--bg-elevated); border-color: rgba(59,130,246,0.45); }
+      &.primary {
+        background: var(--accent);
+        color: #fff;
+        border-color: var(--accent);
+        &:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); color: #fff; }
+      }
+      &:disabled { opacity: 0.6; cursor: not-allowed; }
+    }
     .lb-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,0.86); display: flex; align-items: center; justify-content: center; padding: 20px; z-index: 290; img { max-width: 90vw; max-height: 85vh; border-radius: 10px; } }
   `],
 })
@@ -271,7 +425,7 @@ export class AttemptPreviewModalComponent implements OnChanges {
   videoTitle = '';
   videoDurationSec = 0;
   lightboxUrl = '';
-  sections = { eval: true, answers: true, media: true, proctor: true };
+  sections = { eval: false, answers: false, media: false, proctor: false };
 
   @HostListener('document:keydown.escape')
   onEscapeKey(): void {
@@ -282,8 +436,9 @@ export class AttemptPreviewModalComponent implements OnChanges {
     }
   }
 
-  async ngOnChanges(): Promise<void> {
-    if (this.open && this.username && this.sessionId) {
+  async ngOnChanges(changes: SimpleChanges): Promise<void> {
+    if (this.open && this.username && this.sessionId && (changes['open'] || changes['username'] || changes['sessionId'])) {
+      this.sections = { eval: false, answers: false, media: false, proctor: false };
       this.loading = true;
       try {
         this.details = await this.adminService.getAttemptDetails(this.username, this.sessionId);
@@ -291,6 +446,26 @@ export class AttemptPreviewModalComponent implements OnChanges {
         this.loading = false;
       }
     }
+  }
+
+  get mediaSummaryText(): string {
+    const camCount = this.details?.recordings?.length || 0;
+    const scrCount = this.details?.screen_recordings?.length || 0;
+    const evCount = this.details?.evidence?.length || 0;
+    const parts: string[] = [];
+    if (camCount > 0) parts.push(`${camCount} Webcam`);
+    if (scrCount > 0) parts.push(`${scrCount} Screen`);
+    if (evCount > 0) parts.push(`${evCount} Snapshot${evCount === 1 ? '' : 's'}`);
+    return parts.length ? parts.join(' · ') : 'No recordings available';
+  }
+
+  get proctorHeaderBadgeText(): string {
+    const count = this.details?.proctoring?.length || 0;
+    const beh = this.behaviorSummary;
+    const crit = Number(beh?.critical_count || count || 0);
+    if (crit <= 0 && count <= 0) return '';
+    const displayCount = crit || count;
+    return `${displayCount} ${displayCount === 1 ? 'Malpractice' : 'Malpractices'}`;
   }
 
   get isEvalPending(): boolean {
