@@ -156,6 +156,15 @@
             <button
               type="button"
               class="demo-tab-btn"
+              [class.active]="demoFilterTab === 'archived'"
+              (click)="demoFilterTab = 'archived'"
+            >
+              <span>Archived</span>
+              <span class="tab-badge">{{ archivedDemoRequestsCount }}</span>
+            </button>
+            <button
+              type="button"
+              class="demo-tab-btn"
               [class.active]="demoFilterTab === 'all'"
               (click)="demoFilterTab = 'all'"
             >
@@ -191,7 +200,9 @@
                   ? 'No accepted demo requests yet'
                   : demoFilterTab === 'rejected'
                     ? 'No rejected demo requests'
-                    : 'No demo requests yet'
+                    : demoFilterTab === 'archived'
+                      ? 'No archived demo requests'
+                      : 'No demo requests yet'
             }}
           </strong>
           <p>When visitors request a demo from your landing page, they will show up here.</p>
@@ -362,7 +373,6 @@
     <section *ngIf="activeTab === 'settings'" class="panel settings-panel">
       <div class="settings-panel-top">
         <div>
-          <h2>Platform Settings</h2>
           <p class="panel-sub">Update branding, integrations, and runtime platform settings live without restarting servers.</p>
         </div>
       </div>
@@ -537,7 +547,8 @@
               </div>
               <div class="field">
                 <label>Public Base URL</label>
-                <input type="url" [(ngModel)]="platformSettings.public_base_url" placeholder="https://your-domain.ngrok-free.dev" />
+                <input type="url" [(ngModel)]="platformSettings.public_base_url" [class.is-invalid]="isPublicBaseUrlInvalid" [attr.aria-invalid]="isPublicBaseUrlInvalid ? 'true' : null" placeholder="https://your-domain.ngrok-free.dev" />
+                <div class="field-hint err" *ngIf="isPublicBaseUrlInvalid" role="alert">Please enter a valid http:// or https:// URL.</div>
               </div>
               <div class="field">
                 <label class="field-label-row">
@@ -1308,6 +1319,7 @@
               <div class="field">
                 <label>Student Join Wait Timeout (seconds)</label>
                 <app-ui-number-input surface="secondary" [min]="10" [max]="1800" [(ngModel)]="platformSettings.bot_candidate_wait_timeout_sec"></app-ui-number-input>
+                <div class="field-hint err" *ngIf="isWaitTimeoutInvalid" role="alert">Timeout must be between 10 and 1800 seconds.</div>
               </div>
             </div>
 

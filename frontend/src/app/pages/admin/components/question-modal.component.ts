@@ -1,4 +1,4 @@
-import { Component, EventEmitter, Input, OnChanges, Output, inject } from '@angular/core';
+import { Component, EventEmitter, HostListener, Input, OnChanges, Output, inject } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { AdminService, GroupRow, QuestionRow } from '../../../services/admin.service';
@@ -14,9 +14,9 @@ import { environment } from '../../../../environments/environment';
   imports: [CommonModule, FormsModule, UiSelectComponent, UiFilePickerComponent, BulkDropzoneComponent],
   template: `
     <div class="modal-backdrop" *ngIf="open" (click)="closed.emit()">
-      <div class="modal-box" (click)="$event.stopPropagation()">
+      <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="question-modal-title" (click)="$event.stopPropagation()">
         <div class="modal-head">
-          <h3>{{ editing ? 'Edit Question #' + editing.question_id : 'Add Question' }}</h3>
+          <h3 id="question-modal-title">{{ editing ? 'Edit Question #' + editing.question_id : 'Add Question' }}</h3>
           <span class="context-pill">{{ lockedGroupName ? 'Group: ' + lockedGroupName : (selectedGroupName ? 'Group: ' + selectedGroupName : 'Org-Wide (Group: None)') }}</span>
         </div>
 
@@ -219,9 +219,9 @@ import { environment } from '../../../../environments/environment';
 
     <!-- Checkbox Guide Popup -->
     <div class="guide-backdrop" *ngIf="showCheckboxGuide" (click)="showCheckboxGuide = false">
-      <div class="guide-modal" (click)="$event.stopPropagation()">
+      <div class="guide-modal" role="dialog" aria-modal="true" aria-labelledby="checkbox-guide-title" (click)="$event.stopPropagation()">
         <div class="guide-head">
-          <h4>Checkbox Guide</h4>
+          <h4 id="checkbox-guide-title">Checkbox Guide</h4>
           <button type="button" class="btn-sm" (click)="showCheckboxGuide = false">✕</button>
         </div>
         <p class="guide-intro">
@@ -342,6 +342,15 @@ export class QuestionModalComponent implements OnChanges {
   get bulkTotalCount(): number {
     if (!this.bulkResult) return 0;
     return this.bulkResult.total ?? ((this.bulkResult.created || 0) + this.bulkSkippedCount + this.bulkFailedCount);
+  }
+
+  @HostListener('document:keydown.escape')
+  onEscapeKey(): void {
+    if (this.showCheckboxGuide) {
+      this.showCheckboxGuide = false;
+    } else if (this.open) {
+      this.closed.emit();
+    }
   }
 
   private loadIntoForm(row: QuestionRow): void {

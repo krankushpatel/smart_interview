@@ -70,6 +70,17 @@ def record_proctor_event(
             warnings = int(live.get("warnings", 0))
             return {"duplicate": False, "stale_session": True, "warnings": warnings, "should_terminate": False}
 
+    live_before = db.live_exams.find_one(live_query, {"_id": 0, "warnings": 1}) or {}
+    warnings_before = int(live_before.get("warnings", 0))
+    if max_warnings > 0 and warnings_before >= max_warnings:
+        return {
+            "duplicate": False,
+            "capped": True,
+            "warnings": warnings_before,
+            "max_warnings": max_warnings,
+            "should_terminate": True,
+        }
+
     now = datetime.now(timezone.utc).isoformat()
     db.proctoring_logs.insert_one(
         {

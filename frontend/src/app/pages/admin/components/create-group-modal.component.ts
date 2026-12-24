@@ -1,4 +1,4 @@
-import { Component, EventEmitter, Input, OnChanges, Output, inject } from '@angular/core';
+import { Component, EventEmitter, HostListener, Input, OnChanges, Output, inject } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { AdminService, GroupRow } from '../../../services/admin.service';
@@ -9,8 +9,8 @@ import { AdminService, GroupRow } from '../../../services/admin.service';
   imports: [CommonModule, FormsModule],
   template: `
     <div class="modal-backdrop" *ngIf="open" (click)="closed.emit()">
-      <div class="modal-box" (click)="$event.stopPropagation()">
-        <h3>{{ group ? 'Edit Group' : 'Create Group' }}</h3>
+      <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="create-group-modal-title" (click)="$event.stopPropagation()">
+        <h3 id="create-group-modal-title">{{ group ? 'Edit Group' : 'Create Group' }}</h3>
         <div class="field"><label>Group Name *</label><input type="text" [(ngModel)]="name" placeholder="e.g. Batch 2026 - CS" /></div>
         <div class="field"><label>Description</label><input type="text" [(ngModel)]="description" placeholder="Optional group description" /></div>
         <div class="field"><label>Interview Topics (comma-separated)</label><input type="text" [(ngModel)]="topics" placeholder="Python, SQL, System Design" /></div>
@@ -49,6 +49,13 @@ export class CreateGroupModalComponent implements OnChanges {
   topics = '';
   saving = false;
   err = '';
+
+  @HostListener('document:keydown.escape')
+  onEscapeKey(): void {
+    if (this.open) {
+      this.closed.emit();
+    }
+  }
 
   ngOnChanges(): void {
     if (this.open) {

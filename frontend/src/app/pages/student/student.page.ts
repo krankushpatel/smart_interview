@@ -295,7 +295,14 @@ export class StudentPage implements OnInit, OnDestroy {
 
   async captureAndRegisterFace(): Promise<void> {
     const video = this.faceVideoRef?.nativeElement;
-    if (!video || !video.videoWidth || !video.videoHeight || video.readyState < 2) {
+    const stream = (video?.srcObject as MediaStream | null) ?? this.activeStream;
+    const videoTracks = stream && typeof stream.getVideoTracks === 'function' ? stream.getVideoTracks() : [];
+    const hasLiveTrack = videoTracks.some((t) => t.readyState === 'live' && !t.muted && t.enabled !== false);
+    if (!video || !stream || !hasLiveTrack || video.readyState < 2) {
+      this.mediaErr = 'Camera not available or permission denied. Please allow camera access and try again.';
+      return;
+    }
+    if (!video.videoWidth || !video.videoHeight) {
       this.mediaErr = 'Camera is still warming up. Please wait a moment and try again.';
       return;
     }

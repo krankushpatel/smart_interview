@@ -1,4 +1,4 @@
-import { Component, EventEmitter, Input, OnChanges, Output, inject } from '@angular/core';
+import { Component, EventEmitter, HostListener, Input, OnChanges, Output, inject } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { AdminService } from '../../../services/admin.service';
@@ -13,10 +13,10 @@ type ConfMode = 'web_portal' | 'zoom' | 'google_meet' | 'teams';
   imports: [CommonModule, FormsModule, ConfirmDeleteModalComponent, UiSelectComponent],
   template: `
     <div class="modal-backdrop" *ngIf="open" (click)="closed.emit()">
-      <div class="modal-box" (click)="$event.stopPropagation()">
+      <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="schedule-modal-title" (click)="$event.stopPropagation()">
         <div class="modal-head">
           <div>
-            <h3>{{ isBulkMode ? 'Bulk Schedule Interview' : 'Schedule Interview' }}</h3>
+            <h3 id="schedule-modal-title">{{ isBulkMode ? 'Bulk Schedule Interview' : 'Schedule Interview' }}</h3>
             <span class="sub-hint">{{ isBulkMode ? ('Applies individual schedule & email dispatch to ' + bulkUsernames.length + ' selected students') : (targetType === 'group' ? 'Applies to all students in this group (unless individually overridden)' : 'Overrides group schedule for this student only') }}</span>
           </div>
           <span class="pill">{{ isBulkMode ? (bulkUsernames.length + ' Students') : targetLabel }}</span>
@@ -209,6 +209,13 @@ export class ScheduleModalComponent implements OnChanges {
     if (this.mode === 'google_meet') return (this.orgSettings.google_meet_link || '').trim();
     if (this.mode === 'teams') return (this.orgSettings.teams_meeting_link || '').trim();
     return '';
+  }
+
+  @HostListener('document:keydown.escape')
+  onEscapeKey(): void {
+    if (this.open && !this.confirmDeleteOpen) {
+      this.closed.emit();
+    }
   }
 
   async ngOnChanges(): Promise<void> {

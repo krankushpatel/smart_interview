@@ -25,9 +25,9 @@ import { UiNumberInputComponent } from '../../../components/ui-number-input/ui-n
   ],
   template: `
     <div class="modal-backdrop" *ngIf="open" (click)="closed.emit()">
-      <div class="modal-box" (click)="$event.stopPropagation()">
+      <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="student-profile-modal-title" (click)="$event.stopPropagation()">
         <div class="modal-head">
-          <h3>Student Profile</h3>
+          <h3 id="student-profile-modal-title">Student Profile</h3>
           <div class="head-actions">
             <button type="button" class="btn-sm" *ngIf="data?.profile" (click)="editRequested.emit(data!.profile)">Edit</button>
             <button type="button" class="btn-sm danger" *ngIf="data?.profile" (click)="openDeleteConfirm()">Delete</button>
@@ -59,7 +59,7 @@ import { UiNumberInputComponent } from '../../../components/ui-number-input/ui-n
                   {{ data.profile.is_terminated ? 'Terminated' : 'Active' }}
                 </span>
                 <span class="pill info">
-                  Attempts: {{ data.profile.attempts_taken }} / {{ data.profile.max_attempts }}
+                  Attempts: {{ data.profile.attempts_taken ?? 0 }} / {{ data.profile.max_attempts ?? 3 }}
                 </span>
                 <span class="pill" [class.ok]="data.profile.face_registered">
                   {{ data.profile.face_registered ? 'Face ID Registered' : 'Face ID Pending' }}
@@ -417,6 +417,8 @@ export class StudentProfileModalComponent implements OnChanges {
   onEscapeKey(): void {
     if (this.photoZoomOpen) {
       this.photoZoomOpen = false;
+    } else if (this.open && !this.confirmDeleteOpen && !this.confirmEvalOpen && !this.previewOpen) {
+      this.closed.emit();
     }
   }
 

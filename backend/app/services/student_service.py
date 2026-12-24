@@ -50,6 +50,23 @@ def get_tenant_default_max_attempts(db: Any, tenant_id: str) -> int:
     return int(val) if isinstance(val, int) and 1 <= val <= 20 else 3
 
 
+def apply_student_attempt_defaults(student: Dict[str, Any], default_max_attempts: int = 3) -> Dict[str, Any]:
+    """Ensure student response dicts always carry numeric attempts_taken and max_attempts."""
+    raw_taken = student.get("attempts_taken")
+    try:
+        student["attempts_taken"] = max(0, int(raw_taken)) if raw_taken is not None else 0
+    except (TypeError, ValueError):
+        student["attempts_taken"] = 0
+
+    raw_max = student.get("max_attempts")
+    try:
+        parsed_max = int(raw_max) if raw_max is not None else 0
+    except (TypeError, ValueError):
+        parsed_max = 0
+    student["max_attempts"] = parsed_max if parsed_max >= 1 else max(1, int(default_max_attempts or 3))
+    return student
+
+
 def ensure_unique_email_in_scope(
     db: Any,
     tenant_id: str,
@@ -315,6 +332,8 @@ def update_student_record(
         {"tenant_id": tenant_id, "username": username, "role": "student"},
         {"_id": 0, "password_hash": 0, "face_descriptor": 0, "face_descriptors": 0, "voice_embedding": 0},
     )
+    if updated:
+        apply_student_attempt_defaults(updated, get_tenant_default_max_attempts(db, tenant_id))
     return updated or {}
 
 
@@ -337,12 +356,12 @@ def _remove_student_upload_file(file_ref: Optional[str]) -> None:
 def _clear_student_exam_records(db: Any, tenant_id: str, username: str) -> None:
     """Remove all exam sessions, submissions, evaluations, logs, and media files for a student."""
     files_to_remove: List[str] = []
-    for col_name in ("submissions", "exam_recordings", "screen_recordings", "exam_sessions"):
+    for col_name in ("submissions", "exam_recordings", "screen_recordings", "exam_sessions", "proctoring_evidence"):
         coll = getattr(db, col_name, None)
         if coll is None:
             continue
         for doc in coll.find({"tenant_id": tenant_id, "username": username}, {"_id": 0}):
-            for fkey in ("video_file", "screen_file", "audio_file", "image_url"):
+            for fkey in ("video_file", "screen_file", "audio_file", "image_url", "camera_image_path"):
                 if isinstance(doc.get(fkey), str):
                     files_to_remove.append(doc[fkey])
 
@@ -353,6 +372,7 @@ def _clear_student_exam_records(db: Any, tenant_id: str, username: str) -> None:
         "exam_sessions",
         "live_exams",
         "proctoring_logs",
+        "proctoring_evidence",
         "submissions",
         "evaluations",
         "session_logs",
@@ -516,6 +536,7 @@ def get_student_full_profile(db: Any, tenant_id: str, username: str) -> Dict[str
         group_id=student.get("group_id"),
         student_doc=student,
     )
+    apply_student_attempt_defaults(student, int(effective.get("max_attempts") or get_tenant_default_max_attempts(db, tenant_id)))
     availability = get_question_availability_counts(
         db,
         tenant_id,

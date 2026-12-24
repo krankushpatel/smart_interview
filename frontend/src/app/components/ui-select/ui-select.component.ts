@@ -486,6 +486,23 @@ export class UiSelectComponent implements ControlValueAccessor, OnChanges, OnDes
       this.highlightedIndex = (this.highlightedIndex + delta + len) % len;
       return;
     }
+    if (event.key === ' ' || event.key === 'Spacebar') {
+      event.preventDefault();
+      if (!this.isOpen) {
+        this.updateMenuPosition();
+        this.isOpen = true;
+        this.highlightedIndex = Math.max(
+          0,
+          this.normalizedOptions.findIndex((o) => this.isSelected(o))
+        );
+      } else if (this.highlightedIndex >= 0) {
+        const chosen = this.normalizedOptions[this.highlightedIndex];
+        if (chosen) this.selectOption(chosen);
+      } else {
+        this.close();
+      }
+      return;
+    }
     if (event.key === 'Enter' && this.isOpen && this.highlightedIndex >= 0) {
       event.preventDefault();
       const chosen = this.normalizedOptions[this.highlightedIndex];

@@ -1,4 +1,4 @@
-import { Component, EventEmitter, Input, OnChanges, Output, SimpleChanges } from '@angular/core';
+import { Component, EventEmitter, HostListener, Input, OnChanges, Output, SimpleChanges } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 
@@ -8,7 +8,7 @@ import { FormsModule } from '@angular/forms';
   imports: [CommonModule, FormsModule],
   template: `
     <div class="modal-backdrop" *ngIf="open" (click)="!busy && cancelled.emit()">
-      <div class="modal-box" [class.has-head-divider]="showDangerIcon || requireCheckbox" (click)="$event.stopPropagation()">
+      <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="confirm-delete-modal-title" [class.has-head-divider]="showDangerIcon || requireCheckbox" (click)="$event.stopPropagation()">
         <div class="modal-head" *ngIf="showDangerIcon || requireCheckbox; else plainTitleTpl">
           <div class="head-title-wrap">
             <svg
@@ -30,12 +30,12 @@ import { FormsModule } from '@angular/forms';
               <line x1="10" x2="10" y1="11" y2="17"></line>
               <line x1="14" x2="14" y1="11" y2="17"></line>
             </svg>
-            <h3 class="head-title-neutral">{{ title }}</h3>
+            <h3 id="confirm-delete-modal-title" class="head-title-neutral">{{ title }}</h3>
           </div>
           <button type="button" class="close-x" [disabled]="busy" (click)="cancelled.emit()" aria-label="Close">&times;</button>
         </div>
         <ng-template #plainTitleTpl>
-          <h3 class="plain-title">{{ title }}</h3>
+          <h3 id="confirm-delete-modal-title" class="plain-title">{{ title }}</h3>
         </ng-template>
 
         <p class="msg" *ngIf="highlightText; else plainMsgTpl">
@@ -220,6 +220,13 @@ export class ConfirmDeleteModalComponent implements OnChanges {
 
   highlightCheckboxBox = false;
   private highlightTimer: ReturnType<typeof setTimeout> | null = null;
+
+  @HostListener('document:keydown.escape')
+  onEscapeKey(): void {
+    if (this.open && !this.busy) {
+      this.cancelled.emit();
+    }
+  }
 
   ngOnChanges(changes: SimpleChanges): void {
     if (changes['open'] && !this.open) {

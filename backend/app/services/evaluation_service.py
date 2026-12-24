@@ -29,6 +29,7 @@ from app.evaluation.scoring_engine import (
     SCORING_ENGINE_VERSION,
     align_summary_with_final_result,
     clamp_answer_words,
+    clean_summary_text,
     is_empty_answer,
     is_skipped_answer,
 )
@@ -837,6 +838,11 @@ def get_attempt_full_details(
     )
     if result and isinstance(result.get("questions"), list):
         result["questions"] = _sort_submissions(list(result["questions"]))
+    if result and isinstance(result.get("final_result"), dict) and result["final_result"].get("summary"):
+        result["final_result"] = {
+            **result["final_result"],
+            "summary": clean_summary_text(result["final_result"].get("summary")),
+        }
     recordings = list(
         db.exam_recordings.find(
             {"tenant_id": tenant_id, "username": username, "session_id": session_id},
@@ -908,7 +914,7 @@ def get_attempt_full_details(
         "status": str(session_doc.get("status") or "").strip().lower(),
         "attempt_number": session_doc.get("attempt_number"),
         "total_questions": overview_pack["summary"]["total_questions"],
-        "mode": str(session_doc.get("mode") or "").strip(),
+        "mode": str(session_doc.get("mode") or "web_portal").strip() or "web_portal",
         "termination_reason": str(session_doc.get("termination_reason") or "").strip(),
         "ended_reason": str(session_doc.get("ended_reason") or "").strip(),
         "started_at": session_doc.get("started_at"),

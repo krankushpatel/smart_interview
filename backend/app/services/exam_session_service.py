@@ -165,6 +165,11 @@ def start_exam_session(
         if isinstance(q, dict) and q.get("question_id") is not None
     ]
 
+    session_mode = (
+        str((sched.get("schedule") or {}).get("conferencing_provider") or "web_portal").strip()
+        or "web_portal"
+    )
+
     session_doc = {
         "tenant_id": tenant_id,
         "username": username,
@@ -173,6 +178,7 @@ def start_exam_session(
         "total_questions": total_questions,
         "assigned_questions": compact_assigned,
         "status": "started",
+        "mode": session_mode,
         "meeting_url": meeting_url,
         "meeting_id": meeting_id,
         "room_key": room_key,
@@ -193,7 +199,7 @@ def start_exam_session(
         "session_id": session_id,
         "is_live": True,
         "status": "active",
-        "mode": (sched.get("schedule") or {}).get("conferencing_provider", "web_portal"),
+        "mode": session_mode,
         "meeting_url": meeting_url,
         "meeting_id": meeting_id,
         "room_key": room_key,

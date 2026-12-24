@@ -1,4 +1,4 @@
-import { Component, EventEmitter, Input, OnChanges, Output, inject } from '@angular/core';
+import { Component, EventEmitter, HostListener, Input, OnChanges, Output, inject } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { AdminService, CategoryOption, DifficultyCounts, GroupRow, GroupSettings, QuestionAvailability } from '../../../services/admin.service';
@@ -12,10 +12,10 @@ import { UiNumberInputComponent } from '../../../components/ui-number-input/ui-n
   imports: [CommonModule, FormsModule, CategoryPickerComponent, QuestionLevelConfigComponent, UiNumberInputComponent],
   template: `
     <div class="modal-backdrop" *ngIf="open && group" (click)="closed.emit()">
-      <div class="modal-box" (click)="$event.stopPropagation()">
+      <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="group-settings-modal-title" (click)="$event.stopPropagation()">
         <div class="modal-head">
           <div>
-            <h3>Group Settings</h3>
+            <h3 id="group-settings-modal-title">Group Settings</h3>
             <span class="sub-hint">{{ hasCustomOverride ? 'Custom Group Override (applies only to this group)' : 'Using Organization Defaults' }}</span>
           </div>
           <span class="pill">{{ group.name }}</span>
@@ -130,6 +130,13 @@ export class GroupSettingsModalComponent implements OnChanges {
       this.settings.difficulty_counts || { Easy: 0, Medium: 0, Hard: 0 },
       this.availability
     );
+  }
+
+  @HostListener('document:keydown.escape')
+  onEscapeKey(): void {
+    if (this.open && this.group) {
+      this.closed.emit();
+    }
   }
 
   async ngOnChanges(): Promise<void> {

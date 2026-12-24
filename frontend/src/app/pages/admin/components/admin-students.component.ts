@@ -153,7 +153,7 @@ import { ResetFilterButtonComponent } from './reset-filter-button.component';
                 </span>
               </div>
               <span class="sub-line">
-                {{ s.email }} &middot; Group: None &middot; Attempts: {{ s.attempts_taken }}/{{ s.max_attempts }}
+                {{ s.email }} &middot; Group: None &middot; Attempts: {{ s.attempts_taken ?? 0 }} / {{ s.max_attempts ?? 3 }}
                 <ng-container *ngIf="s.schedule_summary?.has_schedule && s.schedule_summary?.start_time as st">
                   &middot; Slot: {{ st | date:'d MMM, h:mm a':'+0530' }} IST
                 </ng-container>
@@ -287,7 +287,7 @@ import { ResetFilterButtonComponent } from './reset-filter-button.component';
                     </span>
                   </div>
                   <span class="sub-line">
-                    {{ s.email }} &middot; Attempts: {{ s.attempts_taken }}/{{ s.max_attempts }}
+                    {{ s.email }} &middot; Attempts: {{ s.attempts_taken ?? 0 }} / {{ s.max_attempts ?? 3 }}
                     <ng-container *ngIf="s.schedule_summary?.has_schedule && s.schedule_summary?.start_time as st">
                       &middot; Slot: {{ st | date:'d MMM, h:mm a':'+0530' }} IST
                     </ng-container>

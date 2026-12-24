@@ -322,6 +322,34 @@ def get_final_recommendation_line(
     return f"Final recommendation: {rec_desc}"
 
 
+_BARE_PLACEHOLDER_RE = re.compile(r"^(?:none|n/?a|null)\.?$", re.IGNORECASE)
+
+
+def _normalize_summary_line(line: str, index: int) -> str:
+    cleaned = line.strip()
+    if not cleaned:
+        return ""
+    if _BARE_PLACEHOLDER_RE.match(cleaned):
+        if index == 1:
+            return "Strongest topic: None identified."
+        if index == 2:
+            return "Weakest topic: None identified."
+        return ""
+    return cleaned
+
+
+def clean_summary_text(summary_text: Optional[str]) -> Optional[str]:
+    """Strip or humanize bare placeholder lines (e.g. '\\nNone\\n') in summary text."""
+    if not summary_text or not isinstance(summary_text, str):
+        return summary_text
+    raw_lines = [line.strip() for line in summary_text.strip().split("\n") if line.strip()]
+    if not raw_lines:
+        return summary_text
+    cleaned = [_normalize_summary_line(line, idx) for idx, line in enumerate(raw_lines)]
+    cleaned = [line for line in cleaned if line]
+    return "\n".join(cleaned) if cleaned else summary_text
+
+
 def render_overall_summary(
     fields: Any,
     average_score: Optional[float] = None,
@@ -331,11 +359,11 @@ def render_overall_summary(
     """Render 4 standardized lines from structured AI summary fields."""
     if not isinstance(fields, dict):
         return None
-    line1 = sanitize_pronouns(_summary_line(fields.get("overall_depth")))
-    line2 = sanitize_pronouns(_summary_line(fields.get("strongest_topic"), 200))
-    line3 = sanitize_pronouns(_summary_line(fields.get("weakest_topic"), 200))
+    line1 = _normalize_summary_line(sanitize_pronouns(_summary_line(fields.get("overall_depth"))), 0)
+    line2 = _normalize_summary_line(sanitize_pronouns(_summary_line(fields.get("strongest_topic"), 200)), 1)
+    line3 = _normalize_summary_line(sanitize_pronouns(_summary_line(fields.get("weakest_topic"), 200)), 2)
     line4 = get_final_recommendation_line(average_score, grade, decision)
-    return "\n".join([line1, line2, line3, line4])
+    return "\n".join([ln for ln in (line1, line2, line3, line4) if ln])
 
 
 def align_summary_with_final_result(
@@ -350,7 +378,13 @@ def align_summary_with_final_result(
     raw_lines = [line.strip() for line in summary_text.strip().split("\n") if line.strip()]
     if not raw_lines:
         return summary_text
-    lines = [sanitize_pronouns(line) for line in raw_lines]
+    lines = [
+        _normalize_summary_line(sanitize_pronouns(line), idx)
+        for idx, line in enumerate(raw_lines)
+    ]
+    lines = [line for line in lines if line]
+    if not lines:
+        return summary_text
     rec_line = get_final_recommendation_line(adjusted_score, grade, decision)
     if len(lines) >= 4:
         lines[3] = rec_line

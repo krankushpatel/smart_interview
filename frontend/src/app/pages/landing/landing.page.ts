@@ -1,4 +1,4 @@
-import { Component, inject } from '@angular/core';
+import { Component, HostListener, inject } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { HttpClient } from '@angular/common/http';
@@ -35,6 +35,13 @@ export class LandingPage {
   closeDemoModal(): void {
     if (this.demoSubmitting) return;
     this.showDemoModal = false;
+  }
+
+  @HostListener('document:keydown.escape')
+  onEscapeKey(): void {
+    if (this.showDemoModal && !this.demoSubmitting) {
+      this.closeDemoModal();
+    }
   }
 
   private isValidEmailFormat(email: string): boolean {

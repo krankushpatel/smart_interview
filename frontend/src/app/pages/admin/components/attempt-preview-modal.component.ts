@@ -1,4 +1,4 @@
-import { Component, EventEmitter, Input, OnChanges, Output, inject } from '@angular/core';
+import { Component, EventEmitter, HostListener, Input, OnChanges, Output, inject } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { AdminService } from '../../../services/admin.service';
 import { AuthService } from '../../../services/auth.service';
@@ -13,9 +13,9 @@ import { environment } from '../../../../environments/environment';
   imports: [CommonModule, VideoModalComponent],
   template: `
     <div class="modal-backdrop" *ngIf="open" (click)="closed.emit()">
-      <div class="modal-box" (click)="$event.stopPropagation()">
+      <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="attempt-preview-modal-title" (click)="$event.stopPropagation()">
         <div class="modal-head">
-          <h3>Preview: Attempt {{ attemptNumber }}</h3>
+          <h3 id="attempt-preview-modal-title">Preview: Attempt {{ attemptNumber }}</h3>
           <div class="head-actions">
             <button
               type="button"
@@ -159,6 +159,9 @@ import { environment } from '../../../../environments/environment';
 
               <div class="sub-sec" *ngIf="details.evidence?.length">
                 <strong>Violation Snapshots ({{ details.evidence.length }})</strong>
+                <div class="muted" style="margin: 4px 0 8px; font-size: 12px;" *ngIf="(details.proctoring?.length || 0) > details.evidence.length">
+                  Showing {{ details.evidence.length }} image snapshot(s) out of {{ details.proctoring?.length }} proctor alert(s) (audio alerts like voice mismatch / multiple speakers do not capture camera images).
+                </div>
                 <div class="ev-grid">
                   <div class="ev-card" *ngFor="let ev of details.evidence">
                     <div class="ev-title">{{ formatEventLabel(ev.event_name || 'Alert') }}</div>
@@ -269,6 +272,15 @@ export class AttemptPreviewModalComponent implements OnChanges {
   videoDurationSec = 0;
   lightboxUrl = '';
   sections = { eval: true, answers: true, media: true, proctor: true };
+
+  @HostListener('document:keydown.escape')
+  onEscapeKey(): void {
+    if (this.lightboxUrl) {
+      this.lightboxUrl = '';
+    } else if (this.open && !this.videoUrl) {
+      this.closed.emit();
+    }
+  }
 
   async ngOnChanges(): Promise<void> {
     if (this.open && this.username && this.sessionId) {

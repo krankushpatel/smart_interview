@@ -118,7 +118,7 @@ export class SuperAdminPage implements OnInit, OnDestroy {
   activeTab: 'overview' | 'company' | 'settings' = 'overview';
   sidebarOpen = false;
   demoRequests: DemoRequestRow[] = [];
-  demoFilterTab: 'new_request' | 'contacted' | 'rejected' | 'all' = 'new_request';
+  demoFilterTab: 'new_request' | 'contacted' | 'rejected' | 'archived' | 'all' = 'new_request';
   tenants: TenantRow[] = [];
   publicConfig: any = null;
   botSummary: BotSummary = {
@@ -434,6 +434,10 @@ export class SuperAdminPage implements OnInit, OnDestroy {
     return this.demoRequests.filter((r) => this.normalizeDemoStatus(r.status) === 'rejected').length;
   }
 
+  get archivedDemoRequestsCount(): number {
+    return this.demoRequests.filter((r) => this.normalizeDemoStatus(r.status) === 'archived').length;
+  }
+
   get filteredDemoRequests(): DemoRequestRow[] {
     switch (this.demoFilterTab) {
       case 'new_request':
@@ -442,6 +446,8 @@ export class SuperAdminPage implements OnInit, OnDestroy {
         return this.demoRequests.filter((r) => this.normalizeDemoStatus(r.status) === 'contacted');
       case 'rejected':
         return this.demoRequests.filter((r) => this.normalizeDemoStatus(r.status) === 'rejected');
+      case 'archived':
+        return this.demoRequests.filter((r) => this.normalizeDemoStatus(r.status) === 'archived');
       case 'all':
       default:
         return this.demoRequests;
@@ -456,6 +462,8 @@ export class SuperAdminPage implements OnInit, OnDestroy {
         return 'Accepted';
       case 'rejected':
         return 'Rejected';
+      case 'archived':
+        return 'Archived';
       default:
         return status || 'New Request';
     }
@@ -1681,7 +1689,35 @@ export class SuperAdminPage implements OnInit, OnDestroy {
     }
   }
 
+  get isPublicBaseUrlInvalid(): boolean {
+    const val = String(this.platformSettings?.public_base_url ?? '').trim();
+    if (!val) return false;
+    try {
+      const u = new URL(val);
+      return u.protocol !== 'http:' && u.protocol !== 'https:';
+    } catch {
+      return true;
+    }
+  }
+
+  get isWaitTimeoutInvalid(): boolean {
+    const raw = this.platformSettings?.bot_candidate_wait_timeout_sec;
+    if (raw === '' || raw === null || raw === undefined) return false;
+    const num = Number(raw);
+    return !Number.isFinite(num) || num < 10 || num > 1800;
+  }
+
   async saveSettings(): Promise<void> {
+    if (this.isPublicBaseUrlInvalid) {
+      this.settingsErr = 'Public Base URL must be a valid http:// or https:// URL.';
+      this.settingsMsg = '';
+      return;
+    }
+    if (this.isWaitTimeoutInvalid) {
+      this.settingsErr = 'Student Join Wait Timeout must be between 10 and 1800 seconds.';
+      this.settingsMsg = '';
+      return;
+    }
     this.savingSettings = true;
     this.settingsMsg = '';
     this.settingsErr = '';

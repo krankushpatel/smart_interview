@@ -53,11 +53,14 @@ from app.services.question_service import (
     save_question_image,
     update_question_record,
 )
+from app.services.spreadsheet_utils import ALLOWED_SPREADSHEET_EXTENSIONS
 from app.services.student_service import (
+    apply_student_attempt_defaults,
     bulk_import_students_records,
     create_student_record,
     delete_student_record,
     get_student_full_profile,
+    get_tenant_default_max_attempts,
     update_student_record,
 )
 from app.services.template_service import get_template_path
@@ -416,12 +419,16 @@ def _compute_grade_breakdown(db: Any, tid: str, attempt: Any = "latest") -> Dict
             max_attempt = cand_max
         cand_attempts_by_user[uname] = raw_items
 
-    # "latest" means the highest cohort attempt (max_attempt), so candidates who haven't taken Attempt max_attempt yet are excluded until they take it.
-    effective_target = max_attempt if target_attempt is None else target_attempt
+    # "latest" selects each candidate's own most recent attempt so earlier-attempt candidates are never omitted.
     selected_records: List[tuple[str, int, Optional[Dict[str, Any]], Optional[Dict[str, Any]]]] = []
-    if effective_target >= 1:
+    if target_attempt is None:
         for uname, raw_items in cand_attempts_by_user.items():
-            matched_for_n = [it for it in raw_items if it["effective_attempt"] == effective_target]
+            if raw_items:
+                chosen = raw_items[-1]
+                selected_records.append((uname, int(chosen["effective_attempt"]), chosen["sess"], chosen["ev"]))
+    elif target_attempt >= 1:
+        for uname, raw_items in cand_attempts_by_user.items():
+            matched_for_n = [it for it in raw_items if it["effective_attempt"] == target_attempt]
             if matched_for_n:
                 chosen = matched_for_n[-1]
                 selected_records.append((uname, int(chosen["effective_attempt"]), chosen["sess"], chosen["ev"]))
@@ -877,6 +884,9 @@ def list_students(admin: dict = Depends(require_admin)):
             {"_id": 0, "password_hash": 0, "face_descriptor": 0, "face_descriptors": 0, "voice_embedding": 0},
         ).sort("created_at", -1)
     )
+    default_max = get_tenant_default_max_attempts(db, tid)
+    for stu in students:
+        apply_student_attempt_defaults(stu, default_max)
     tt_col = getattr(db, "timetables", None)
     if tt_col is not None and students:
         tt_rows = list(tt_col.find({"tenant_id": tid}, {"_id": 0}))
@@ -1327,11 +1337,24 @@ async def _save_and_dispatch_timetable_target(
 @router.post("/timetable")
 async def save_timetable(body: TimetablePayload, admin: dict = Depends(require_admin)):
     db = get_db()
+    tid = admin["tenant_id"]
+    target_id = body.target_id.strip()
+    if not target_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Target ID is required.")
+    if target_id != "global":
+        clean_group_id = target_id[6:].strip() if target_id.startswith("group:") else target_id
+        student_exists = db.users.find_one({"tenant_id": tid, "username": target_id, "role": "student"}, {"_id": 1})
+        group_exists = db.groups.find_one({"tenant_id": tid, "group_id": clean_group_id}, {"_id": 1}) if hasattr(db, "groups") else None
+        if not student_exists and not group_exists:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Target student or group not found in your organization.",
+            )
     res = await _save_and_dispatch_timetable_target(
         db=db,
-        tid=admin["tenant_id"],
+        tid=tid,
         admin=admin,
-        target_id=body.target_id.strip(),
+        target_id=target_id,
         start_time=body.start_time,
         end_time=body.end_time,
         topics=body.topics,
@@ -1620,6 +1643,22 @@ def download_bulk_template(
     )
 
 
+def _validate_bulk_upload(filename: Optional[str], raw_bytes: bytes) -> str:
+    clean_name = (filename or "").strip()
+    lower = clean_name.lower()
+    if not any(lower.endswith(ext) for ext in ALLOWED_SPREADSHEET_EXTENSIONS):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Unsupported file type. Please upload a .csv or .xlsx file.",
+        )
+    if not raw_bytes or not raw_bytes.strip():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Uploaded file is empty.",
+        )
+    return clean_name
+
+
 @router.post("/bulk-import/students")
 async def bulk_import_students(
     file: UploadFile = File(...),
@@ -1628,17 +1667,21 @@ async def bulk_import_students(
     admin: dict = Depends(require_admin),
 ):
     raw_bytes = await file.read()
+    safe_filename = _validate_bulk_upload(file.filename, raw_bytes)
     db = get_db()
     tid = admin["tenant_id"]
-    res = await asyncio.to_thread(
-        bulk_import_students_records,
-        db=db,
-        tenant_id=tid,
-        raw_bytes=raw_bytes,
-        filename=file.filename or "students.csv",
-        group_id=group_id.strip() if group_id else None,
-        include_created=send_email,
-    )
+    try:
+        res = await asyncio.to_thread(
+            bulk_import_students_records,
+            db=db,
+            tenant_id=tid,
+            raw_bytes=raw_bytes,
+            filename=safe_filename,
+            group_id=group_id.strip() if group_id else None,
+            include_created=send_email,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
 
     created_students = res.pop("created_students", [])
     emails_sent = 0
@@ -1681,12 +1724,16 @@ async def bulk_import_questions(
     admin: dict = Depends(require_admin),
 ):
     raw_bytes = await file.read()
+    safe_filename = _validate_bulk_upload(file.filename, raw_bytes)
     db = get_db()
-    return await asyncio.to_thread(
-        bulk_import_questions_records,
-        db=db,
-        tenant_id=admin["tenant_id"],
-        raw_bytes=raw_bytes,
-        filename=file.filename or "questions.csv",
-        group_id=group_id.strip() if group_id else None,
-    )
+    try:
+        return await asyncio.to_thread(
+            bulk_import_questions_records,
+            db=db,
+            tenant_id=admin["tenant_id"],
+            raw_bytes=raw_bytes,
+            filename=safe_filename,
+            group_id=group_id.strip() if group_id else None,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))

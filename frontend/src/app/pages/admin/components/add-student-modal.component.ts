@@ -1,4 +1,4 @@
-import { Component, EventEmitter, Input, OnChanges, Output, inject } from '@angular/core';
+import { Component, ElementRef, EventEmitter, HostListener, Input, OnChanges, Output, ViewChild, inject } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { AdminService } from '../../../services/admin.service';
@@ -10,9 +10,9 @@ import { BulkDropzoneComponent } from '../../../components/ui-file-picker/bulk-d
   imports: [CommonModule, FormsModule, BulkDropzoneComponent],
   template: `
     <div class="modal-backdrop" *ngIf="open" (click)="close()">
-      <div class="modal-box" (click)="$event.stopPropagation()">
+      <div class="modal-box" #modalBox role="dialog" aria-modal="true" aria-labelledby="add-student-modal-title" (click)="$event.stopPropagation()" (keydown.tab)="onTrapTab($event)">
         <div class="modal-head">
-          <h3>{{ groupName ? 'Add Student to Group' : 'Add Student' }}</h3>
+          <h3 id="add-student-modal-title">{{ groupName ? 'Add Student to Group' : 'Add Student' }}</h3>
           <span class="context-pill">{{ groupName ? 'Group: ' + groupName : 'Individual (Group: None)' }}</span>
         </div>
 
@@ -32,7 +32,7 @@ import { BulkDropzoneComponent } from '../../../components/ui-file-picker/bulk-d
           </p>
           <div class="field">
             <label>Student Name *</label>
-            <input type="text" [(ngModel)]="name" placeholder="e.g. Ram Sharma" (keyup.enter)="submit()" />
+            <input #nameInput type="text" [(ngModel)]="name" placeholder="e.g. Ram Sharma" (keyup.enter)="submit()" />
           </div>
           <div class="field">
             <label>Student Email *</label>
@@ -126,6 +126,9 @@ export class AddStudentModalComponent implements OnChanges {
   @Output() closed = new EventEmitter<void>();
   @Output() created = new EventEmitter<void>();
 
+  @ViewChild('modalBox') modalBox?: ElementRef<HTMLElement>;
+  @ViewChild('nameInput') nameInput?: ElementRef<HTMLInputElement>;
+  private previousFocus: HTMLElement | null = null;
   private adminService = inject(AdminService);
 
   mode: 'individual' | 'bulk' = 'individual';
@@ -144,6 +147,9 @@ export class AddStudentModalComponent implements OnChanges {
 
   ngOnChanges(): void {
     if (this.open) {
+      if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
+        this.previousFocus = document.activeElement;
+      }
       this.mode = 'individual';
       this.name = '';
       this.email = '';
@@ -154,6 +160,30 @@ export class AddStudentModalComponent implements OnChanges {
       this.copied = false;
       this.bulkFile = null;
       this.bulkResult = null;
+      setTimeout(() => this.nameInput?.nativeElement?.focus(), 0);
+    } else if (this.previousFocus) {
+      const target = this.previousFocus;
+      this.previousFocus = null;
+      setTimeout(() => target.focus(), 0);
+    }
+  }
+
+  onTrapTab(event: Event): void {
+    const kb = event as KeyboardEvent;
+    const box = this.modalBox?.nativeElement;
+    if (!box) return;
+    const focusables = Array.from(
+      box.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')
+    ).filter((el) => el.offsetParent !== null);
+    if (!focusables.length) return;
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    if (kb.shiftKey && document.activeElement === first) {
+      kb.preventDefault();
+      last.focus();
+    } else if (!kb.shiftKey && document.activeElement === last) {
+      kb.preventDefault();
+      first.focus();
     }
   }
 
@@ -217,6 +247,13 @@ export class AddStudentModalComponent implements OnChanges {
     navigator.clipboard?.writeText(text);
     this.copied = true;
     setTimeout(() => (this.copied = false), 2000);
+  }
+
+  @HostListener('document:keydown.escape')
+  onEscapeKey(): void {
+    if (this.open) {
+      this.close();
+    }
   }
 
   close(): void {

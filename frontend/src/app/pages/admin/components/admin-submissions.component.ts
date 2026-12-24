@@ -101,10 +101,10 @@ export interface AttemptSubmissionItem {
     </div>
 
     <div class="modal-backdrop" *ngIf="selected as att" (click)="selected = null">
-      <div class="modal-box" (click)="$event.stopPropagation()" role="dialog" aria-modal="true">
+      <div class="modal-box" (click)="$event.stopPropagation()" role="dialog" aria-modal="true" aria-labelledby="submission-details-modal-title">
         <div class="modal-head">
           <div class="modal-title-row">
-            <h3>Submission Details</h3>
+            <h3 id="submission-details-modal-title">Submission Details</h3>
             <span class="attempt-pill-top">Attempt {{ att.attempt_number }}</span>
             <span class="terminated-pill-top" *ngIf="isAttemptTerminated(att)">Terminated</span>
             <span class="badge muted" *ngIf="!isAttemptTerminated(att) && att.status === 'abandoned'">Abandoned</span>

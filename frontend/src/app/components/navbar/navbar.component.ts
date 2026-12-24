@@ -12,7 +12,7 @@ import { AuthService } from '../../services/auth.service';
   template: `
     <header class="global-navbar">
       <div class="nav-row">
-        <a class="nav-brand" [routerLink]="brandLink" (click)="menuOpen = false">
+        <a class="nav-brand" [routerLink]="brandLink" (click)="onBrandClick()">
           <img [src]="brand.logoPath" [alt]="brand.appName" class="nav-logo" />
           <span class="nav-title">{{ brand.appName }}</span>
         </a>
@@ -267,6 +267,13 @@ export class NavbarComponent {
       return this.auth.getHomeRoute();
     }
     return '/';
+  }
+
+  onBrandClick(): void {
+    this.menuOpen = false;
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
   }
 
   async logout(): Promise<void> {

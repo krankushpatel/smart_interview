@@ -126,7 +126,7 @@
       </svg>
     </button>
 
-    <div class="error-box" *ngIf="errorMessage">
+    <div class="error-box" *ngIf="errorMessage" role="alert" aria-live="polite">
       {{ errorMessage }}
     </div>
   </div>

@@ -473,7 +473,7 @@
       </div>
       <div class="card control-card">
         <h3>Manage Everything in One Place</h3>
-        <p>Manage your, interview settings, time limits, evaluation criteria and display preferences from one convenient dashboard.</p>
+        <p>Manage your interview settings, time limits, evaluation criteria and display preferences from one convenient dashboard.</p>
       </div>
     </div>
   </section>
@@ -492,10 +492,10 @@
 
   <!-- Book a Demo Modal -->
   <div class="demo-backdrop" *ngIf="showDemoModal" (click)="closeDemoModal()">
-    <div class="demo-modal" (click)="$event.stopPropagation()">
+    <div class="demo-modal" role="dialog" aria-modal="true" aria-labelledby="demo-modal-title" (click)="$event.stopPropagation()">
       <div class="demo-modal-header">
         <div>
-          <h3>Book a Demo</h3>
+          <h3 id="demo-modal-title">Book a Demo</h3>
           <p>Tell us about your hiring or assessment needs. We will contact you within 48 hours.</p>
         </div>
         <button type="button" class="close-btn" (click)="closeDemoModal()" [disabled]="demoSubmitting" aria-label="Close">&times;</button>

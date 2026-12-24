@@ -187,12 +187,12 @@ interface GradeBarItem {
 
     <!-- Category Students Popup -->
     <div class="bucket-modal-backdrop" *ngIf="activeBucketModal as modal" (click)="closeBucketModal()">
-      <div class="bucket-modal-box" (click)="$event.stopPropagation()" role="dialog" aria-modal="true">
+      <div class="bucket-modal-box" (click)="$event.stopPropagation()" role="dialog" aria-modal="true" aria-labelledby="bucket-modal-title">
         <div class="bucket-modal-head">
           <div class="bucket-modal-title-wrap">
             <span class="bucket-modal-dot" [style.background]="modal.barColor"></span>
             <div>
-              <h3>{{ modal.label }}</h3>
+              <h3 id="bucket-modal-title">{{ modal.label }}</h3>
               <span class="bucket-modal-sub">
                 {{ modal.range }} &middot; {{ attemptSubtitle }} &middot; {{ modal.count }} student{{ modal.count === 1 ? '' : 's' }}
               </span>

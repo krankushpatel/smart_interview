@@ -1,4 +1,4 @@
-import { Component, EventEmitter, Input, OnChanges, Output, inject } from '@angular/core';
+import { Component, EventEmitter, HostListener, Input, OnChanges, Output, inject } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { AdminService, GroupRow, StudentRow } from '../../../services/admin.service';
@@ -10,13 +10,13 @@ import { UiSelectComponent, UiSelectOption } from '../../../components/ui-select
   imports: [CommonModule, FormsModule, UiSelectComponent],
   template: `
     <div class="modal-backdrop" *ngIf="open && student" (click)="closed.emit()">
-      <div class="modal-box" (click)="$event.stopPropagation()">
+      <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="edit-student-modal-title" (click)="$event.stopPropagation()">
         <div class="modal-head">
-          <h3>Edit Student</h3>
+          <h3 id="edit-student-modal-title">Edit Student</h3>
           <span class="badge" [class.ok]="student.face_registered">{{ student.face_registered ? 'Face ID Registered' : 'Face ID Pending' }}</span>
         </div>
 
-        <div class="meta-line">Username: <code>{{ student.username }}</code> &middot; Attempts: {{ student.attempts_taken }}/{{ student.max_attempts }}</div>
+        <div class="meta-line">Username: <code>{{ student.username }}</code> &middot; Attempts: {{ student.attempts_taken ?? 0 }} / {{ student.max_attempts ?? 3 }}</div>
 
         <div class="field"><label>Full Name</label><input type="text" [(ngModel)]="name" /></div>
         <div class="field"><label>Email</label><input type="email" [(ngModel)]="email" /></div>
@@ -76,6 +76,13 @@ export class EditStudentModalComponent implements OnChanges {
   resetFaceId = false;
   saving = false;
   err = '';
+
+  @HostListener('document:keydown.escape')
+  onEscapeKey(): void {
+    if (this.open && this.student) {
+      this.closed.emit();
+    }
+  }
 
   ngOnChanges(): void {
     if (this.open && this.student) {

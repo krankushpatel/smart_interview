@@ -109,11 +109,26 @@
   background: var(--bg-secondary);
 }
 
+:host-context([data-theme='dark']) .hero-preview-frame {
+  border-color: rgba(96, 165, 250, 0.35);
+  box-shadow:
+    0 20px 48px rgba(0, 0, 0, 0.45),
+    0 0 0 1px rgba(59, 130, 246, 0.18),
+    0 0 36px rgba(59, 130, 246, 0.14);
+  background: #0f172a;
+}
+
 .hero-preview-img {
   display: block;
   width: 100%;
   max-width: 100%;
   height: auto;
+  opacity: 1;
+  transition: filter 0.2s ease;
+}
+
+:host-context([data-theme='dark']) .hero-preview-img {
+  filter: brightness(1.08) contrast(1.05);
 }
 
 .section {

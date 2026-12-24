@@ -60,9 +60,14 @@ async def login(body: LoginRequest, request: Request, response: Response):
                 detail="Too many failed login attempts. Try again in a few minutes.",
             )
 
-    # 2. Verify credentials within tenant
+    # 2. Verify credentials within tenant (offload CPU-bound bcrypt so event loop stays responsive)
     user = db.users.find_one({"tenant_id": body.tenant_id, "username": body.username})
-    if not user or not verify_password(body.password, user.get("password_hash", "")):
+    password_ok = (
+        await asyncio.to_thread(verify_password, body.password, user.get("password_hash", ""))
+        if user
+        else False
+    )
+    if not user or not password_ok:
         db.login_attempts.update_one(
             {"tenant_id": body.tenant_id, "username": body.username},
             {

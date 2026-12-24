@@ -1,4 +1,4 @@
-import { Component, ElementRef, EventEmitter, Input, NgZone, OnChanges, OnDestroy, Output, SimpleChanges, ViewChild, inject } from '@angular/core';
+import { Component, ElementRef, EventEmitter, HostListener, Input, NgZone, OnChanges, OnDestroy, Output, SimpleChanges, ViewChild, inject } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { Subscription } from 'rxjs';
@@ -14,10 +14,10 @@ import { environment } from '../../../../environments/environment';
   imports: [CommonModule, FormsModule],
   template: `
     <div class="modal-backdrop" *ngIf="open && exam" (click)="closeModal()">
-      <div class="modal-box" (click)="$event.stopPropagation()">
+      <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="live-view-modal-title" (click)="$event.stopPropagation()">
         <div class="modal-head">
           <div>
-            <h3>Live Proctoring: {{ exam.student_name || exam.username }}</h3>
+            <h3 id="live-view-modal-title">Live Proctoring: {{ exam.student_name || exam.username }}</h3>
             <span class="sub-line">
               &#64;{{ exam.username }} &middot; Mode: {{ formatMode(exam.mode) }} &middot;
               Question {{ exam.question_index || 1 }} / {{ exam.total_questions || 10 }} &middot;
@@ -217,6 +217,13 @@ export class LiveViewModalComponent implements OnChanges, OnDestroy {
 
   ngOnDestroy(): void {
     this.teardownStreams();
+  }
+
+  @HostListener('document:keydown.escape')
+  onEscapeKey(): void {
+    if (this.open && this.exam) {
+      this.closeModal();
+    }
   }
 
   closeModal(): void {

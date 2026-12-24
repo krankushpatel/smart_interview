@@ -1,4 +1,4 @@
-import { Component, ElementRef, EventEmitter, Input, OnChanges, Output, SimpleChanges, ViewChild } from '@angular/core';
+import { Component, ElementRef, EventEmitter, HostListener, Input, OnChanges, Output, SimpleChanges, ViewChild } from '@angular/core';
 import { CommonModule } from '@angular/common';
 
 export function formatMediaDuration(seconds?: number | null): string {
@@ -18,10 +18,10 @@ export function formatMediaDuration(seconds?: number | null): string {
   imports: [CommonModule],
   template: `
     <div class="modal-backdrop" *ngIf="open && videoUrl" (click)="closed.emit()">
-      <div class="modal-box" (click)="$event.stopPropagation()">
+      <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="video-modal-title" (click)="$event.stopPropagation()">
         <div class="modal-head">
           <div class="title-wrap">
-            <h3>{{ title || 'Recording Playback' }}</h3>
+            <h3 id="video-modal-title">{{ title || 'Recording Playback' }}</h3>
             <span class="dur-badge" *ngIf="effectiveDuration > 0">
               Length: {{ formatDuration(effectiveDuration) }}
             </span>
@@ -99,6 +99,13 @@ export class VideoModalComponent implements OnChanges {
       return this.mediaDuration;
     }
     return this.durationSec > 0 ? this.durationSec : 0;
+  }
+
+  @HostListener('document:keydown.escape')
+  onEscapeKey(): void {
+    if (this.open && this.videoUrl) {
+      this.closed.emit();
+    }
   }
 
   ngOnChanges(changes: SimpleChanges): void {
