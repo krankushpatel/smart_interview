@@ -115,10 +115,23 @@ import { UiNumberInputComponent } from '../../../components/ui-number-input/ui-n
 
           <!-- Preferred Categories & Difficulty Distribution -->
           <div class="section-card">
-            <div class="sec-head">
-              <h5>Question Topics &amp; Classification</h5>
-              <span class="pill info" *ngIf="hasQuestionOverride">Custom Student Override</span>
-            </div>
+            <button
+              type="button"
+              class="sec-accordion-btn"
+              [class.open]="topicsSectionOpen"
+              [attr.aria-expanded]="topicsSectionOpen"
+              (click)="topicsSectionOpen = !topicsSectionOpen"
+            >
+              <span class="sec-acc-left">
+                <span class="sec-acc-title">Question Topics &amp; Classification</span>
+                <span class="pill info" *ngIf="hasQuestionOverride || hasTimerOverride">Custom Student Override</span>
+                <span class="pill muted-pill" *ngIf="!topicsSectionOpen">
+                  {{ selectedCatsList.length ? selectedCatsList.length + ' topic' + (selectedCatsList.length === 1 ? '' : 's') : 'All topics' }} &middot; {{ studentTotalQuestions }} Qs &middot; {{ studentQuestionTimerSec }}s
+                </span>
+              </span>
+              <span class="sec-acc-chevron" aria-hidden="true">{{ topicsSectionOpen ? '▾' : '▸' }}</span>
+            </button>
+            <div class="sec-accordion-body" *ngIf="topicsSectionOpen">
             <app-category-picker
               style="display: block; margin-bottom: 10px;"
               [options]="categoryOptions"
@@ -184,6 +197,7 @@ import { UiNumberInputComponent } from '../../../components/ui-number-input/ui-n
               >
                 {{ savingCats ? 'Saving...' : 'Save Topics & Levels' }}
               </button>
+            </div>
             </div>
           </div>
 
@@ -344,6 +358,11 @@ import { UiNumberInputComponent } from '../../../components/ui-number-input/ui-n
     .ac-hint { font-size: 0.72rem; color: var(--text-muted); }
     .section-card { padding: 14px 16px; border-radius: 12px; background: var(--bg-primary); border: 1px solid var(--border-color); margin-bottom: 12px; h5 { margin: 0 0 10px; font-size: 0.95rem; } }
     .sec-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 10px; h5 { margin: 0; } }
+    .sec-accordion-btn { width: 100%; display: flex; justify-content: space-between; align-items: center; gap: 10px; background: transparent; border: none; padding: 0; color: inherit; cursor: pointer; text-align: left; &.open { margin-bottom: 12px; padding-bottom: 10px; border-bottom: 1px solid var(--border-color); } }
+    .sec-acc-left { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+    .sec-acc-title { font-size: 0.95rem; font-weight: 700; color: var(--text-primary); }
+    .sec-acc-chevron { font-size: 0.95rem; color: var(--text-secondary); flex-shrink: 0; }
+    .pill.muted-pill { background: var(--bg-secondary); color: var(--text-secondary); border: 1px solid var(--border-color); }
     .chips { display: flex; flex-wrap: wrap; gap: 8px; }
     .chip { padding: 5px 12px; border-radius: 999px; border: 1px solid var(--border-color); background: var(--bg-secondary); color: var(--text-secondary); font-size: 0.82rem; font-weight: 600; cursor: pointer; &.selected { background: var(--accent); color: #fff; border-color: var(--accent); } }
     .sched-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px; font-size: 0.86rem; color: var(--text-secondary); }
@@ -397,6 +416,7 @@ export class StudentProfileModalComponent implements OnChanges {
   studentDifficultyCounts: DifficultyCounts = { Easy: 0, Medium: 0, Hard: 0 };
   hasQuestionOverride = false;
   hasTimerOverride = false;
+  topicsSectionOpen = false;
   availability: QuestionAvailability | null = null;
   loadingAvailability = false;
   catSaveMsg = '';
@@ -474,6 +494,7 @@ export class StudentProfileModalComponent implements OnChanges {
       };
       this.hasQuestionOverride = Boolean(eff?.has_student_question_override);
       this.hasTimerOverride = Boolean(eff?.has_student_timer_override);
+      this.topicsSectionOpen = this.hasQuestionOverride || this.hasTimerOverride;
       this.availability = this.data.question_availability || null;
     } catch (e: any) {
       this.err = e?.error?.detail || 'Could not load student profile.';

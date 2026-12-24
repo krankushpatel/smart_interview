@@ -38,10 +38,11 @@ export interface AttemptSubmissionItem {
   template: `
     <div class="panel">
       <div class="panel-top">
-        <input class="search-input" type="text" [(ngModel)]="search" placeholder="Search by student, attempt, question, or answer..." />
+        <input class="search-input" type="text" [(ngModel)]="search" (ngModelChange)="onFilterChange()" placeholder="Search by student, attempt, question, or answer..." />
         <app-ui-select
           class="filter-select"
           [(ngModel)]="filterStudent"
+          (ngModelChange)="onFilterChange()"
           [options]="studentOptions"
           [prefixOptions]="studentPrefixOptions"
           placeholder="All Students"
@@ -49,6 +50,7 @@ export interface AttemptSubmissionItem {
         <app-ui-select
           class="filter-select"
           [(ngModel)]="filterAttempt"
+          (ngModelChange)="onFilterChange()"
           [options]="attemptOptions"
           [prefixOptions]="attemptPrefixOptions"
           placeholder="All Attempts"
@@ -67,10 +69,45 @@ export interface AttemptSubmissionItem {
         ></app-reset-filter-button>
       </div>
 
+      <div class="pagination-bar" *ngIf="filtered.length > 0">
+        <span class="page-summary">
+          Showing <strong>{{ rangeStart }}-{{ rangeEnd }}</strong> of <strong>{{ filtered.length }}</strong> submissions
+        </span>
+        <div class="page-controls">
+          <label class="page-size-wrap">
+            <span>Per page:</span>
+            <app-ui-select
+              class="page-size-select"
+              [compact]="true"
+              [options]="pageSizeOptions"
+              [ngModel]="pageSize"
+              (ngModelChange)="onPageSizeChange($event)"
+              ariaLabel="Submissions per page"
+            ></app-ui-select>
+          </label>
+          <div class="page-btns" *ngIf="totalPages > 1">
+            <button type="button" class="btn-sm" [disabled]="safePage <= 1" (click)="goToPage(safePage - 1)">Prev</button>
+            <ng-container *ngFor="let p of pageButtons">
+              <span class="page-ellipsis" *ngIf="p === -1">...</span>
+              <button
+                *ngIf="p !== -1"
+                type="button"
+                class="btn-sm"
+                [class.primary]="p === safePage"
+                (click)="goToPage(p)"
+              >
+                {{ p }}
+              </button>
+            </ng-container>
+            <button type="button" class="btn-sm" [disabled]="safePage >= totalPages" (click)="goToPage(safePage + 1)">Next</button>
+          </div>
+        </div>
+      </div>
+
       <div class="list-grid" *ngIf="filtered.length > 0">
         <div
           class="item-card"
-          *ngFor="let s of filtered; trackBy: trackByAttempt"
+          *ngFor="let s of paginatedFiltered; trackBy: trackByAttempt"
           [class.is-highlighted]="isCardHighlighted(s)"
           [attr.data-attempt-key]="getAttemptKey(s)"
           (click)="onCardClick(s)"
@@ -96,6 +133,16 @@ export interface AttemptSubmissionItem {
             <small class="meta">Score: <strong>{{ formatScorePercent(s.score) }}</strong> &middot; {{ s.submitted_at | date:'medium' }}</small>
           </div>
           <button type="button" class="btn-sm" (click)="$event.stopPropagation(); onCardClick(s)">View</button>
+        </div>
+      </div>
+
+      <div class="pagination-bar bottom" *ngIf="filtered.length > 0 && totalPages > 1">
+        <span class="page-summary">
+          Page <strong>{{ safePage }}</strong> of <strong>{{ totalPages }}</strong>
+        </span>
+        <div class="page-btns">
+          <button type="button" class="btn-sm" [disabled]="safePage <= 1" (click)="goToPage(safePage - 1)">Prev</button>
+          <button type="button" class="btn-sm" [disabled]="safePage >= totalPages" (click)="goToPage(safePage + 1)">Next</button>
         </div>
       </div>
     </div>
@@ -271,6 +318,12 @@ export interface AttemptSubmissionItem {
     }
     .btn-xs { padding: 3px 9px; border: 1px solid var(--border-color); border-radius: 6px; font-size: 0.74rem; font-weight: 600; cursor: pointer; &.primary { background: var(--accent); color: #fff; border-color: var(--accent); } }
     .btn-primary { padding: 9px 18px; border: none; border-radius: 8px; background: var(--accent); color: #fff; font-weight: 600; cursor: pointer; }
+    .pagination-bar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 12px; padding-bottom: 10px; border-bottom: 1px solid var(--border-color); font-size: 0.85rem; color: var(--text-secondary); &.bottom { margin-bottom: 0; margin-top: 12px; padding-bottom: 0; padding-top: 10px; border-bottom: none; border-top: 1px solid var(--border-color); } }
+    .page-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
+    .page-size-wrap { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; }
+    .page-size-select { width: 76px; }
+    .page-btns { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+    .page-ellipsis { padding: 0 4px; color: var(--text-muted); }
     .empty-state { padding: 26px; text-align: center; color: var(--text-muted); border: 1px dashed var(--border-color); border-radius: 10px; }
     .empty-msg { margin: 0; }
     .empty-reset-btn { margin-top: 12px; }
@@ -339,6 +392,9 @@ export class AdminSubmissionsComponent implements OnChanges {
   videoUrl = '';
   previewOpen = false;
   previewTarget: AttemptSubmissionItem | null = null;
+  readonly pageSizeOptions: number[] = [25, 50, 100];
+  pageSize = 25;
+  currentPage = 1;
   downloadingReport = false;
 
   ngOnChanges(changes: SimpleChanges): void {
@@ -393,6 +449,10 @@ export class AdminSubmissionsComponent implements OnChanges {
     }
 
     this.resetFilters();
+    const idx = this.filtered.findIndex((a) => this.getAttemptKey(a) === this.getAttemptKey(match));
+    if (idx >= 0) {
+      this.currentPage = Math.floor(idx / this.pageSize) + 1;
+    }
     const key = this.getAttemptKey(match);
     this.highlightedAttemptKey = key;
     setTimeout(() => {
@@ -563,6 +623,60 @@ export class AdminSubmissionsComponent implements OnChanges {
     this.search = '';
     this.filterStudent = '';
     this.filterAttempt = '';
+    this.currentPage = 1;
+  }
+
+  onFilterChange(): void {
+    this.currentPage = 1;
+  }
+
+  onPageSizeChange(size: any): void {
+    const n = Number(size);
+    if (Number.isFinite(n) && n > 0) {
+      this.pageSize = n;
+      this.currentPage = 1;
+    }
+  }
+
+  goToPage(page: number): void {
+    this.currentPage = Math.min(Math.max(1, page), this.totalPages);
+  }
+
+  get totalPages(): number {
+    return Math.max(1, Math.ceil(this.filtered.length / this.pageSize));
+  }
+
+  get safePage(): number {
+    return Math.min(Math.max(1, this.currentPage), this.totalPages);
+  }
+
+  get rangeStart(): number {
+    return (this.safePage - 1) * this.pageSize + 1;
+  }
+
+  get rangeEnd(): number {
+    return Math.min(this.safePage * this.pageSize, this.filtered.length);
+  }
+
+  get paginatedFiltered(): AttemptSubmissionItem[] {
+    const start = (this.safePage - 1) * this.pageSize;
+    return this.filtered.slice(start, start + this.pageSize);
+  }
+
+  get pageButtons(): number[] {
+    const total = this.totalPages;
+    const cur = this.safePage;
+    if (total <= 7) {
+      return Array.from({ length: total }, (_, i) => i + 1);
+    }
+    const pages: number[] = [1];
+    if (cur > 3) pages.push(-1);
+    for (let p = Math.max(2, cur - 1); p <= Math.min(total - 1, cur + 1); p++) {
+      pages.push(p);
+    }
+    if (cur < total - 2) pages.push(-1);
+    pages.push(total);
+    return pages;
   }
 
   get filtered(): AttemptSubmissionItem[] {
