@@ -889,6 +889,64 @@ class TestStudentSelfSchedulingAndEvaluations(unittest.TestCase):
         live_row = self.db.live_exams.find_one({"tenant_id": self.tid, "username": "alice"})
         self.assertIn("docker", str((live_row or {}).get("bot_error") or "").lower())
 
+    def test_admin_scheduled_expired_slot_marks_missed_unless_attended(self) -> None:
+        now_utc = datetime(2026, 12, 24, 13, 0, tzinfo=timezone.utc)
+        sched_map = {
+            "stu_missed": {
+                "target_id": "stu_missed",
+                "booked_by": "admin",
+                "slot_status": "active",
+                "is_active": True,
+                "conferencing_provider": "google_meet",
+                "start_time": "2026-12-24T10:00:00+00:00",
+                "end_time": "2026-12-24T11:00:00+00:00",
+            },
+            "stu_done": {
+                "target_id": "stu_done",
+                "booked_by": "admin",
+                "slot_status": "active",
+                "is_active": True,
+                "conferencing_provider": "zoom",
+                "start_time": "2026-12-24T10:00:00+00:00",
+                "end_time": "2026-12-24T11:00:00+00:00",
+            },
+            "stu_future": {
+                "target_id": "stu_future",
+                "booked_by": "admin",
+                "slot_status": "active",
+                "is_active": True,
+                "conferencing_provider": "web_portal",
+                "start_time": "2026-12-24T14:00:00+00:00",
+                "end_time": "2026-12-24T15:00:00+00:00",
+            },
+        }
+        missed_summary = admin_routes._summarize_student_schedule(
+            {"username": "stu_missed", "group_id": None},
+            sched_map,
+            "admin",
+            now_utc,
+            [],
+        )
+        self.assertEqual(missed_summary["slot_status"], "missed")
+
+        done_summary = admin_routes._summarize_student_schedule(
+            {"username": "stu_done", "group_id": None, "attempts_taken": 1},
+            sched_map,
+            "admin",
+            now_utc,
+            [{"status": "completed", "started_at": "2026-12-24T10:15:00+00:00"}],
+        )
+        self.assertEqual(done_summary["slot_status"], "completed")
+
+        future_summary = admin_routes._summarize_student_schedule(
+            {"username": "stu_future", "group_id": None},
+            sched_map,
+            "admin",
+            now_utc,
+            [],
+        )
+        self.assertEqual(future_summary["slot_status"], "active")
+
 
 if __name__ == "__main__":
     unittest.main()

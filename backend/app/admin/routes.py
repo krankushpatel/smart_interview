@@ -4,7 +4,7 @@ import csv
 import io
 import math
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional
 
@@ -807,11 +807,37 @@ def _parse_iso_dt_safe(raw: Any) -> Optional[datetime]:
         return None
 
 
+def _has_session_in_window(
+    user_sessions: List[dict],
+    start_dt: Optional[datetime],
+    end_dt: Optional[datetime],
+    *,
+    finished_only: bool = False,
+) -> bool:
+    """Return True if a non-refunded exam session occurred within the scheduled slot window."""
+    allowed_statuses = ("completed", "terminated", "ended") if finished_only else ("completed", "terminated", "started", "ended")
+    low = (start_dt - timedelta(minutes=15)) if start_dt is not None else None
+    high = (end_dt + timedelta(minutes=15)) if end_dt is not None else None
+    for sess in user_sessions:
+        if sess.get("attempt_refunded"):
+            continue
+        status_val = str(sess.get("status") or "").strip().lower()
+        if status_val not in allowed_statuses:
+            continue
+        ts = _parse_iso_dt_safe(sess.get("started_at") or sess.get("ended_at"))
+        if ts is None:
+            continue
+        if (low is None or ts >= low) and (high is None or ts <= high):
+            return True
+    return False
+
+
 def _summarize_student_schedule(
     stu: dict,
     sched_by_target: Dict[str, dict],
     selection_mode: str,
     now_utc: datetime,
+    user_sessions: Optional[List[dict]] = None,
 ) -> dict:
     uname = str(stu.get("username") or "").strip()
     gid = str(stu.get("group_id") or "").strip()
@@ -831,13 +857,28 @@ def _summarize_student_schedule(
         }
     st = str(doc.get("slot_status") or "active").strip().lower()
     booked_by = str(doc.get("booked_by") or "admin").strip().lower()
+    start_dt = _parse_iso_dt_safe(doc.get("start_time"))
     end_dt = _parse_iso_dt_safe(doc.get("end_time"))
-    if st == "active" and booked_by == "student" and end_dt is not None and now_utc > end_dt:
-        st = "missed"
+    attempts_taken = int(stu.get("attempts_taken") or 0)
+    sessions_list = user_sessions or []
+    if st == "consumed":
+        consumed_sid = str(doc.get("consumed_by_session_id") or "").strip()
+        st = "completed" if (consumed_sid and consumed_sid != "admin_reset") else "no_timetable"
+    elif st == "ended":
+        st = "completed"
     elif st == "active" and not doc.get("is_active", True):
         st = "inactive"
+    elif st == "active" and booked_by != "student" and attempts_taken > 0 and _has_session_in_window(
+        sessions_list, start_dt, end_dt, finished_only=True
+    ):
+        st = "completed"
+    elif st == "active" and end_dt is not None and now_utc > end_dt:
+        if booked_by == "student":
+            st = "missed"
+        else:
+            st = "completed" if _has_session_in_window(sessions_list, start_dt, end_dt) else "missed"
     return {
-        "has_schedule": st != "consumed",
+        "has_schedule": st not in ("no_timetable", "consumed"),
         "slot_status": st,
         "booked_by": booked_by,
         "conferencing_provider": str(doc.get("conferencing_provider") or "web_portal"),
@@ -864,11 +905,24 @@ def list_students(admin: dict = Depends(require_admin)):
     if tt_col is not None and students:
         tt_rows = list(tt_col.find({"tenant_id": tid}, {"_id": 0}))
         sched_by_target = {str(r.get("target_id") or "").strip(): r for r in tt_rows if r.get("target_id")}
+        sessions_by_user: Dict[str, List[dict]] = {}
+        sess_col = getattr(db, "exam_sessions", None)
+        if sess_col is not None and tt_rows:
+            for sdoc in sess_col.find(
+                {"tenant_id": tid},
+                {"_id": 0, "username": 1, "status": 1, "started_at": 1, "ended_at": 1, "attempt_refunded": 1},
+            ):
+                suname = str(sdoc.get("username") or "").strip()
+                if suname and not sdoc.get("attempt_refunded"):
+                    sessions_by_user.setdefault(suname, []).append(sdoc)
         org_settings = get_org_exam_settings(db, tid)
         sel_mode = str(org_settings.get("schedule_selection_mode") or "admin").strip().lower()
         now_utc = datetime.now(timezone.utc)
         for stu in students:
-            stu["schedule_summary"] = _summarize_student_schedule(stu, sched_by_target, sel_mode, now_utc)
+            uname = str(stu.get("username") or "").strip()
+            stu["schedule_summary"] = _summarize_student_schedule(
+                stu, sched_by_target, sel_mode, now_utc, sessions_by_user.get(uname, [])
+            )
     return {"success": True, "tenant_id": tid, "students": students}
 
 

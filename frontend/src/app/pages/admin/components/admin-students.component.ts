@@ -12,6 +12,7 @@ import { ScheduleModalComponent } from './schedule-modal.component';
 import { QuestionModalComponent } from './question-modal.component';
 import { AdminQuestionsComponent } from './admin-questions.component';
 import { ResetFilterButtonComponent } from './reset-filter-button.component';
+import { UiSelectComponent, UiSelectOption } from '../../../components/ui-select/ui-select.component';
 
 @Component({
   selector: 'app-admin-students',
@@ -29,6 +30,7 @@ import { ResetFilterButtonComponent } from './reset-filter-button.component';
     QuestionModalComponent,
     AdminQuestionsComponent,
     ResetFilterButtonComponent,
+    UiSelectComponent,
   ],
   template: `
     <div class="panel">
@@ -59,6 +61,15 @@ import { ResetFilterButtonComponent } from './reset-filter-button.component';
               &times;
             </button>
           </div>
+          <app-ui-select
+            class="filter-select"
+            [(ngModel)]="filterSchedule"
+            [options]="scheduleFilterOptions"
+            [prefixOptions]="scheduleFilterPrefixOptions"
+            placeholder="All Students"
+            ariaLabel="Filter individual students by schedule status"
+          ></app-ui-select>
+          <app-reset-filter-button *ngIf="hasActiveIndividualFilters" (resetClicked)="resetIndividualFilters()"></app-reset-filter-button>
           <button type="button" class="btn-primary" (click)="openAddStudent(null, null)">+ Add Student</button>
         </div>
 
@@ -123,14 +134,25 @@ import { ResetFilterButtonComponent } from './reset-filter-button.component';
 
         <div *ngIf="filteredIndividual.length === 0" class="empty-state">
           <p class="empty-msg">
-            {{ search.trim() ? 'No individual students match your search.' : 'No individual students found in this organization.' }}
+            {{ hasActiveIndividualFilters ? 'No individual students match your filters.' : 'No individual students found in this organization.' }}
           </p>
           <app-reset-filter-button
-            *ngIf="search.trim()"
-            label="Clear Search"
+            *ngIf="hasActiveIndividualFilters"
             class="empty-reset-btn"
-            (resetClicked)="search = ''"
+            (resetClicked)="resetIndividualFilters()"
           ></app-reset-filter-button>
+        </div>
+
+        <div class="select-all-row" *ngIf="filteredIndividual.length > 0">
+          <label class="select-all-label">
+            <input
+              type="checkbox"
+              [checked]="isAllIndividualSelected"
+              [indeterminate]="isSomeIndividualSelected"
+              (change)="toggleSelectAllIndividual()"
+            />
+            <span>Select All ({{ filteredIndividual.length }})</span>
+          </label>
         </div>
 
         <div class="list-grid" *ngIf="filteredIndividual.length > 0">
@@ -145,8 +167,7 @@ import { ResetFilterButtonComponent } from './reset-filter-button.component';
                 <span class="pill danger" *ngIf="s.is_terminated">Terminated</span>
                 <span
                   class="pill"
-                  [class.ok]="s.schedule_summary?.has_schedule && s.schedule_summary?.slot_status === 'active'"
-                  [class.danger]="s.schedule_summary?.slot_status === 'missed'"
+                  [ngClass]="getScheduleBadgeClass(ss)"
                   *ngIf="s.schedule_summary as ss"
                 >
                   {{ formatStudentScheduleBadge(ss) }}
@@ -154,9 +175,6 @@ import { ResetFilterButtonComponent } from './reset-filter-button.component';
               </div>
               <span class="sub-line">
                 {{ s.email }} &middot; Group: None &middot; Attempts: {{ s.attempts_taken ?? 0 }} / {{ s.max_attempts ?? 3 }}
-                <ng-container *ngIf="s.schedule_summary?.has_schedule && s.schedule_summary?.start_time as st">
-                  &middot; Slot: {{ st | date:'d MMM, h:mm a':'+0530' }} IST
-                </ng-container>
               </span>
             </div>
             <div class="item-actions" (click)="$event.stopPropagation()">
@@ -268,10 +286,39 @@ import { ResetFilterButtonComponent } from './reset-filter-button.component';
           </div>
 
           <ng-container *ngIf="groupDetailTab === 'students'">
-            <div *ngIf="groupMembers.length === 0" class="empty-state">No students in this group yet.</div>
+            <div class="panel-top" *ngIf="groupMembers.length > 0">
+              <div class="search-wrap">
+                <input class="search-input" type="text" [(ngModel)]="groupStudentSearch" placeholder="Search group students by name, username, or email..." />
+                <button
+                  type="button"
+                  class="search-clear-btn"
+                  *ngIf="groupStudentSearch.trim()"
+                  (click)="groupStudentSearch = ''"
+                  title="Clear search"
+                  aria-label="Clear group student search"
+                >
+                  &times;
+                </button>
+              </div>
+              <app-ui-select
+                class="filter-select"
+                [(ngModel)]="groupFilterSchedule"
+                [options]="scheduleFilterOptions"
+                [prefixOptions]="scheduleFilterPrefixOptions"
+                placeholder="All Students"
+                ariaLabel="Filter group students by schedule status"
+              ></app-ui-select>
+              <app-reset-filter-button *ngIf="hasActiveGroupMemberFilters" (resetClicked)="resetGroupMemberFilters()"></app-reset-filter-button>
+            </div>
 
-            <div class="list-grid" *ngIf="groupMembers.length > 0">
-              <div class="item-card group-row" *ngFor="let s of groupMembers" (click)="openProfile(s.username)">
+            <div *ngIf="groupMembers.length === 0" class="empty-state">No students in this group yet.</div>
+            <div *ngIf="groupMembers.length > 0 && filteredGroupMembers.length === 0" class="empty-state">
+              <p class="empty-msg">No students in this group match your filters.</p>
+              <app-reset-filter-button class="empty-reset-btn" (resetClicked)="resetGroupMemberFilters()"></app-reset-filter-button>
+            </div>
+
+            <div class="list-grid" *ngIf="filteredGroupMembers.length > 0">
+              <div class="item-card group-row" *ngFor="let s of filteredGroupMembers" (click)="openProfile(s.username)">
                 <div class="item-main">
                   <div class="title-row">
                     <strong>{{ s.name }}</strong>
@@ -279,8 +326,7 @@ import { ResetFilterButtonComponent } from './reset-filter-button.component';
                     <span class="pill danger" *ngIf="s.is_terminated">Terminated</span>
                     <span
                       class="pill"
-                      [class.ok]="s.schedule_summary?.has_schedule && s.schedule_summary?.slot_status === 'active'"
-                      [class.danger]="s.schedule_summary?.slot_status === 'missed'"
+                      [ngClass]="getScheduleBadgeClass(ss)"
                       *ngIf="s.schedule_summary as ss"
                     >
                       {{ formatStudentScheduleBadge(ss) }}
@@ -288,9 +334,6 @@ import { ResetFilterButtonComponent } from './reset-filter-button.component';
                   </div>
                   <span class="sub-line">
                     {{ s.email }} &middot; Attempts: {{ s.attempts_taken ?? 0 }} / {{ s.max_attempts ?? 3 }}
-                    <ng-container *ngIf="s.schedule_summary?.has_schedule && s.schedule_summary?.start_time as st">
-                      &middot; Slot: {{ st | date:'d MMM, h:mm a':'+0530' }} IST
-                    </ng-container>
                   </span>
                 </div>
                 <div class="item-actions" (click)="$event.stopPropagation()">
@@ -413,7 +456,8 @@ import { ResetFilterButtonComponent } from './reset-filter-button.component';
       &.active { background: var(--accent); color: #fff; border-color: var(--accent); }
     }
     .panel-top { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 14px; }
-    .search-wrap { position: relative; flex: 1; min-width: 200px; display: flex; align-items: center; }
+    .search-wrap { position: relative; flex: 1.5; min-width: 200px; display: flex; align-items: center; }
+    .filter-select { flex: 1; min-width: 180px; max-width: 240px; }
     .search-input { width: 100%; padding: 9px 34px 9px 12px; border-radius: 8px; border: 1px solid var(--border-color); background: var(--bg-primary); color: var(--text-primary); }
     .search-clear-btn {
       position: absolute;
@@ -546,6 +590,19 @@ import { ResetFilterButtonComponent } from './reset-filter-button.component';
     .group-header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-bottom: 14px; padding-bottom: 12px; border-bottom: 1px solid var(--border-color); }
     .group-title { flex: 1; min-width: 180px; h3 { margin: 0 0 2px; } }
     .list-grid { display: grid; gap: 10px; }
+    .select-all-row { display: flex; align-items: center; padding: 4px 14px 10px; }
+    .select-all-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 9px;
+      cursor: pointer;
+      user-select: none;
+      font-size: 0.86rem;
+      font-weight: 600;
+      color: var(--text-secondary);
+      &:hover { color: var(--text-primary); }
+      input { cursor: pointer; }
+    }
     .item-card { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; padding: 14px; border-radius: 10px; background: var(--bg-primary); border: 1px solid var(--border-color); &.group-row { cursor: pointer; transition: border-color 0.15s; &:hover { border-color: var(--accent); } } }
     .sel-check { display: flex; align-items: center; cursor: pointer; }
     .item-main { flex: 1; min-width: 220px; &.clickable { cursor: pointer; } }
@@ -554,7 +611,7 @@ import { ResetFilterButtonComponent } from './reset-filter-button.component';
     .topic-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
     .topic-chip { font-size: 0.74rem; padding: 2px 8px; border-radius: 999px; background: var(--bg-secondary); border: 1px solid var(--border-color); color: var(--text-secondary); }
     .match-chip { font-size: 0.74rem; font-weight: 600; padding: 3px 9px; border-radius: 999px; background: rgba(59,130,246,0.14); border: 1px solid rgba(59,130,246,0.35); color: var(--accent); cursor: pointer; }
-    .pill { font-size: 0.74rem; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: rgba(245,158,11,0.14); color: #f59e0b; &.ok { background: rgba(16,185,129,0.14); color: #10b981; } &.info { background: rgba(59,130,246,0.14); color: var(--accent); } &.danger { background: rgba(239,68,68,0.14); color: var(--danger); } }
+    .pill { font-size: 0.74rem; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: rgba(245,158,11,0.14); color: #f59e0b; &.ok { background: rgba(16,185,129,0.14); color: #10b981; } &.info { background: rgba(59,130,246,0.14); color: var(--accent); } &.danger { background: rgba(239,68,68,0.14); color: var(--danger); } &.muted { background: var(--bg-secondary); border: 1px solid var(--border-color); color: var(--text-secondary); } }
     .item-actions { display: flex; flex-wrap: wrap; gap: 8px; }
     .btn-primary {
       padding: 10px 18px;
@@ -627,7 +684,17 @@ export class AdminStudentsComponent implements OnInit, OnChanges {
   subTab: 'individual' | 'groups' = 'individual';
   groupDetailTab: 'students' | 'questions' = 'students';
   search = '';
+  filterSchedule = '';
   groupSearch = '';
+  groupStudentSearch = '';
+  groupFilterSchedule = '';
+  readonly scheduleFilterPrefixOptions: UiSelectOption[] = [{ value: '', label: 'All Students' }];
+  readonly scheduleFilterOptions: UiSelectOption[] = [
+    { value: 'scheduled', label: 'Scheduled', dotColor: '#10b981' },
+    { value: 'completed', label: 'Interview Completed', dotColor: '#3b82f6' },
+    { value: 'missed', label: 'Interview Missed', dotColor: '#ef4444' },
+    { value: 'no_slot', label: 'No Slot', dotColor: '#94a3b8' },
+  ];
   groups: GroupRow[] = [];
   selectedGroup: GroupRow | null = null;
   selectedUsernames = new Set<string>();
@@ -691,6 +758,17 @@ export class AdminStudentsComponent implements OnInit, OnChanges {
       this.subTab = changes['initialSubTab'].currentValue;
       this.selectedGroup = null;
     }
+    if (changes['students']) {
+      const activeIndividual = new Set(this.individualStudents.map((s) => s.username));
+      for (const uname of Array.from(this.selectedUsernames)) {
+        if (!activeIndividual.has(uname)) {
+          this.selectedUsernames.delete(uname);
+        }
+      }
+      if (this.selectedUsernames.size === 0) {
+        this.assignMenuOpen = false;
+      }
+    }
   }
 
   async loadGroups(): Promise<void> {
@@ -713,6 +791,8 @@ export class AdminStudentsComponent implements OnInit, OnChanges {
   openGroupDetail(group: GroupRow, tab: 'students' | 'questions' = 'students'): void {
     this.selectedGroup = group;
     this.groupDetailTab = tab;
+    this.groupStudentSearch = '';
+    this.groupFilterSchedule = '';
   }
 
   getGroupQuestionCount(groupId: string): number {
@@ -727,15 +807,58 @@ export class AdminStudentsComponent implements OnInit, OnChanges {
     return this.students.filter((s) => !s.group_id);
   }
 
+  get hasActiveIndividualFilters(): boolean {
+    return Boolean(this.search.trim() || this.filterSchedule);
+  }
+
+  resetIndividualFilters(): void {
+    this.search = '';
+    this.filterSchedule = '';
+  }
+
+  get hasActiveGroupMemberFilters(): boolean {
+    return Boolean(this.groupStudentSearch.trim() || this.groupFilterSchedule);
+  }
+
+  resetGroupMemberFilters(): void {
+    this.groupStudentSearch = '';
+    this.groupFilterSchedule = '';
+  }
+
+  private matchesScheduleFilter(s: StudentRow, filterVal: string): boolean {
+    if (!filterVal) return true;
+    const st = String(s.schedule_summary?.slot_status || 'no_timetable').toLowerCase();
+    if (filterVal === 'no_slot') return st === 'no_timetable';
+    if (filterVal === 'missed') return st === 'missed';
+    if (filterVal === 'completed') return st === 'completed' || st === 'ended' || st === 'consumed';
+    if (filterVal === 'scheduled') return st === 'active';
+    return true;
+  }
+
   get filteredIndividual(): StudentRow[] {
     const q = this.search.trim().toLowerCase();
-    if (!q) return this.individualStudents;
-    return this.individualStudents.filter(
-      (s) =>
+    return this.individualStudents.filter((s) => {
+      if (!this.matchesScheduleFilter(s, this.filterSchedule)) return false;
+      if (!q) return true;
+      return (
         s.username.toLowerCase().includes(q) ||
         s.name.toLowerCase().includes(q) ||
         s.email.toLowerCase().includes(q)
-    );
+      );
+    });
+  }
+
+  get filteredGroupMembers(): StudentRow[] {
+    const q = this.groupStudentSearch.trim().toLowerCase();
+    return this.groupMembers.filter((s) => {
+      if (!this.matchesScheduleFilter(s, this.groupFilterSchedule)) return false;
+      if (!q) return true;
+      return (
+        s.username.toLowerCase().includes(q) ||
+        s.name.toLowerCase().includes(q) ||
+        s.email.toLowerCase().includes(q)
+      );
+    });
   }
 
   get filteredGroups(): GroupRow[] {
@@ -782,6 +905,33 @@ export class AdminStudentsComponent implements OnInit, OnChanges {
     if (this.assignMenuOpen) {
       this.assignGroupQuery = '';
       setTimeout(() => this.assignSearchInput?.nativeElement?.focus(), 0);
+    }
+  }
+
+  get isAllIndividualSelected(): boolean {
+    const visible = this.filteredIndividual;
+    return visible.length > 0 && visible.every((s) => this.selectedUsernames.has(s.username));
+  }
+
+  get isSomeIndividualSelected(): boolean {
+    const visible = this.filteredIndividual;
+    return visible.some((s) => this.selectedUsernames.has(s.username)) && !this.isAllIndividualSelected;
+  }
+
+  toggleSelectAllIndividual(): void {
+    const visible = this.filteredIndividual;
+    if (!visible.length) return;
+    if (this.isAllIndividualSelected) {
+      for (const s of visible) {
+        this.selectedUsernames.delete(s.username);
+      }
+      if (this.selectedUsernames.size === 0) {
+        this.assignMenuOpen = false;
+      }
+    } else {
+      for (const s of visible) {
+        this.selectedUsernames.add(s.username);
+      }
     }
   }
 
@@ -882,8 +1032,17 @@ export class AdminStudentsComponent implements OnInit, OnChanges {
     this.showEditModal = true;
   }
 
+  getScheduleBadgeClass(ss?: StudentRow['schedule_summary']): string {
+    if (!ss) return '';
+    const st = String(ss.slot_status || '').toLowerCase();
+    if (st === 'missed') return 'danger';
+    if (st === 'completed' || st === 'ended' || st === 'consumed') return 'info';
+    if (ss.has_schedule && st === 'active') return 'ok';
+    return '';
+  }
+
   formatStudentScheduleBadge(ss?: StudentRow['schedule_summary']): string {
-    if (!ss || ss.slot_status === 'no_timetable' || ss.slot_status === 'consumed') return 'No Slot';
+    if (!ss || ss.slot_status === 'no_timetable') return 'No Slot';
     const modeMap: Record<string, string> = {
       web_portal: 'Web Portal',
       zoom: 'Zoom',
@@ -891,7 +1050,10 @@ export class AdminStudentsComponent implements OnInit, OnChanges {
       teams: 'Teams',
     };
     const m = modeMap[ss.conferencing_provider || 'web_portal'] || 'Web Portal';
-    if (ss.slot_status === 'missed') return `${m} · Missed`;
+    if (ss.slot_status === 'missed') return `${m} · Interview Missed`;
+    if (ss.slot_status === 'completed' || ss.slot_status === 'ended' || ss.slot_status === 'consumed') {
+      return `${m} · Interview Completed`;
+    }
     if (ss.slot_status === 'inactive') return `${m} · Inactive`;
     return `${m} · ${ss.booked_by === 'student' ? 'Self-Booked' : 'Scheduled'}`;
   }

@@ -678,10 +678,9 @@ export class StudentProfileModalComponent implements OnChanges {
 
   formatSlotStatus(st?: string, isActive?: boolean): string {
     const clean = String(st || '').toLowerCase();
-    if (clean === 'missed') return 'Missed';
-    if (clean === 'consumed') return 'Completed / Consumed';
+    if (clean === 'missed') return 'Interview Missed';
+    if (clean === 'completed' || clean === 'consumed' || clean === 'ended') return 'Interview Completed';
     if (clean === 'upcoming') return 'Upcoming';
-    if (clean === 'ended') return 'Window Ended';
     if (clean === 'inactive' || isActive === false) return 'Inactive';
     return 'Active';
   }
