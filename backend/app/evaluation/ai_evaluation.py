@@ -619,6 +619,7 @@ PENALTY_WEIGHTS = {
     "app_switcher_detected": 4,
     "face_mismatch": 5,
     "no_face_detected": 2,
+    "looking_away": 2,
     "screenshot_attempt": 4,
     "multiple_screens_detected": 5,
 }
@@ -634,6 +635,7 @@ PER_TYPE_PENALTY_CAPS = {
     "app_switcher_detected": 12,
     "face_mismatch": 15,
     "no_face_detected": 8,
+    "looking_away": 8,
     "screenshot_attempt": 12,
     "multiple_screens_detected": 15,
 }

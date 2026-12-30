@@ -479,6 +479,7 @@ export class PdfGeneratorService {
       'multiple_speakers_detected': 'Multiple Speakers / Voices detected',
       'voice_mismatch': 'Different Speaker (Voice Mismatch) detected',
       'no_face_detected': 'Face Missing from Screen',
+      'looking_away': 'Looking Away / Head Turned detected',
       'face_mismatch': 'Identity Mismatch detected',
       'eye_contact_violation': 'Eye Contact Violation detected',
       'tab_switch': 'Tab Switch detected',

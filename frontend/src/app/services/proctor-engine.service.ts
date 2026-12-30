@@ -17,6 +17,7 @@ export function formatProctorEventLabel(ev?: string): string {
     face_mismatch: 'Face Identity Mismatch',
     multiple_faces_detected: 'Multiple Faces Detected',
     no_face_detected: 'No Face Visible',
+    looking_away: 'Looking Away / Head Turned',
     screen_share_stopped: 'Screen Sharing Stopped',
     multiple_screens_detected: 'External / Second Screen Detected',
     tab_switch: 'Tab / Window Switch Detected',
@@ -403,7 +404,9 @@ export class ProctorEngineService {
   private startPeriodicChecks(): void {
     let consecutiveNoFace = 0;
     let consecutiveFaceMismatch = 0;
+    let consecutiveLookingAway = 0;
     let lastFaceAlertAt = 0;
+    let lastLookingAwayAt = 0;
     let tickCount = 0;
     let verifyDue = true;
     let checkBusy = false;
@@ -434,6 +437,7 @@ export class ProctorEngineService {
         if (info.faceCount === 0) {
           consecutiveNoFace++;
           consecutiveFaceMismatch = 0;
+          consecutiveLookingAway = 0;
           if (consecutiveNoFace >= 2) {
             consecutiveNoFace = 0;
             this.reportViolation('no_face_detected', 'Candidate face not visible in camera', true);
@@ -441,9 +445,29 @@ export class ProctorEngineService {
         } else if (info.faceCount > 1) {
           consecutiveNoFace = 0;
           consecutiveFaceMismatch = 0;
+          consecutiveLookingAway = 0;
           this.reportViolation('multiple_faces_detected', `${info.faceCount} faces detected in camera`, true);
         } else {
           consecutiveNoFace = 0;
+          // Looking-away / head-turn check via 68-point facial landmarks (requires 2 consecutive ticks)
+          if (info.landmarks) {
+            const awayDir = this.estimateLookingAway(info.landmarks);
+            if (awayDir) {
+              consecutiveLookingAway++;
+              const canWarn = Date.now() - lastLookingAwayAt >= 20000;
+              if (consecutiveLookingAway >= 2 && canWarn) {
+                consecutiveLookingAway = 0;
+                lastLookingAwayAt = Date.now();
+                this.reportViolation(
+                  'looking_away',
+                  `Candidate looking away from screen (${awayDir})`,
+                  true
+                );
+              }
+            } else {
+              consecutiveLookingAway = 0;
+            }
+          }
           if (verifyDue && info.descriptor) {
             verifyDue = false;
             if (consecutiveFaceMismatch === 0) {
@@ -509,6 +533,50 @@ export class ProctorEngineService {
         checkBusy = false;
       }
     }, 5000);
+  }
+
+  /**
+   * Estimates sustained head-turn / looking-away direction from face-api.js 68-point landmarks.
+   * Returns a direction label ('left' | 'right' | 'down' | 'up') or null when facing the screen.
+   */
+  private estimateLookingAway(landmarks: any): string | null {
+    try {
+      const leftEye: Array<{ x: number; y: number }> = landmarks?.getLeftEye?.() || [];
+      const rightEye: Array<{ x: number; y: number }> = landmarks?.getRightEye?.() || [];
+      const nose: Array<{ x: number; y: number }> = landmarks?.getNose?.() || [];
+      const jaw: Array<{ x: number; y: number }> = landmarks?.getJawOutline?.() || [];
+      if (!leftEye.length || !rightEye.length || nose.length < 4 || jaw.length < 17) {
+        return null;
+      }
+
+      const avg = (pts: Array<{ x: number; y: number }>) => ({
+        x: pts.reduce((s, p) => s + p.x, 0) / pts.length,
+        y: pts.reduce((s, p) => s + p.y, 0) / pts.length,
+      });
+
+      const lCenter = avg(leftEye);
+      const rCenter = avg(rightEye);
+      const eyeMidX = (lCenter.x + rCenter.x) / 2;
+      const eyeMidY = (lCenter.y + rCenter.y) / 2;
+      const eyeDist = Math.hypot(rCenter.x - lCenter.x, rCenter.y - lCenter.y);
+      if (eyeDist < 12) return null;
+
+      const noseTip = nose[3];
+      const yawRatio = (noseTip.x - eyeMidX) / eyeDist;
+      const leftJawDist = Math.abs(noseTip.x - jaw[0].x);
+      const rightJawDist = Math.abs(jaw[16].x - noseTip.x);
+      const jawSum = leftJawDist + rightJawDist;
+      const jawRatio = jawSum > 0 ? (leftJawDist - rightJawDist) / jawSum : 0;
+      const pitchRatio = (noseTip.y - eyeMidY) / eyeDist;
+
+      if (yawRatio > 0.38 || jawRatio > 0.42) return 'right';
+      if (yawRatio < -0.38 || jawRatio < -0.42) return 'left';
+      if (pitchRatio > 1.05) return 'down';
+      if (pitchRatio < 0.28) return 'up';
+      return null;
+    } catch {
+      return null;
+    }
   }
 
   private captureSnapshot(): string | undefined {

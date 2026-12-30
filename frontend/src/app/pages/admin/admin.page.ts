@@ -1,4 +1,4 @@
-import { Component, NgZone, OnDestroy, OnInit, inject } from '@angular/core';
+import { ChangeDetectorRef, Component, NgZone, OnDestroy, OnInit, inject } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { Subscription } from 'rxjs';
 import { AdminService, QuestionRow, StudentRow } from '../../services/admin.service';
@@ -46,11 +46,21 @@ export class AdminPage implements OnInit, OnDestroy {
   private refreshService = inject(RefreshService);
   private wsAuth = inject(AuthService);
   private ngZone = inject(NgZone);
+  private cdr = inject(ChangeDetectorRef);
   private refreshSub?: Subscription;
   private livePollTimer: any = null;
+  private livePollTick = 0;
   private liveWs: WebSocket | null = null;
   private liveWsReconnectTimer: any = null;
   private isDestroyed = false;
+  private readonly handleVisibilityOrFocus = (): void => {
+    if (document.visibilityState === 'visible' && !this.isDestroyed) {
+      if (this.activeView === 'live') {
+        void this.refreshLiveOnly();
+      }
+      this.connectLiveExamsWs();
+    }
+  };
 
   activeView: AdminTab = 'overview';
   studentsSubTab: 'individual' | 'groups' = 'individual';
@@ -157,10 +167,14 @@ export class AdminPage implements OnInit, OnDestroy {
     });
     await this.loadAll();
     this.connectLiveExamsWs();
+    document.addEventListener('visibilitychange', this.handleVisibilityOrFocus);
+    window.addEventListener('focus', this.handleVisibilityOrFocus);
   }
 
   ngOnDestroy(): void {
     this.isDestroyed = true;
+    document.removeEventListener('visibilitychange', this.handleVisibilityOrFocus);
+    window.removeEventListener('focus', this.handleVisibilityOrFocus);
     this.refreshSub?.unsubscribe();
     this.stopLivePolling();
     this.disconnectLiveExamsWs();
@@ -168,8 +182,13 @@ export class AdminPage implements OnInit, OnDestroy {
 
   private startLivePolling(): void {
     this.stopLivePolling();
+    this.livePollTick = 0;
     this.livePollTimer = setInterval(() => {
-      if (this.activeView === 'live' && this.liveWs?.readyState !== WebSocket.OPEN) {
+      if (this.activeView !== 'live') return;
+      this.livePollTick++;
+      const wsOpen = this.liveWs?.readyState === WebSocket.OPEN;
+      // Poll every 5s when WS is closed, and safety-reconcile every 10s even when WS is open
+      if (!wsOpen || this.livePollTick % 2 === 0) {
         void this.refreshLiveOnly();
       }
     }, 5000);
@@ -200,6 +219,7 @@ export class AdminPage implements OnInit, OnDestroy {
                 ...(this.stats || {}),
                 active_exams: typeof msg.count === 'number' ? msg.count : msg.exams.length,
               };
+              this.cdr.detectChanges();
             });
           }
         } catch {}
@@ -249,7 +269,13 @@ export class AdminPage implements OnInit, OnDestroy {
         this.adminService.getLiveExams(),
       ]);
       if (stats) this.stats = stats;
-      this.liveExams = live?.exams || [];
+      const nextExams = live?.exams || [];
+      this.liveExams = nextExams;
+      this.stats = {
+        ...(this.stats || {}),
+        active_exams: nextExams.length,
+      };
+      this.cdr.markForCheck();
     } catch {}
   }
 

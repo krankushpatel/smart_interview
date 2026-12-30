@@ -21,6 +21,7 @@ CRITICAL_PROCTOR_EVENTS = {
     "app_switcher_detected",
     "face_mismatch",
     "no_face_detected",
+    "looking_away",
     "screenshot_attempt",
     "screen_share_stopped",
     "multiple_screens_detected",
