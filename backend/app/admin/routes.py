@@ -62,6 +62,7 @@ from app.services.student_service import (
     get_student_full_profile,
     get_tenant_default_max_attempts,
     parse_attempt_number,
+    resolve_attempt_platform,
     resolve_user_attempt_numbers,
     should_include_attempt_session,
     update_student_record,
@@ -341,6 +342,8 @@ def _compute_grade_breakdown(db: Any, tid: str, attempt: Any = "latest") -> Dict
                 "assigned_questions": 1,
                 "ended_reason": 1,
                 "mode": 1,
+                "conferencing_provider": 1,
+                "meeting_url": 1,
                 "attempt_refunded": 1,
                 "started_at": 1,
                 "ended_at": 1,
@@ -578,6 +581,8 @@ def _group_submissions_by_attempt(db: Any, tid: str) -> List[Dict[str, Any]]:
                 "assigned_questions": 1,
                 "ended_reason": 1,
                 "mode": 1,
+                "conferencing_provider": 1,
+                "meeting_url": 1,
                 "attempt_refunded": 1,
                 "started_at": 1,
                 "ended_at": 1,
@@ -737,6 +742,7 @@ def _group_submissions_by_attempt(db: Any, tid: str) -> List[Dict[str, Any]]:
         sess_status = str(sess.get("status") or "").strip().lower() or "completed"
         is_terminated = (sess_status == "terminated") or (decision.lower() == "terminated")
         q_summary = summarize_attempt_questions(ordered_qs, ev, sess)["summary"]
+        platform_val = resolve_attempt_platform(sess, ordered_qs)
 
         out.append(
             {
@@ -744,6 +750,8 @@ def _group_submissions_by_attempt(db: Any, tid: str) -> List[Dict[str, Any]]:
                 "username": uname,
                 "student_name": student_name,
                 "attempt_number": resolved_attempt_num.get(key, 1),
+                "mode": platform_val,
+                "platform": platform_val,
                 "submitted_at": latest_ts,
                 "score": overall_score,
                 "decision": decision,

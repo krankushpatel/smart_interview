@@ -28,6 +28,35 @@ USERNAME_CLEAN_RE = re.compile(r"[^a-zA-Z0-9_.-]")
 TERMINAL_EMPTY_SESSION_STATUSES = ("completed", "terminated", "abandoned", "ended")
 
 
+def resolve_attempt_platform(sess: Optional[Dict[str, Any]], subs: Optional[List[Dict[str, Any]]] = None) -> str:
+    """Resolve canonical exam platform ('web_portal', 'zoom', 'google_meet', 'teams') for an attempt."""
+    s = sess or {}
+    sub_list = subs or []
+    raw = str(
+        s.get("mode")
+        or s.get("conferencing_provider")
+        or (sub_list[0].get("mode") if sub_list else "")
+        or ""
+    ).strip().lower()
+    if raw in ("zoom", "zoom_meeting"):
+        return "zoom"
+    if raw in ("google_meet", "meet", "gmeet"):
+        return "google_meet"
+    if raw in ("teams", "microsoft_teams", "ms_teams"):
+        return "teams"
+    if raw in ("web_portal", "web", "portal", "chrome"):
+        return "web_portal"
+
+    meeting_url = str(s.get("meeting_url") or "").strip().lower()
+    if "zoom.us" in meeting_url:
+        return "zoom"
+    if "meet.google.com" in meeting_url:
+        return "google_meet"
+    if "teams.microsoft.com" in meeting_url or "teams.live.com" in meeting_url:
+        return "teams"
+    return "web_portal"
+
+
 def parse_attempt_number(raw_num: Any) -> Optional[int]:
     """Return raw_num as a positive int (>= 1), or None if absent/invalid."""
     try:
@@ -562,12 +591,15 @@ def get_student_full_profile(db: Any, tenant_id: str, username: str) -> Dict[str
                 ),
             }
         )
+        platform_val = resolve_attempt_platform(sess, subs)
         included_items.append(
             (
                 str(started_ts),
                 {
                     "session_id": sid,
                     "attempt_number": 0,
+                    "mode": platform_val,
+                    "platform": platform_val,
                     "score": score_val,
                     "decision": decision_val,
                     "evaluation_status": ev.get("status") or sess.get("evaluation_status") or ("done" if fin else "pending"),

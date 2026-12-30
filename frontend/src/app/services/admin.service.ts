@@ -9,6 +9,26 @@ export interface DifficultyCounts {
   Hard: number;
 }
 
+const EXAM_PLATFORM_LABELS: Record<string, string> = {
+  web_portal: 'Web Portal',
+  web: 'Web Portal',
+  portal: 'Web Portal',
+  chrome: 'Web Portal',
+  zoom: 'Zoom Meeting',
+  zoom_meeting: 'Zoom Meeting',
+  google_meet: 'Google Meet',
+  meet: 'Google Meet',
+  gmeet: 'Google Meet',
+  teams: 'Microsoft Teams',
+  microsoft_teams: 'Microsoft Teams',
+  ms_teams: 'Microsoft Teams',
+};
+
+export function formatExamPlatformLabel(platform?: string): string {
+  const clean = String(platform || 'web_portal').trim().toLowerCase();
+  return EXAM_PLATFORM_LABELS[clean] || 'Web Portal';
+}
+
 export interface QuestionAvailability {
   total: number;
   easy: number;

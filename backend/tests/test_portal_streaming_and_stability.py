@@ -979,12 +979,12 @@ class TestPortalStreamingAndStability(unittest.IsolatedAsyncioTestCase):
         db = type("_Db", (), {})()
         db.users = _Col([{"tenant_id": "t1", "username": "Doraemon", "name": "Doraemon", "role": "student", "attempts_taken": 6, "max_attempts": 10}])
         db.exam_sessions = _Col([
-            {"tenant_id": "t1", "username": "Doraemon", "session_id": "s1", "attempt_number": 1, "status": "completed", "started_at": "2026-12-20T01:00:00Z", "ended_at": "2026-12-20T01:10:00Z"},
-            {"tenant_id": "t1", "username": "Doraemon", "session_id": "s2", "attempt_number": 2, "status": "completed", "started_at": "2026-12-20T02:00:00Z", "ended_at": "2026-12-20T02:10:00Z"},
-            {"tenant_id": "t1", "username": "Doraemon", "session_id": "s3", "attempt_number": 3, "status": "completed", "started_at": "2026-12-20T03:00:00Z", "ended_at": "2026-12-20T03:10:00Z"},
+            {"tenant_id": "t1", "username": "Doraemon", "session_id": "s1", "attempt_number": 1, "status": "completed", "mode": "web_portal", "started_at": "2026-12-20T01:00:00Z", "ended_at": "2026-12-20T01:10:00Z"},
+            {"tenant_id": "t1", "username": "Doraemon", "session_id": "s2", "attempt_number": 2, "status": "completed", "mode": "zoom", "started_at": "2026-12-20T02:00:00Z", "ended_at": "2026-12-20T02:10:00Z"},
+            {"tenant_id": "t1", "username": "Doraemon", "session_id": "s3", "attempt_number": 3, "status": "completed", "mode": "google_meet", "started_at": "2026-12-20T03:00:00Z", "ended_at": "2026-12-20T03:10:00Z"},
             {"tenant_id": "t1", "username": "Doraemon", "session_id": "s_ref", "attempt_number": 4, "status": "abandoned", "attempt_refunded": True, "started_at": "2026-12-20T04:00:00Z", "ended_at": "2026-12-20T04:01:00Z"},
-            {"tenant_id": "t1", "username": "Doraemon", "session_id": "s4", "attempt_number": 4, "status": "completed", "started_at": "2026-12-20T05:00:00Z", "ended_at": "2026-12-20T05:10:00Z"},
-            {"tenant_id": "t1", "username": "Doraemon", "session_id": "s5", "attempt_number": 5, "status": "terminated", "started_at": "2026-12-20T06:00:00Z", "ended_at": "2026-12-20T06:10:00Z"},
+            {"tenant_id": "t1", "username": "Doraemon", "session_id": "s4", "attempt_number": 4, "status": "completed", "mode": "teams", "started_at": "2026-12-20T05:00:00Z", "ended_at": "2026-12-20T05:10:00Z"},
+            {"tenant_id": "t1", "username": "Doraemon", "session_id": "s5", "attempt_number": 5, "status": "terminated", "meeting_url": "https://meet.google.com/abc-defg-hij", "started_at": "2026-12-20T06:00:00Z", "ended_at": "2026-12-20T06:10:00Z"},
             {"tenant_id": "t1", "username": "Doraemon", "session_id": "s6", "attempt_number": 6, "status": "completed", "started_at": "2026-12-20T07:00:00Z", "ended_at": "2026-12-20T07:10:00Z"},
             {"tenant_id": "t1", "username": "Doraemon", "session_id": "s_started", "attempt_number": 7, "status": "started", "started_at": "2026-12-20T08:00:00Z"},
         ])
@@ -1013,6 +1013,11 @@ class TestPortalStreamingAndStability(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(hist_map, subs_map)
         self.assertEqual(hist_map["s5"], 5)
         self.assertEqual([h["attempt_number"] for h in hist], [6, 5, 4, 3, 2, 1])
+        plat_map = {item["session_id"]: item["platform"] for item in hist}
+        subs_plat_map = {item["session_id"]: item["platform"] for item in all_subs}
+        expected_plats = {"s1": "web_portal", "s2": "zoom", "s3": "google_meet", "s4": "teams", "s5": "google_meet", "s6": "web_portal"}
+        self.assertEqual(plat_map, expected_plats)
+        self.assertEqual(subs_plat_map, expected_plats)
 
     def test_meeting_launch_requires_prejoin_voice_enroll_every_attempt_and_consumes_pass(self) -> None:
         import io

@@ -1,7 +1,7 @@
 import { Component, EventEmitter, HostListener, Input, OnChanges, Output, SimpleChanges, inject } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
-import { AdminService, CategoryOption, DifficultyCounts, QuestionAvailability, StudentProfileResponse, StudentRow } from '../../../services/admin.service';
+import { AdminService, CategoryOption, DifficultyCounts, QuestionAvailability, StudentProfileResponse, StudentRow, formatExamPlatformLabel } from '../../../services/admin.service';
 import { AuthService } from '../../../services/auth.service';
 import { PdfGeneratorService } from '../../../services/pdf-generator.service';
 import { environment } from '../../../../environments/environment';
@@ -244,7 +244,10 @@ import { UiNumberInputComponent } from '../../../components/ui-number-input/ui-n
             <div class="history-list" *ngIf="data.history.length > 0">
               <div class="hist-row" *ngFor="let h of data.history; let i = index">
                 <div class="hist-left">
-                  <strong>Attempt {{ getAttemptDisplayNumber(h, i) }}</strong>
+                  <div class="hist-title-row">
+                    <strong>Attempt {{ getAttemptDisplayNumber(h, i) }}</strong>
+                    <span class="pill hist-platform-pill">{{ formatProviderLabel(h.platform || h.mode) }}</span>
+                  </div>
                   <div class="muted">
                     {{ h.submitted_at ? (h.submitted_at | date:'medium') : 'Completed' }}
                   </div>
@@ -369,6 +372,8 @@ import { UiNumberInputComponent } from '../../../components/ui-number-input/ui-n
     .history-list { display: grid; gap: 8px; }
     .hist-row { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px 14px; padding: 10px 12px; border-radius: 9px; background: var(--bg-secondary); border: 1px solid var(--border-color); }
     .hist-left { flex: 1; min-width: 210px; display: flex; flex-direction: column; gap: 2px; }
+    .hist-title-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 2px; }
+    .hist-platform-pill { background: var(--bg-primary); color: var(--text-secondary); border: 1px solid var(--border-color); }
     .hist-right { display: flex; gap: 6px; align-items: center; flex-wrap: nowrap; flex-shrink: 0; .btn-sm { white-space: nowrap; flex-shrink: 0; } }
     @media (max-width: 680px) { .hist-right { flex-wrap: wrap; } }
     .pill { font-size: 0.74rem; font-weight: 600; padding: 2px 9px; border-radius: 999px; white-space: nowrap; flex-shrink: 0; background: rgba(245,158,11,0.14); color: #f59e0b; &.ok { background: rgba(16,185,129,0.14); color: #10b981; } &.info { background: rgba(59,130,246,0.14); color: var(--accent); } &.danger { background: rgba(239,68,68,0.14); color: var(--danger); } }
@@ -667,13 +672,7 @@ export class StudentProfileModalComponent implements OnChanges {
   }
 
   formatProviderLabel(p?: string): string {
-    const m: Record<string, string> = {
-      web_portal: 'Web Portal',
-      zoom: 'Zoom Meeting',
-      google_meet: 'Google Meet',
-      teams: 'Microsoft Teams',
-    };
-    return m[p || 'web_portal'] || 'Web Portal';
+    return formatExamPlatformLabel(p);
   }
 
   formatSlotStatus(st?: string, isActive?: boolean): string {

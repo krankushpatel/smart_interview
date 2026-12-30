@@ -5,7 +5,7 @@ import { VideoModalComponent } from './video-modal.component';
 import { AttemptPreviewModalComponent } from './attempt-preview-modal.component';
 import { ResetFilterButtonComponent } from './reset-filter-button.component';
 import { UiSelectComponent, UiSelectOption } from '../../../components/ui-select/ui-select.component';
-import { AdminService } from '../../../services/admin.service';
+import { AdminService, formatExamPlatformLabel } from '../../../services/admin.service';
 import { AuthService } from '../../../services/auth.service';
 import { PdfGeneratorService } from '../../../services/pdf-generator.service';
 
@@ -14,6 +14,8 @@ export interface AttemptSubmissionItem {
   username: string;
   student_name: string;
   attempt_number: number;
+  mode?: string;
+  platform?: string;
   submitted_at: string;
   score: number | null;
   decision?: string;
@@ -153,6 +155,7 @@ export interface AttemptSubmissionItem {
           <div class="modal-title-row">
             <h3 id="submission-details-modal-title">Submission Details</h3>
             <span class="attempt-pill-top">Attempt {{ att.attempt_number }}</span>
+            <span class="platform-pill-top">{{ formatProviderLabel(att.platform || att.mode) }}</span>
             <span class="terminated-pill-top" *ngIf="isAttemptTerminated(att)">Terminated</span>
             <span class="badge muted" *ngIf="!isAttemptTerminated(att) && att.status === 'abandoned'">Abandoned</span>
           </div>
@@ -332,6 +335,7 @@ export interface AttemptSubmissionItem {
     .modal-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-bottom: 14px; margin-bottom: 16px; border-bottom: 1px solid var(--border-color); flex-shrink: 0; }
     .modal-title-row { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; h3 { margin: 0; font-size: 1.12rem; } }
     .attempt-pill-top { display: inline-flex; align-items: center; padding: 4px 11px; border-radius: 999px; background: var(--accent-soft); border: 1px solid rgba(59,130,246,0.35); color: var(--accent-text); font-size: 0.8rem; font-weight: 700; }
+    .platform-pill-top { display: inline-flex; align-items: center; padding: 4px 11px; border-radius: 999px; background: var(--bg-primary); border: 1px solid var(--border-color); color: var(--text-secondary); font-size: 0.8rem; font-weight: 600; }
     .terminated-pill-top { display: inline-flex; align-items: center; padding: 4px 11px; border-radius: 999px; background: rgba(239,68,68,0.14); border: 1px solid rgba(239,68,68,0.38); color: var(--danger); font-size: 0.8rem; font-weight: 700; }
     .close-x { width: 32px; height: 32px; border-radius: 999px; border: 1px solid var(--border-color); background: var(--bg-elevated, var(--bg-primary)); color: var(--text-secondary); font-size: 1.15rem; line-height: 1; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; &:hover { color: var(--text-primary); } }
     .attempt-meta-bar { display: flex; flex-direction: column; align-items: stretch; gap: 12px; padding: 14px 16px; margin-bottom: 14px; border-radius: 12px; background: var(--bg-primary); border: 1px solid var(--border-color); flex-shrink: 0; }
@@ -484,6 +488,8 @@ export class AdminSubmissionsComponent implements OnChanges {
         username: String(r.username || ''),
         student_name: String(r.student_name || r.username || ''),
         attempt_number: Math.max(1, Number(r.attempt_number || 1)),
+        mode: String(r.platform || r.mode || 'web_portal'),
+        platform: String(r.platform || r.mode || 'web_portal'),
         submitted_at: String(r.submitted_at || ''),
         score: r.score ?? null,
         decision: r.decision,
@@ -580,6 +586,8 @@ export class AdminSubmissionsComponent implements OnChanges {
         username: String(first?.username || ''),
         student_name: String(first?.student_name || first?.username || ''),
         attempt_number: resolvedAttempt.get(key) || 1,
+        mode: String(first?.platform || first?.mode || 'web_portal'),
+        platform: String(first?.platform || first?.mode || 'web_portal'),
         submitted_at: latestTs,
         score: qScores.length ? Math.round((qScores.reduce((a, b) => a + b, 0) / qScores.length) * 10) / 10 : null,
         categories: cats,
@@ -753,6 +761,10 @@ export class AdminSubmissionsComponent implements OnChanges {
     }
     const rounded = Math.round(num * 10) / 10;
     return `${rounded}%`;
+  }
+
+  formatProviderLabel(p?: string): string {
+    return formatExamPlatformLabel(p);
   }
 
   playVideo(filePath: string): void {
