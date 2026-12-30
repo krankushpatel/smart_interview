@@ -130,6 +130,7 @@ import { UiSelectComponent, UiSelectOption } from '../../../components/ui-select
           </div>
           <button type="button" class="btn-sm primary" (click)="openBulkSchedule()">Bulk Schedule</button>
           <button type="button" class="btn-sm" (click)="selectedUsernames.clear(); assignMenuOpen = false">Clear</button>
+          <button type="button" class="btn-sm danger" (click)="askBulkDeleteStudents()">Delete</button>
         </div>
 
         <div *ngIf="filteredIndividual.length === 0" class="empty-state">
@@ -1095,6 +1096,42 @@ export class AdminStudentsComponent implements OnInit, OnChanges {
     this.confirmOpen = true;
   }
 
+  askBulkDeleteStudents(): void {
+    const usernames = Array.from(this.selectedUsernames);
+    if (usernames.length === 0) return;
+    if (usernames.length === 1) {
+      const target = this.students.find((s) => s.username === usernames[0]);
+      if (target) {
+        this.askDeleteStudent(target);
+        return;
+      }
+    }
+    const count = usernames.length;
+    this.confirmTitle = 'Delete Selected Students Permanently?';
+    this.confirmMessage = '';
+    this.confirmMessageBefore = 'This will permanently remove ';
+    this.confirmHighlightText = `${count} selected students`;
+    this.confirmMessageAfter = ' along with all their attempt history, proctor logs, and PDF reports. This action cannot be undone.';
+    this.confirmLabel = 'Delete Permanently';
+    this.confirmBusyLabel = 'Deleting...';
+    this.confirmCheckboxLabel = 'I understand this deletes all selected students and their attempt history.';
+    this.confirmRequireCheckbox = true;
+    this.confirmShowDangerIcon = true;
+    this.confirmChecked = false;
+    this.pendingDeleteAction = async () => {
+      const res = await this.adminService.bulkDeleteStudents(usernames);
+      this.selectedUsernames.clear();
+      this.assignMenuOpen = false;
+      const deletedCount = Number(res?.deleted_count ?? count);
+      this.showTemporaryActionMsg(
+        `Permanently deleted ${deletedCount} ${deletedCount === 1 ? 'student' : 'students'}.`,
+        3500
+      );
+      await this.reloadAll();
+    };
+    this.confirmOpen = true;
+  }
+
   askDeleteStudent(student: StudentRow): void {
     const attempts = Math.max(0, Number(student.attempts_taken || 0));
     const attemptPhrase = attempts > 0
@@ -1149,7 +1186,8 @@ export class AdminStudentsComponent implements OnInit, OnChanges {
       this.confirmOpen = false;
     } catch (e: any) {
       this.confirmOpen = false;
-      this.actionErr = e?.error?.detail || 'Action failed.';
+      const detail = e?.error?.detail;
+      this.actionErr = Array.isArray(detail) ? (detail[0]?.msg || 'Action failed.') : (detail || 'Action failed.');
     } finally {
       this.confirmBusy = false;
       this.pendingDeleteAction = null;

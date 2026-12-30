@@ -51,8 +51,7 @@ import { UiFilePickerComponent } from '../../../components/ui-file-picker/ui-fil
           [class.err]="(studentResult.created || 0) === 0"
         >
           <div class="result-summary">
-            Created: <strong>{{ studentResult.created }}</strong>
-            &middot; Skipped / Failed: <strong>{{ studentResult.skipped || 0 }}</strong>
+            Created: <strong>{{ studentResult.created || 0 }}</strong><ng-container *ngIf="(studentResult.skipped || 0) > 0">, Skipped (Duplicate): <strong>{{ studentResult.skipped }}</strong></ng-container><ng-container *ngIf="studentResult.errors?.length">, Failed: <strong>{{ studentResult.errors.length }}</strong></ng-container>
           </div>
           <ul class="error-list" *ngIf="studentResult.errors?.length">
             <li *ngFor="let err of studentResult.errors">{{ err }}</li>

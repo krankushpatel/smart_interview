@@ -286,6 +286,15 @@ export class AdminService {
     return lastValueFrom(this.http.delete(`${this.base}/students/${encodeURIComponent(username)}`));
   }
 
+  bulkDeleteStudents(usernames: string[]) {
+    return lastValueFrom(
+      this.http.post<{ success: boolean; deleted_count: number; deleted_usernames: string[]; not_found?: string[] }>(
+        `${this.base}/students/bulk-delete`,
+        { usernames }
+      )
+    );
+  }
+
   getQuestions(groupId?: string | null) {
     const qs = groupId ? `?group_id=${encodeURIComponent(groupId)}` : '';
     return lastValueFrom(this.http.get<{ questions: QuestionRow[] }>(`${this.base}/questions${qs}`));

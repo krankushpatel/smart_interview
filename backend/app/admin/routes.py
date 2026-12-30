@@ -56,6 +56,7 @@ from app.services.question_service import (
 from app.services.spreadsheet_utils import ALLOWED_SPREADSHEET_EXTENSIONS
 from app.services.student_service import (
     apply_student_attempt_defaults,
+    bulk_delete_student_records,
     bulk_import_students_records,
     create_student_record,
     delete_student_record,
@@ -140,6 +141,10 @@ class QuestionPayload(BaseModel):
 
 class NamePayload(BaseModel):
     name: str = Field(..., min_length=1, max_length=80)
+
+
+class BulkDeleteStudentsRequest(BaseModel):
+    usernames: List[str] = Field(..., min_length=1)
 
 
 class TimetablePayload(BaseModel):
@@ -1046,6 +1051,23 @@ def reset_student_attempts(username: str, admin: dict = Depends(require_admin)):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Student not found in your organization")
     consume_student_slot_on_attempt_end(db, tid, username, session_id="admin_reset")
     return {"success": True, "message": f"Reset attempts for {username}"}
+
+
+@router.post("/students/bulk-delete")
+def bulk_delete_students(body: BulkDeleteStudentsRequest, admin: dict = Depends(require_admin)):
+    """Permanently delete multiple students and their records within the admin's organization."""
+    db = get_db()
+    tid = admin["tenant_id"]
+    if not any(str(raw or "").strip() for raw in body.usernames):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Select at least one student to delete.")
+
+    result = bulk_delete_student_records(db, tid, body.usernames)
+    return {
+        "success": True,
+        "deleted_count": len(result["deleted_usernames"]),
+        "deleted_usernames": result["deleted_usernames"],
+        "not_found": result["not_found"],
+    }
 
 
 @router.delete("/students/{username}")

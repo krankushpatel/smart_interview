@@ -65,9 +65,13 @@ import { BulkDropzoneComponent } from '../../../components/ui-file-picker/bulk-d
           ></app-bulk-dropzone>
 
           <div class="msg-err" *ngIf="err">{{ err }}</div>
-          <div class="result-box" *ngIf="bulkResult">
-            Created: <strong>{{ bulkResult.created }}</strong> &middot; Skipped: {{ bulkResult.skipped }}
-            <span *ngIf="bulkResult.errors?.length"> &middot; Errors: {{ bulkResult.errors.length }}</span>
+          <div
+            class="result-box"
+            *ngIf="bulkResult"
+            [class.warn]="(bulkResult.skipped || 0) > 0 && (bulkResult.created || 0) > 0"
+            [class.err]="(bulkResult.created || 0) === 0"
+          >
+            Created: <strong>{{ bulkResult.created || 0 }}</strong><ng-container *ngIf="(bulkResult.skipped || 0) > 0">, Skipped (Duplicate): <strong>{{ bulkResult.skipped }}</strong></ng-container><ng-container *ngIf="bulkResult.errors?.length">, Errors: <strong>{{ bulkResult.errors.length }}</strong></ng-container>
           </div>
 
           <div class="modal-actions">
@@ -108,7 +112,7 @@ import { BulkDropzoneComponent } from '../../../components/ui-file-picker/bulk-d
     .field { margin-bottom: 12px; label { display: block; font-size: 0.84rem; font-weight: 600; color: var(--text-secondary); margin-bottom: 5px; } input { width: 100%; box-sizing: border-box; padding: 9px 11px; border-radius: 8px; border: 1px solid var(--border-color); background: var(--bg-primary); color: var(--text-primary); } }
     .check-row { display: flex; align-items: center; gap: 8px; font-size: 0.86rem; color: var(--text-secondary); margin-bottom: 12px; cursor: pointer; }
     .msg-err { margin-bottom: 10px; padding: 10px; border-radius: 8px; background: rgba(239,68,68,0.14); color: var(--danger); font-size: 0.86rem; }
-    .result-box { margin-bottom: 10px; padding: 10px 12px; border-radius: 8px; background: rgba(16,185,129,0.14); color: #10b981; font-size: 0.86rem; }
+    .result-box { margin-bottom: 10px; padding: 10px 12px; border-radius: 8px; background: rgba(16,185,129,0.14); color: #10b981; font-size: 0.86rem; &.warn { background: rgba(245,158,11,0.14); color: #f59e0b; } &.err { background: rgba(239,68,68,0.14); color: #ef4444; } }
     .creds-box { padding: 14px; border-radius: 10px; background: var(--bg-primary); border: 1px solid var(--border-color); margin-bottom: 14px; }
     .creds-title { font-weight: 700; color: #10b981; margin-bottom: 10px; }
     .cred-row { display: flex; justify-content: space-between; align-items: center; padding: 5px 0; font-size: 0.9rem; code { background: var(--bg-secondary); padding: 3px 8px; border-radius: 6px; font-weight: 700; } }

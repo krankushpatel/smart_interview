@@ -485,6 +485,109 @@ def delete_student_record(db: Any, tenant_id: str, username: str) -> None:
     db.login_attempts.delete_many({"tenant_id": tenant_id, "username": username})
 
 
+_EXAM_RECORD_COLLECTIONS = (
+    "exam_sessions",
+    "live_exams",
+    "proctoring_logs",
+    "proctoring_evidence",
+    "submissions",
+    "evaluations",
+    "session_logs",
+    "exam_recordings",
+    "screen_recordings",
+)
+_MEDIA_RECORD_COLLECTIONS = (
+    "submissions",
+    "exam_recordings",
+    "screen_recordings",
+    "exam_sessions",
+    "proctoring_evidence",
+)
+
+
+def bulk_delete_student_records(db: Any, tenant_id: str, usernames: List[str]) -> Dict[str, List[str]]:
+    """Delete multiple students and their records in batches (with fallback for minimal mock DBs)."""
+    seen = set()
+    cleaned: List[str] = []
+    for raw in usernames:
+        uname = str(raw or "").strip()
+        if uname and uname not in seen:
+            seen.add(uname)
+            cleaned.append(uname)
+
+    if not cleaned:
+        return {"deleted_usernames": [], "not_found": []}
+
+    # Simple unit-test DB doubles lack PyMongo's Database.client and $in operator support.
+    if not hasattr(db, "client"):
+        deleted_usernames: List[str] = []
+        not_found: List[str] = []
+        for uname in cleaned:
+            try:
+                delete_student_record(db, tenant_id, uname)
+                deleted_usernames.append(uname)
+            except HTTPException as exc:
+                if exc.status_code == status.HTTP_404_NOT_FOUND:
+                    not_found.append(uname)
+                    continue
+                raise
+        return {"deleted_usernames": deleted_usernames, "not_found": not_found}
+
+    deleted_set = set()
+    deleted_usernames = []
+    for start in range(0, len(cleaned), 500):
+        batch = cleaned[start:start + 500]
+        existing_rows = list(
+            db.users.find(
+                {"tenant_id": tenant_id, "username": {"$in": batch}, "role": "student"},
+                {"_id": 0, "username": 1, "face_photo_path": 1, "face_image_url": 1},
+            )
+        )
+        if not existing_rows:
+            continue
+
+        found_batch: List[str] = []
+        for row in existing_rows:
+            uname = str(row.get("username") or "").strip()
+            if not uname:
+                continue
+            found_batch.append(uname)
+            deleted_set.add(uname)
+            for key in ("face_photo_path", "face_image_url"):
+                if row.get(key):
+                    _remove_student_upload_file(row[key])
+
+        if not found_batch:
+            continue
+        deleted_usernames.extend(found_batch)
+
+        for col_name in _MEDIA_RECORD_COLLECTIONS:
+            coll = getattr(db, col_name, None)
+            if coll is None:
+                continue
+            for doc in coll.find({"tenant_id": tenant_id, "username": {"$in": found_batch}}, {"_id": 0}):
+                for fkey in ("video_file", "screen_file", "audio_file", "image_url", "camera_image_path"):
+                    if isinstance(doc.get(fkey), str):
+                        _remove_student_upload_file(doc[fkey])
+
+        for col_name in _EXAM_RECORD_COLLECTIONS:
+            coll = getattr(db, col_name, None)
+            if coll is not None:
+                coll.delete_many({"tenant_id": tenant_id, "username": {"$in": found_batch}})
+
+        db.users.delete_many({"tenant_id": tenant_id, "username": {"$in": found_batch}, "role": "student"})
+        db.batches.update_many({"tenant_id": tenant_id, "students": {"$in": found_batch}}, {"$pull": {"students": {"$in": found_batch}}})
+        slot_locks = getattr(db, "slot_locks", None)
+        if slot_locks is not None:
+            slot_locks.delete_many({"tenant_id": tenant_id, "target_id": {"$in": found_batch}})
+        db.timetables.delete_many({"tenant_id": tenant_id, "target_id": {"$in": found_batch}})
+        db.sessions.delete_many({"tenant_id": tenant_id, "username": {"$in": found_batch}})
+        db.login_attempts.delete_many({"tenant_id": tenant_id, "username": {"$in": found_batch}})
+
+    not_found = [u for u in cleaned if u not in deleted_set]
+    return {"deleted_usernames": deleted_usernames, "not_found": not_found}
+
+
 def get_student_full_profile(db: Any, tenant_id: str, username: str) -> Dict[str, Any]:
     """Fetch a student's complete profile, schedule, attempt history, and org categories."""
     student = db.users.find_one(

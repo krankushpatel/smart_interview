@@ -1019,6 +1019,75 @@ class TestPortalStreamingAndStability(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(plat_map, expected_plats)
         self.assertEqual(subs_plat_map, expected_plats)
 
+    def test_admin_bulk_delete_students_deletes_multiple_and_isolates_tenant(self) -> None:
+        from app.admin import routes as admin_routes
+
+        class _Col:
+            def __init__(self, rows=None):
+                self.rows = list(rows or [])
+
+            def find_one(self, filt, proj=None):
+                for doc in self.rows:
+                    if all(doc.get(k) == v for k, v in filt.items()):
+                        return dict(doc)
+                return None
+
+            def find(self, filt, proj=None):
+                return [dict(doc) for doc in self.rows if all(doc.get(k) == v for k, v in filt.items())]
+
+            def delete_one(self, filt):
+                for idx, doc in enumerate(self.rows):
+                    if all(doc.get(k) == v for k, v in filt.items()):
+                        self.rows.pop(idx)
+                        return type("_Res", (), {"deleted_count": 1})()
+                return type("_Res", (), {"deleted_count": 0})()
+
+            def delete_many(self, filt):
+                before = len(self.rows)
+                self.rows = [doc for doc in self.rows if not all(doc.get(k) == v for k, v in filt.items())]
+                return type("_Res", (), {"deleted_count": before - len(self.rows)})()
+
+            def update_many(self, filt, upd):
+                return type("_Res", (), {"matched_count": 0, "modified_count": 0})()
+
+        db = type("_Db", (), {})()
+        db.users = _Col([
+            {"tenant_id": "t1", "username": "stu1", "role": "student"},
+            {"tenant_id": "t1", "username": "stu2", "role": "student"},
+            {"tenant_id": "t1", "username": "keep1", "role": "student"},
+            {"tenant_id": "t2", "username": "stu1", "role": "student"},
+        ])
+        for attr in (
+            "batches", "submissions", "exam_recordings", "screen_recordings", "exam_sessions",
+            "proctoring_evidence", "live_exams", "proctoring_logs", "evaluations",
+            "session_logs", "timetables", "slot_locks", "sessions", "login_attempts",
+        ):
+            setattr(db, attr, _Col())
+
+        with patch.object(admin_routes, "get_db", return_value=db):
+            res = admin_routes.bulk_delete_students(
+                admin_routes.BulkDeleteStudentsRequest(usernames=["stu1", "stu2", "missing_u", "stu1"]),
+                admin={"tenant_id": "t1", "username": "adm", "role": "admin"},
+            )
+
+        self.assertTrue(res["success"])
+        self.assertEqual(res["deleted_count"], 2)
+        self.assertEqual(res["deleted_usernames"], ["stu1", "stu2"])
+        self.assertEqual(res["not_found"], ["missing_u"])
+        remaining = [(d["tenant_id"], d["username"]) for d in db.users.rows]
+        self.assertEqual(remaining, [("t1", "keep1"), ("t2", "stu1")])
+
+        # Verify >500 students (e.g. 600) is accepted without a 500-item schema limit
+        many = [f"bulk_{i}" for i in range(600)]
+        db.users.rows.extend({"tenant_id": "t1", "username": u, "role": "student"} for u in many)
+        with patch.object(admin_routes, "get_db", return_value=db):
+            big_res = admin_routes.bulk_delete_students(
+                admin_routes.BulkDeleteStudentsRequest(usernames=many),
+                admin={"tenant_id": "t1", "username": "adm", "role": "admin"},
+            )
+        self.assertEqual(big_res["deleted_count"], 600)
+        self.assertEqual([(d["tenant_id"], d["username"]) for d in db.users.rows], [("t1", "keep1"), ("t2", "stu1")])
+
     def test_meeting_launch_requires_prejoin_voice_enroll_every_attempt_and_consumes_pass(self) -> None:
         import io
         import wave
