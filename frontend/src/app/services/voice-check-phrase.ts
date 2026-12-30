@@ -47,6 +47,29 @@ function consonantSkeleton(word: string): string {
   return word.toLowerCase().replace(/[aeiouyh]/g, '');
 }
 
+function phoneticNorm(word: string): string {
+  return (word || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '')
+    .replace(/ph/g, 'f')
+    .replace(/sh/g, 's')
+    .replace(/zh/g, 'j')
+    .replace(/ck/g, 'k')
+    .replace(/w/g, 'v')
+    .replace(/[rl]/g, 'n')
+    .replace(/(.)\1+/g, '$1');
+}
+
+function longestCommonSuffix(a: string, b: string): number {
+  const n = Math.min(a.length, b.length);
+  let count = 0;
+  for (let i = 1; i <= n; i++) {
+    if (a[a.length - i] === b[b.length - i]) count++;
+    else break;
+  }
+  return count;
+}
+
 export function tokenMatchesName(spoken: string, expected: string): boolean {
   const a = (spoken || '').toLowerCase().replace(/[^a-z0-9]/g, '');
   const b = (expected || '').toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -58,6 +81,16 @@ export function tokenMatchesName(spoken: string, expected: string): boolean {
   const sim = 1 - dist / maxLen;
   if (maxLen === 3) return sim >= 0.66;
   if (sim >= 0.65) return true;
+  const pa = phoneticNorm(a);
+  const pb = phoneticNorm(b);
+  if (pa && pb) {
+    const pmax = Math.max(pa.length, pb.length);
+    const psim = 1 - levenshtein(pa, pb) / pmax;
+    if (pmax >= 4 && psim >= 0.68) return true;
+  }
+  if (Math.min(a.length, b.length) >= 6 && longestCommonSuffix(a, b) >= 4 && sim >= 0.5) {
+    return true;
+  }
   if (a[0] === b[0] && sim >= 0.5) {
     const ca = consonantSkeleton(a);
     const cb = consonantSkeleton(b);

@@ -681,7 +681,15 @@ export class StudentPage implements OnInit, OnDestroy {
         } else {
           this.micPassed = false;
           this.voiceEnrollNote = '';
-          this.mediaErr = res?.detail || 'Spoken sentence did not match. Please read the sentence clearly and retry.';
+          const detailText = res?.detail || 'Spoken sentence did not match. Please read the sentence clearly and retry.';
+          // Single source of truth: sync top "Heard:" caption to server's authoritative transcript
+          const heardMatch = detailText.match(/\(Heard:\s*"([^"]+)"\)/i);
+          if (res?.transcript) {
+            this.micTranscript = String(res.transcript).trim();
+          } else if (heardMatch?.[1]) {
+            this.micTranscript = heardMatch[1].trim();
+          }
+          this.mediaErr = detailText;
         }
       });
     } catch (err: any) {
@@ -746,8 +754,12 @@ export class StudentPage implements OnInit, OnDestroy {
       });
       if (res.matched) {
         this.cameraVerified = true;
+      } else if ((res as any).borderline) {
+        this.mediaErr =
+          res.reason ||
+          'Face almost matched (possible glasses or lighting change). Please adjust lighting or briefly remove glasses and retry.';
       } else {
-        this.mediaErr = 'Face mismatch detected. Please look directly at the camera or re-register Face ID.';
+        this.mediaErr = res.reason || 'Face mismatch detected. Please look directly at the camera or re-register Face ID.';
       }
     } catch (e: any) {
       this.mediaErr = e?.error?.detail || 'Face verification failed.';
@@ -824,6 +836,11 @@ export class StudentPage implements OnInit, OnDestroy {
     this.mediaErr = '';
     try {
       if (this.scheduledProvider !== 'web_portal') {
+        if (!this.cameraVerified) {
+          this.mediaErr = `Please complete Face Verification before joining your ${this.providerLabel} interview.`;
+          this.goToCameraCheck();
+          return;
+        }
         this.stopReadyDisplayWatch();
         const res = await this.studentService.launchMeeting();
         this.meetingInfo = res;

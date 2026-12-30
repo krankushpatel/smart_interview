@@ -1953,6 +1953,7 @@ async def mobile_face_register_page(
       {'' if (needs_slot_pick or is_missed_slot) else f'<a href="{html.escape(launch_url)}" class="btn btn-success">Join Interview Now</a>'}
     </div>
     <div id="regBox" style="display:{'none' if already else 'block'};">
+      <div class="status" style="margin:0 0 12px;font-size:12px;">Tip: If you wear glasses during exams, keep them on while registering (avoid lens glare).</div>
       <div class="pills">
         <span id="p1" class="pill active">1. Blink Eyes</span>
         <span id="p2" class="pill">2. Turn Left</span>
@@ -2197,15 +2198,14 @@ async def mobile_face_register_page(
       const collected = []; let frontSnap = ''; let stage = 'blink';
       let stageStart = Date.now(), manualShown = false;
       let closed = false, closedAt = 0, blinkDone = false, missStreak = 0;
-      let baselineEar = 0, lastEar = 0, lastNose = 0.5, firstTurnDir = '';
+      let baselineEar = 0, lastEar = 0, lastNose = 0.5, turnHold = 0, returnedCenter = false;
       const initEars = [];
       const fastOpts = new faceapi.TinyFaceDetectorOptions({{ inputSize: 192, scoreThreshold: 0.25 }});
       try {{
         const start = Date.now();
         while (stage !== 'done') {{
           if (Date.now() - start > 90000) {{
-            const stepName = (stage === 'blink' && blinkDone) ? 'front_capture' : stage;
-            throw new Error(`Timed out at ${{stepName}} (EAR ${{lastEar.toFixed(2)}}/${{baselineEar.toFixed(2)}}, turn ${{lastNose.toFixed(2)}}${{lastExtractDiag ? ', ' + lastExtractDiag : ''}}). Ensure bright lighting and try again.`);
+            throw new Error('Face scan timed out. Ensure bright lighting, keep your face inside the frame, and try again.');
           }}
           if (!manualShown && Date.now() - stageStart >= 6000) {{
             manualShown = true;
@@ -2216,18 +2216,47 @@ async def mobile_face_register_page(
           const dets = await faceapi.detectAllFaces(c, fastOpts).withFaceLandmarks();
           if (!dets || !dets.length) {{
             missStreak++;
-            if (missStreak >= 3) setStatus('No face detected. Look directly at camera.', 'err');
+            turnHold = 0;
+            if (missStreak >= 3) setStatus('No face detected. Keep your face inside the frame and look at the camera.', 'err');
             await new Promise(r => setTimeout(r, 100));
             continue;
           }}
           missStreak = 0;
-          if (dets.length > 1) {{ setStatus('Multiple faces detected. Only 1 person allowed.', 'err'); await new Promise(r => setTimeout(r, 150)); continue; }}
+          if (dets.length > 1) {{
+            turnHold = 0;
+            setStatus('Multiple faces detected. Only 1 person is allowed in front of the camera.', 'err');
+            await new Promise(r => setTimeout(r, 150));
+            continue;
+          }}
+          const box = dets[0].detection.box;
+          const fwRatio = box.width / Math.max(1, c.width);
+          const cxRatio = (box.x + box.width / 2) / Math.max(1, c.width);
+          const cyRatio = (box.y + box.height / 2) / Math.max(1, c.height);
+          const forceThisStep = manualCaptureRequested;
+          if (!forceThisStep) {{
+            if (fwRatio < 0.24) {{
+              turnHold = 0;
+              setStatus('Come closer to the camera and keep your face inside the frame.', 'err');
+              await new Promise(r => setTimeout(r, 120));
+              continue;
+            }}
+            if (fwRatio > 0.68) {{
+              turnHold = 0;
+              setStatus('You are too close. Please move back slightly from the camera.', 'err');
+              await new Promise(r => setTimeout(r, 120));
+              continue;
+            }}
+            if (stage === 'blink' && (Math.abs(cxRatio - 0.5) > 0.26 || Math.abs(cyRatio - 0.5) > 0.28)) {{
+              setStatus('Please center your face inside the camera frame.', '');
+              await new Promise(r => setTimeout(r, 120));
+              continue;
+            }}
+          }}
           const lm = dets[0].landmarks, pts = lm.positions;
           const ear = (calcEAR(lm.getLeftEye()) + calcEAR(lm.getRightEye())) / 2.0;
           const noseRatio = (pts[30].x - pts[0].x) / Math.max(1, pts[16].x - pts[0].x);
           lastEar = ear;
           lastNose = noseRatio;
-          const forceThisStep = manualCaptureRequested;
           manualCaptureRequested = false;
 
           if (stage === 'blink') {{
@@ -2240,7 +2269,7 @@ async def mobile_face_register_page(
                   const s = initEars.slice().sort((a, b) => a - b);
                   baselineEar = s[2];
                 }}
-                setStatus('Step 1/3: Calibrating eyes... look straight ahead', '');
+                setStatus('Step 1/3: Look straight ahead and hold still for a moment...', '');
               }} else {{
                 if (ear >= baselineEar * 0.96 && ear <= 0.42) {{
                   baselineEar = baselineEar * 0.85 + ear * 0.15;
@@ -2250,13 +2279,13 @@ async def mobile_face_register_page(
                 if (ear <= closeTh) {{
                   if (!closed) closedAt = Date.now();
                   closed = true;
-                  setStatus(`Blink detected (EAR ${{ear.toFixed(2)}})! Open eyes...`, 'ok');
+                  setStatus('Blink detected! Now open your eyes...', 'ok');
                 }} else if (closed && ear >= reopenTh) {{
                   blinkDone = true;
-                  setStatus('Blink verified! Capturing front face...', 'ok');
+                  setStatus('Blink verified! Capturing front photo...', 'ok');
                 }} else {{
                   if (closed && Date.now() - closedAt > 2000) closed = false;
-                  setStatus(`Step 1/3: BLINK slowly once (EAR ${{ear.toFixed(2)}} / target <= ${{closeTh.toFixed(2)}})`, '');
+                  setStatus('Step 1/3: Slowly blink your eyes once', '');
                 }}
               }}
             }}
@@ -2265,27 +2294,70 @@ async def mobile_face_register_page(
               if (d) {{
                 collected.push(d); frontSnap = snap();
                 p1.className = 'pill done'; p2.className = 'pill active';
-                stage = 'left'; stageStart = Date.now(); manualShown = false; manualBtn.style.display = 'none';
+                stage = 'left'; turnHold = 0; returnedCenter = false;
+                stageStart = Date.now(); manualShown = false; manualBtn.style.display = 'none';
+                setStatus('Step 2/3: Slowly turn your head slightly LEFT', '');
               }} else {{
-                setStatus(`Capturing front face... Hold still (${{lastExtractDiag || 'retrying'}})`, 'ok');
+                setStatus('Capturing front photo... Hold still and face the camera.', 'ok');
               }}
             }}
           }} else if (stage === 'left') {{
-            if (forceThisStep || noseRatio > 0.54 || noseRatio < 0.46) {{
+            if (forceThisStep) {{
               const d = await extractDesc(fastOpts);
               if (d) {{
-                firstTurnDir = noseRatio > 0.54 ? 'gt' : (noseRatio < 0.46 ? 'lt' : 'gt');
                 collected.push(d);
                 p2.className = 'pill done'; p3.className = 'pill active';
-                stage = 'right'; stageStart = Date.now(); manualShown = false; manualBtn.style.display = 'none';
+                stage = 'right'; turnHold = 0; returnedCenter = false;
+                stageStart = Date.now(); manualShown = false; manualBtn.style.display = 'none';
+                setStatus('Step 3/3: Look back at center, then turn slightly RIGHT', '');
               }}
-            }} else setStatus(`Step 2/3: Gently turn head slightly LEFT (turn ${{noseRatio.toFixed(2)}})`, '');
+            }} else if (noseRatio >= 0.60) {{
+              turnHold++;
+              if (turnHold >= 2) {{
+                const d = await extractDesc(fastOpts);
+                if (d) {{
+                  collected.push(d);
+                  p2.className = 'pill done'; p3.className = 'pill active';
+                  stage = 'right'; turnHold = 0; returnedCenter = false;
+                  stageStart = Date.now(); manualShown = false; manualBtn.style.display = 'none';
+                  setStatus('Great! Look back at the center, then turn slightly RIGHT', 'ok');
+                }}
+              }} else {{
+                setStatus('Hold your head turned LEFT for a moment...', 'ok');
+              }}
+            }} else if (noseRatio <= 0.40) {{
+              turnHold = 0;
+              setStatus('Wrong side — please turn your head to your LEFT.', 'err');
+            }} else {{
+              turnHold = 0;
+              setStatus('Step 2/3: Slowly turn your head slightly LEFT', '');
+            }}
           }} else if (stage === 'right') {{
-            const turnedOpposite = firstTurnDir === 'gt' ? (noseRatio < 0.46) : (noseRatio > 0.54);
-            if (forceThisStep || turnedOpposite) {{
+            if (forceThisStep) {{
               const d = await extractDesc(fastOpts);
               if (d) {{ collected.push(d); p3.className = 'pill done'; manualBtn.style.display = 'none'; stage = 'done'; }}
-            }} else setStatus(`Step 3/3: Gently turn head to OPPOSITE side (turn ${{noseRatio.toFixed(2)}})`, '');
+            }} else if (!returnedCenter) {{
+              if (noseRatio >= 0.43 && noseRatio <= 0.57) {{
+                returnedCenter = true;
+                setStatus('Step 3/3: Now slowly turn your head slightly RIGHT', '');
+              }} else {{
+                setStatus('Great! Look back at the center first, then turn RIGHT.', '');
+              }}
+            }} else if (noseRatio <= 0.40) {{
+              turnHold++;
+              if (turnHold >= 2) {{
+                const d = await extractDesc(fastOpts);
+                if (d) {{ collected.push(d); p3.className = 'pill done'; manualBtn.style.display = 'none'; stage = 'done'; }}
+              }} else {{
+                setStatus('Hold your head turned RIGHT for a moment...', 'ok');
+              }}
+            }} else if (noseRatio >= 0.60) {{
+              turnHold = 0;
+              setStatus('Wrong side — please turn your head to your RIGHT.', 'err');
+            }} else {{
+              turnHold = 0;
+              setStatus('Step 3/3: Now slowly turn your head slightly RIGHT', '');
+            }}
           }}
           await new Promise(r => setTimeout(r, stage === 'blink' ? 10 : 35));
         }}

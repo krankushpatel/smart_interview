@@ -173,6 +173,7 @@ def verify_student_face(
         if context == "continuous"
         else settings.face_match_threshold_pre_exam
     )
+    soft_threshold = round(threshold + 0.08, 4)
     if not face_descriptor or len(face_descriptor) != 128:
         return {
             "matched": False,
@@ -188,7 +189,19 @@ def verify_student_face(
         for tmpl in templates
     )
     matched = min_dist < threshold
-    identity_status = "verified" if matched else "mismatch"
+    borderline = (not matched) and (min_dist < soft_threshold)
+    identity_status = "verified" if matched else ("borderline" if borderline else "mismatch")
+
+    if not session_id and borderline:
+        return {
+            "matched": False,
+            "borderline": True,
+            "distance": round(min_dist, 4),
+            "threshold": threshold,
+            "soft_threshold": soft_threshold,
+            "identity_status": "borderline",
+            "reason": "Face almost matched (possible glasses or lighting change). Please adjust lighting or briefly remove glasses and retry.",
+        }
 
     if session_id:
         detail = f"context={context}, distance={min_dist:.4f}, threshold={threshold}"
@@ -201,9 +214,11 @@ def verify_student_face(
             if not confirm_strike:
                 return {
                     "matched": False,
+                    "borderline": borderline,
                     "distance": round(min_dist, 4),
                     "threshold": threshold,
-                    "identity_status": "mismatch",
+                    "soft_threshold": soft_threshold,
+                    "identity_status": identity_status,
                     "strike_deferred": True,
                 }
             proctor_res = record_proctor_event(

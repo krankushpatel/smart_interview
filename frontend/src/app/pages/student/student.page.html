@@ -389,6 +389,10 @@
         <span>Exam Mode</span>
         <strong>{{ providerLabel }}</strong>
       </div>
+      <div class="ready-item" *ngIf="scheduledProvider !== 'web_portal'">
+        <span>Identity Check</span>
+        <strong>{{ cameraVerified ? 'Voice & Face Verified ✓' : 'Pending Face Check' }}</strong>
+      </div>
       <div class="ready-item">
         <span>Attempt</span>
         <strong>{{ (statusData?.attempts_taken || 0) + 1 }} of {{ statusData?.max_attempts }}</strong>

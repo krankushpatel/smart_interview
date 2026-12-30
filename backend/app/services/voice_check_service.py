@@ -50,6 +50,26 @@ def _consonant_skeleton(word: str) -> str:
     return re.sub(r"[aeiouyh]", "", word.lower())
 
 
+def _phonetic_norm(word: str) -> str:
+    """Normalize common STT phonetic swaps for regional/Indian names (e.g. Ningamma -> rangamma/rinlama)."""
+    w = re.sub(r"[^a-z0-9]", "", (word or "").lower())
+    w = w.replace("ph", "f").replace("sh", "s").replace("zh", "j").replace("ck", "k").replace("w", "v")
+    w = re.sub(r"[rl]", "n", w)  # liquid/nasal confusion (n/r/l) in STT for Indian names
+    w = re.sub(r"(.)\1+", r"\1", w)  # collapse repeated letters (mm->m, tt->t)
+    return w
+
+
+def _longest_common_suffix(a: str, b: str) -> int:
+    n = min(len(a), len(b))
+    count = 0
+    for i in range(1, n + 1):
+        if a[-i] == b[-i]:
+            count += 1
+        else:
+            break
+    return count
+
+
 def token_matches_name(spoken: str, expected: str) -> bool:
     """Match a spoken token against an expected name token with accent/STT tolerance."""
     a = re.sub(r"[^a-z0-9]", "", (spoken or "").lower())
@@ -66,6 +86,17 @@ def token_matches_name(spoken: str, expected: str) -> bool:
     if max_len == 3:
         return sim >= 0.66
     if sim >= 0.65:
+        return True
+    # Phonetic normalization for regional/Indian name STT swaps (e.g. Ningamma -> rangamma / Rinlama)
+    pa = _phonetic_norm(a)
+    pb = _phonetic_norm(b)
+    if pa and pb:
+        pmax = max(len(pa), len(pb))
+        psim = 1.0 - (_levenshtein(pa, pb) / pmax)
+        if pmax >= 4 and psim >= 0.68:
+            return True
+    # Long shared suffix for multi-syllable names (e.g. ningamma / rangamma share "ngamma")
+    if min(len(a), len(b)) >= 6 and _longest_common_suffix(a, b) >= 4 and sim >= 0.5:
         return True
     if a[0] == b[0] and sim >= 0.5:
         ca = _consonant_skeleton(a)
