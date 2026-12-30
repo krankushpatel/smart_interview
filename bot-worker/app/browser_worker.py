@@ -338,6 +338,8 @@ class BrowserWorker:
         self._context: Optional[BrowserContext] = None
         self.page: Optional[Page] = None
         self._temp_profile_dir: Optional[Path] = None
+        self._uses_persistent_user_data = False
+        self._persistent_profile_dir: Optional[Path] = None
         self._proxy_cfg: Optional[Dict[str, str]] = None
         self._aux_browser: Optional[Browser] = None
         self._aux_context: Optional[BrowserContext] = None
@@ -478,8 +480,17 @@ class BrowserWorker:
         intercom_js = intercom_path.read_text(encoding="utf-8") if intercom_path.exists() else ""
 
         channels = self._candidate_browser_channels()
-        safe_sid = re.sub(r"[^a-zA-Z0-9_-]", "", self.session_id)[:20] or "bot"
-        self._temp_profile_dir = Path(tempfile.mkdtemp(prefix=f"smartbot_profile_{safe_sid}_"))
+        configured_udd = (getattr(self.config, "user_data_dir", "") or "").strip()
+        if configured_udd:
+            self._persistent_profile_dir = Path(configured_udd).expanduser().resolve()
+            self._persistent_profile_dir.mkdir(parents=True, exist_ok=True)
+            self._uses_persistent_user_data = True
+            self._temp_profile_dir = None
+        else:
+            safe_sid = re.sub(r"[^a-zA-Z0-9_-]", "", self.session_id)[:20] or "bot"
+            self._temp_profile_dir = Path(tempfile.mkdtemp(prefix=f"smartbot_profile_{safe_sid}_"))
+            self._uses_persistent_user_data = False
+            self._persistent_profile_dir = None
         self._proxy_cfg = build_sticky_proxy_config(self.config, self.session_id)
         if not self._proxy_cfg:
             log.info("[Bot:%s] Proxy disabled or unconfigured; using direct connection fallback.", self.session_id)
@@ -512,16 +523,19 @@ class BrowserWorker:
             if storage_obj is not None:
                 ctx_kwargs["storage_state"] = storage_obj
 
-            # Use standard new_context(storage_state=...) whenever a signed-in storage_state is supplied
-            # so Playwright loads BOTH cookies and origins (localStorage) natively without dropping session data.
+            # Prefer a configured persistent user_data_dir so Google cookies auto-refresh on disk across runs.
+            # Otherwise use new_context(storage_state=...) when a static JSON session is supplied.
             use_persistent = hasattr(self._pw.chromium, "launch_persistent_context") and (
-                storage_obj is None or not hasattr(self._pw.chromium, "launch")
+                self._uses_persistent_user_data
+                or storage_obj is None
+                or not hasattr(self._pw.chromium, "launch")
             )
+            profile_dir = self._persistent_profile_dir if self._uses_persistent_user_data else self._temp_profile_dir
             for ch in channels:
                 try:
                     if use_persistent:
                         persist_kw: Dict[str, Any] = {
-                            "user_data_dir": str(self._temp_profile_dir),
+                            "user_data_dir": str(profile_dir),
                             "headless": self.config.headless,
                             "args": args,
                             "ignore_default_args": ["--enable-automation"],
@@ -536,7 +550,12 @@ class BrowserWorker:
                             persist_kw["channel"] = ch
                         self._context = await self._pw.chromium.launch_persistent_context(**persist_kw)
                         initial_blank_pages = list(getattr(self._context, "pages", []) or [])
-                        if isinstance(storage_obj, dict) and isinstance(storage_obj.get("cookies"), list) and storage_obj["cookies"]:
+                        if (
+                            not self._uses_persistent_user_data
+                            and isinstance(storage_obj, dict)
+                            and isinstance(storage_obj.get("cookies"), list)
+                            and storage_obj["cookies"]
+                        ):
                             try:
                                 await self._context.add_cookies(storage_obj["cookies"])
                             except Exception as ck_exc:
@@ -1794,6 +1813,9 @@ class BrowserWorker:
         browser = self._browser
         pw = self._pw
         temp_profile = self._temp_profile_dir
+        persist_dir = self._persistent_profile_dir
+        uses_persist = self._uses_persistent_user_data
+        state_out_raw = (self.config.storage_state_path or "").strip()
 
         self._screen_rec_active = False
         self._verify_page_ready = False
@@ -1808,6 +1830,8 @@ class BrowserWorker:
         self._browser = None
         self._pw = None
         self._temp_profile_dir = None
+        self._persistent_profile_dir = None
+        self._uses_persistent_user_data = False
 
         try:
             if page is not None:
@@ -1820,6 +1844,13 @@ class BrowserWorker:
                 except Exception:
                     pass
             await self.stop_screencast_stream()
+            if uses_persist and ctx is not None and state_out_raw:
+                try:
+                    out_p = Path(state_out_raw).expanduser().resolve()
+                    out_p.parent.mkdir(parents=True, exist_ok=True)
+                    await ctx.storage_state(path=str(out_p))
+                except Exception:
+                    pass
             try:
                 for obj_stop in (self.stop_screen_share(),):
                     await obj_stop
@@ -1841,8 +1872,10 @@ class BrowserWorker:
                     except Exception:
                         pass
         finally:
-            if temp_profile is not None:
+            if temp_profile is not None and not uses_persist:
                 try:
                     shutil.rmtree(temp_profile, ignore_errors=True)
                 except Exception:
                     pass
+            elif persist_dir is not None and uses_persist:
+                log.info("[Bot:%s] Preserved persistent profile at %s", self.session_id, persist_dir)

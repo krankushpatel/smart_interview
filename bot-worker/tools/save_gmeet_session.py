@@ -12,6 +12,7 @@ from playwright.sync_api import sync_playwright
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
 DEFAULT_OUT = ROOT_DIR / "bot-worker" / "profiles" / "google_meet_session.json"
+DEFAULT_PROFILE_DIR = ROOT_DIR / "bot-worker" / "profiles" / "gmeet_bot_1"
 LOGIN_URL = "https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fmeet.google.com%2Flanding"
 GOOGLE_AUTH_COOKIE_NAMES = frozenset({
     "SID",
@@ -66,6 +67,16 @@ def main() -> int:
         help=f"Output JSON file path (default: {DEFAULT_OUT})",
     )
     parser.add_argument(
+        "--user-data-dir",
+        default="",
+        help="Optional persistent Chrome profile directory (e.g. bot-worker/profiles/gmeet_bot_1) so cookies auto-refresh on disk.",
+    )
+    parser.add_argument(
+        "--persistent",
+        action="store_true",
+        help=f"Use default persistent Chrome profile directory ({DEFAULT_PROFILE_DIR}).",
+    )
+    parser.add_argument(
         "--timeout-sec",
         type=int,
         default=300,
@@ -75,6 +86,10 @@ def main() -> int:
 
     out_path = Path(args.out).expanduser().resolve()
     out_path.parent.mkdir(parents=True, exist_ok=True)
+    profile_dir_raw = (args.user_data_dir or "").strip() or (str(DEFAULT_PROFILE_DIR) if args.persistent else "")
+    profile_dir = Path(profile_dir_raw).expanduser().resolve() if profile_dir_raw else None
+    if profile_dir is not None:
+        profile_dir.mkdir(parents=True, exist_ok=True)
 
     enter_event = threading.Event()
 
@@ -91,15 +106,40 @@ def main() -> int:
     print("  Google Meet Bot Session Generator (One-Time Sign-In)")
     print("============================================================")
     print(f"Output file: {out_path}")
+    if profile_dir is not None:
+        print(f"Profile dir: {profile_dir} (persistent user_data_dir)")
     print("\nSteps:")
     print("  1. Sign in with your dedicated Google Bot email in the Chrome window.")
     print("  2. Complete password / 2FA until https://meet.google.com opens.")
     print("  3. Script auto-saves once Meet is ready (or press ENTER here anytime).\n")
 
     with sync_playwright() as pw:
-        browser = _launch_clean_chrome(pw)
-        ctx = browser.new_context(viewport={"width": 1280, "height": 820})
-        page = ctx.new_page()
+        if profile_dir is not None:
+            browser = None
+            last_exc = None
+            ctx = None
+            for ch in ("chrome", "msedge", None):
+                try:
+                    pkw = {
+                        "user_data_dir": str(profile_dir),
+                        "headless": False,
+                        "args": ["--disable-blink-features=AutomationControlled", "--no-sandbox"],
+                        "ignore_default_args": ["--enable-automation"],
+                        "viewport": {"width": 1280, "height": 820},
+                    }
+                    if ch:
+                        pkw["channel"] = ch
+                    ctx = pw.chromium.launch_persistent_context(**pkw)
+                    break
+                except Exception as exc:
+                    last_exc = exc
+            if ctx is None:
+                raise RuntimeError(f"Could not launch persistent Chrome/Edge profile: {last_exc}")
+            page = ctx.pages[0] if ctx.pages else ctx.new_page()
+        else:
+            browser = _launch_clean_chrome(pw)
+            ctx = browser.new_context(viewport={"width": 1280, "height": 820})
+            page = ctx.new_page()
         page.goto(LOGIN_URL, wait_until="domcontentloaded", timeout=45000)
 
         deadline = time.monotonic() + max(30, args.timeout_sec)
@@ -147,10 +187,11 @@ def main() -> int:
             ctx.close()
         except Exception:
             pass
-        try:
-            browser.close()
-        except Exception:
-            pass
+        if browser is not None:
+            try:
+                browser.close()
+            except Exception:
+                pass
 
     if not saved_state:
         print("\n[ERROR] Timed out or closed before Google sign-in completed. No file saved.")
@@ -160,6 +201,10 @@ def main() -> int:
     out_path.write_text(json.dumps(saved_state, indent=2), encoding="utf-8")
     print("\n[SUCCESS] Google Meet Bot Session saved!")
     print(f"  File       : {out_path}")
+    if profile_dir is not None:
+        print(f"  Profile Dir: {profile_dir}")
+        print(f"\nSet in .env to keep cookies auto-refreshed on disk:")
+        print(f"  BOT_USER_DATA_DIR={profile_dir}")
     print(f"  Cookies    : {g_count} Google/Meet cookies (auth={'yes' if has_auth else 'no'}, keys={len(auth_names)})")
     print("\nNext: Upload this .json file in Super Admin -> Platform Settings -> Google Meet Bot Browser Sessions.")
     return 0

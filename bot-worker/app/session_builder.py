@@ -83,6 +83,7 @@ def build_orchestrator_for_payload(
         identity_verify_interval_sec=base_settings.identity_verify_interval_sec,
         storage_state_path=str(payload.get("storage_state_path") or base_settings.storage_state_path),
         storage_state=payload.get("storage_state") if isinstance(payload.get("storage_state"), dict) else None,
+        user_data_dir=str(payload.get("user_data_dir") or base_settings.user_data_dir).strip(),
         default_time_limit_sec=int(payload.get("default_time_limit_sec") or base_settings.default_time_limit_sec),
         silence_timeout_sec=int(payload.get("silence_timeout_sec") or base_settings.silence_timeout_sec),
         warn_before_sec=int(payload.get("warn_before_sec") or base_settings.warn_before_sec),

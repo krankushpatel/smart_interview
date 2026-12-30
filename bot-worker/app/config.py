@@ -57,6 +57,7 @@ class BotWorkerSettings:
     identity_verify_interval_sec: float = max(2.0, _get_float("BOT_IDENTITY_VERIFY_INTERVAL_SEC", 8.0))
     storage_state_path: str = os.getenv("BOT_STORAGE_STATE_PATH", "").strip()
     storage_state: Optional[Dict[str, Any]] = None
+    user_data_dir: str = os.getenv("BOT_USER_DATA_DIR", "").strip()
     headless: bool = _get_bool("BOT_HEADLESS", True)
     browser_channel: str = _default_browser_channel()
     canvas_width: int = 1280
