@@ -593,6 +593,25 @@ def student_meeting_session_status(session_id: str, student: dict = Depends(requ
     }
 
 
+@router.post("/meeting-join-clicked/{session_id}")
+def student_meeting_join_clicked(session_id: str, student: dict = Depends(require_student)):
+    """Mark that the candidate explicitly clicked Join Meeting so Admin Live Tracking displays the session."""
+    from datetime import datetime, timezone
+    from app.realtime.admin_ws_manager import admin_ws_manager
+
+    db = get_db()
+    tid = student["tenant_id"]
+    uname = student["username"]
+    now = datetime.now(timezone.utc).isoformat()
+    res = db.live_exams.update_one(
+        {"tenant_id": tid, "username": uname, "session_id": session_id, "is_live": True},
+        {"$set": {"candidate_join_clicked": True, "candidate_join_clicked_at": now, "updated_at": now}},
+    )
+    if res.matched_count:
+        admin_ws_manager.schedule_broadcast(db, tid)
+    return {"success": True, "marked": bool(res.matched_count)}
+
+
 @router.post("/send-report")
 async def student_send_report(
     username: str = Form(""),

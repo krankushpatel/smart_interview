@@ -149,6 +149,12 @@ export class StudentService {
     );
   }
 
+  markMeetingJoinClicked(sessionId: string) {
+    return lastValueFrom(
+      this.http.post<any>(`${this.base}/meeting-join-clicked/${encodeURIComponent(sessionId)}`, {})
+    );
+  }
+
   getEvaluation(sessionId: string) {
     return lastValueFrom(this.http.get<any>(`${this.base}/evaluation/${encodeURIComponent(sessionId)}`));
   }

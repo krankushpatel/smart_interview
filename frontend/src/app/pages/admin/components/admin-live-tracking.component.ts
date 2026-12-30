@@ -58,13 +58,13 @@ import { ResetFilterButtonComponent } from './reset-filter-button.component';
               <strong>{{ ex.student_name || ex.username }}</strong>
               <span class="sub-user">&#64;{{ ex.username }}</span>
             </div>
-            <span class="dot-live" [class.warn]="ex.status === 'idle'">{{ ex.status === 'idle' ? 'IDLE' : 'LIVE' }}</span>
+            <span class="dot-live" [class.warn]="isWaitingCard(ex)">{{ getCardStatusLabel(ex) }}</span>
           </div>
 
           <div class="pills">
             <span class="pill mode">{{ formatMode(ex.mode) }}</span>
             <span class="pill" *ngIf="ex.mode && ex.mode !== 'web_portal' && ex.bot_status">
-              Bot: {{ ex.bot_status }}
+              Bot: {{ formatBotStatus(ex.bot_status) }}
             </span>
             <span class="pill" [class.ok]="ex.identity_status === 'verified'" [class.danger]="ex.identity_status === 'mismatch'">
               {{ ex.identity_status === 'verified' ? 'Face Verified' : ex.identity_status === 'mismatch' ? 'Identity Mismatch' : 'Face Pending' }}
@@ -165,5 +165,27 @@ export class AdminLiveTrackingComponent implements OnChanges {
       teams: 'Teams',
     };
     return map[mode || 'web_portal'] || 'Web Portal';
+  }
+
+  isWaitingCard(ex: any): boolean {
+    if (ex?.status === 'idle') return true;
+    if (ex?.mode && ex.mode !== 'web_portal') {
+      return String(ex?.bot_status || '').toLowerCase() !== 'in_progress';
+    }
+    return false;
+  }
+
+  getCardStatusLabel(ex: any): string {
+    if (ex?.status === 'idle') return 'IDLE';
+    if (this.isWaitingCard(ex)) return 'WAITING';
+    return 'LIVE';
+  }
+
+  formatBotStatus(status?: string): string {
+    const s = String(status || '').trim().toLowerCase();
+    if (s === 'in_progress') return 'In Interview';
+    if (s === 'waiting_for_candidate') return 'Waiting for Student';
+    if (s === 'launching' || s === 'joining' || s === 'dispatched' || s === 'preparing') return 'Joining Room';
+    return s.replace(/_/g, ' ') || 'Ready';
   }
 }

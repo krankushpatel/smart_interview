@@ -1600,11 +1600,15 @@ def list_submissions(admin: dict = Depends(require_admin)):
 @router.get("/live-exams")
 def list_live_exams(admin: dict = Depends(require_admin)):
     from app.services.exam_session_service import cleanup_stale_live_exams
+    from app.realtime.admin_ws_manager import is_visible_in_live_tracking
 
     db = get_db()
     tid = admin["tenant_id"]
     cleanup_stale_live_exams(db, tenant_id=tid, notify_admin=False)
-    rows = list(db.live_exams.find({"tenant_id": tid, "is_live": True}, {"_id": 0}))
+    rows = [
+        r for r in db.live_exams.find({"tenant_id": tid, "is_live": True}, {"_id": 0})
+        if is_visible_in_live_tracking(r)
+    ]
     return {"success": True, "exams": rows}
 
 

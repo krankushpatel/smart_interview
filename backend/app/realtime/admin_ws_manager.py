@@ -10,6 +10,16 @@ def _tid(tenant_id: str) -> str:
     return (tenant_id or "default").strip().lower()
 
 
+def is_visible_in_live_tracking(doc: Dict[str, Any]) -> bool:
+    """Show web portal exams immediately, but hide external meeting rooms until student clicks Join or enters interview."""
+    mode = str(doc.get("mode") or "web_portal").strip().lower()
+    if mode == "web_portal":
+        return True
+    if doc.get("candidate_join_clicked"):
+        return True
+    return str(doc.get("bot_status") or "").strip().lower() == "in_progress"
+
+
 class AdminLiveWsManager:
     def __init__(self) -> None:
         self.connections: Dict[str, List[WebSocket]] = {}
@@ -24,7 +34,8 @@ class AdminLiveWsManager:
                 cleanup_stale_live_exams(db, tenant_id=tid, notify_admin=False)
             except Exception:
                 pass
-        exams = list(db.live_exams.find({"tenant_id": tid, "is_live": True}, {"_id": 0}))
+        raw_exams = list(db.live_exams.find({"tenant_id": tid, "is_live": True}, {"_id": 0}))
+        exams = [e for e in raw_exams if is_visible_in_live_tracking(e)]
         return {"type": "live_exams_update", "tenant_id": tid, "count": len(exams), "exams": exams}
 
     async def connect(self, websocket: WebSocket, tenant_id: str, db: Any = None) -> None:

@@ -964,6 +964,10 @@ export class StudentPage implements OnInit, OnDestroy {
     const url = this.meetingInfo?.redirect_url;
     if (!url) return;
     this.meetingOpenedOnce = true;
+    const sid = this.meetingInfo?.session_id;
+    if (sid) {
+      void this.studentService.markMeetingJoinClicked(sid).catch(() => {});
+    }
     window.open(url, '_blank', 'noopener');
   }
 
