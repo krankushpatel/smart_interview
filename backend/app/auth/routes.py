@@ -97,9 +97,18 @@ async def login(body: LoginRequest, request: Request, response: Response):
     db.login_attempts.delete_one({"tenant_id": body.tenant_id, "username": body.username})
 
     # 3. Create server-side Session ID (bound to User-Agent)
+    role = user.get("role", "student")
+    if role == "student":
+        from app.services.exam_session_service import assert_no_other_active_device
+        # Block a second login while a live exam on another device has a fresh heartbeat (< 60s).
+        assert_no_other_active_device(db, body.tenant_id, user["username"], auth_sid="", stale_sec=60)
+
     session_id = secrets.token_urlsafe(32)
     expires_at = now + timedelta(minutes=settings.jwt_expire_minutes)
-    single_session = bool(get_effective_settings().get("single_session_per_user", settings.single_session_per_user))
+    single_session = bool(
+        role == "student"
+        or get_effective_settings().get("single_session_per_user", settings.single_session_per_user)
+    )
     if single_session:
         db.sessions.update_many(
             {"tenant_id": body.tenant_id, "username": user["username"], "is_revoked": False},

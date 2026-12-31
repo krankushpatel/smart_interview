@@ -31,6 +31,49 @@ def _count_session_submissions(db: Any, tenant_id: str, username: str, session_i
     return len(list(col.find(filt, {"_id": 1})))
 
 
+def is_live_exam_heartbeat_fresh(live_doc: Optional[Dict[str, Any]], stale_sec: int = 60) -> bool:
+    """Return True if a live exam document had a heartbeat within stale_sec seconds."""
+    if not live_doc or not live_doc.get("is_live"):
+        return False
+    raw_ts = str(live_doc.get("updated_at") or live_doc.get("started_at") or "").strip()
+    if not raw_ts:
+        return False
+    try:
+        ts = datetime.fromisoformat(raw_ts.replace("Z", "+00:00"))
+        if ts.tzinfo is None:
+            ts = ts.replace(tzinfo=timezone.utc)
+        age = (datetime.now(timezone.utc) - ts).total_seconds()
+        return age < stale_sec
+    except (TypeError, ValueError):
+        return False
+
+
+def assert_no_other_active_device(
+    db: Any,
+    tenant_id: str,
+    username: str,
+    auth_sid: str = "",
+    stale_sec: int = 60,
+) -> None:
+    """Block a second device from starting/joining while an active interview has a fresh heartbeat."""
+    live = db.live_exams.find_one(
+        {"tenant_id": tenant_id, "username": username, "is_live": True},
+        {"_id": 0, "active_device_sid": 1, "mode": 1, "updated_at": 1, "started_at": 1, "is_live": 1},
+    )
+    if not live:
+        return
+    bound_sid = str(live.get("active_device_sid") or "").strip()
+    if not bound_sid:
+        return
+    if auth_sid and bound_sid == auth_sid:
+        return
+    if is_live_exam_heartbeat_fresh(live, stale_sec=stale_sec):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Your interview is already running on another device. Please continue there, or wait 60 seconds after closing it to resume here.",
+        )
+
+
 def start_exam_session(
     db: Any,
     tenant_id: str,
@@ -44,6 +87,7 @@ def start_exam_session(
     zoom_host_user_id: str = "",
     assigned_questions: Optional[list] = None,
     defer_attempt_count: bool = False,
+    active_device_sid: str = "",
 ) -> Dict[str, Any]:
     """Verify eligibility, optionally increment attempts_taken, and register active live_exams + exam_sessions rows."""
     if not is_tenant_active(db, tenant_id):
@@ -188,6 +232,7 @@ def start_exam_session(
         "deferred_attempt": bool(defer_attempt_count),
         "attempt_refunded": False,
         "voice_embedding": user.get("voice_embedding") or [],
+        "active_device_sid": active_device_sid or "",
         "started_at": now,
     }
     db.exam_sessions.insert_one(session_doc)
@@ -200,6 +245,7 @@ def start_exam_session(
         "is_live": True,
         "status": "active",
         "mode": session_mode,
+        "active_device_sid": active_device_sid or "",
         "meeting_url": meeting_url,
         "meeting_id": meeting_id,
         "room_key": room_key,

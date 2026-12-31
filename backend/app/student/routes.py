@@ -371,13 +371,18 @@ def get_student_exam_questions(student: dict = Depends(require_student)):
 
 @router.post("/start-exam")
 def student_start_exam(body: StartExamPayload, student: dict = Depends(require_student)):
+    from app.services.exam_session_service import assert_no_other_active_device
+
     db = get_db()
+    auth_sid = str(student.get("session_id") or "").strip()
+    assert_no_other_active_device(db, student["tenant_id"], student["username"], auth_sid=auth_sid)
     res = start_exam_session(
         db,
         student["tenant_id"],
         student["username"],
         body.total_questions,
         assigned_questions=body.assigned_questions,
+        active_device_sid=auth_sid,
     )
     return {"success": True, **res}
 

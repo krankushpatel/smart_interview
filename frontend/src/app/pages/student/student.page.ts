@@ -379,6 +379,15 @@ export class StudentPage implements OnInit, OnDestroy {
     this.step = 'instructions';
   }
 
+  private micMismatchTimer: ReturnType<typeof setTimeout> | null = null;
+
+  private clearMicMismatchTimer(): void {
+    if (this.micMismatchTimer) {
+      clearTimeout(this.micMismatchTimer);
+      this.micMismatchTimer = null;
+    }
+  }
+
   private handleMicTranscriptUpdate(transcript: string): void {
     const cleaned = transcript.trim();
     if (!cleaned || !this.micTesting || this.micPassed || this.micVerifying) return;
@@ -389,17 +398,26 @@ export class StudentPage implements OnInit, OnDestroy {
 
     const check = verifyVoiceCheckPhrase(cleaned, this.studentName, isMobileDeviceClient());
     if (check.verified) {
+      this.clearMicMismatchTimer();
       this.micMismatchMsg = '';
       void this.finalizeMicCheckWithVoiceEnroll();
       return;
     }
 
+    // Never flash red mismatch while the student is still speaking mid-sentence.
+    // Wait until ~1.8s of silence before showing mismatch feedback.
+    this.micMismatchMsg = '';
+    this.clearMicMismatchTimer();
     const wordCount = normalizeVoiceWords(cleaned).length;
-    const minFeedbackWords = isMobileDeviceClient() ? 3 : 5;
+    const minFeedbackWords = isMobileDeviceClient() ? 3 : 6;
     if (wordCount >= minFeedbackWords) {
-      this.micMismatchMsg = `Wrong or incomplete sentence: ${check.detail}`;
-    } else {
-      this.micMismatchMsg = '';
+      this.micMismatchTimer = setTimeout(() => {
+        if (!this.micTesting || this.micPassed || this.micVerifying) return;
+        const latest = verifyVoiceCheckPhrase(this.micTranscript, this.studentName, isMobileDeviceClient());
+        if (!latest.verified) {
+          this.micMismatchMsg = latest.detail;
+        }
+      }, 1800);
     }
   }
 
@@ -635,6 +653,7 @@ export class StudentPage implements OnInit, OnDestroy {
     const sttSrc = this.activeSttProvider || 'web_speech';
     const myGen = this.micEnrollGen;
 
+    this.clearMicMismatchTimer();
     this.micVerifying = true;
     this.mediaErr = '';
     this.micMismatchMsg = '';

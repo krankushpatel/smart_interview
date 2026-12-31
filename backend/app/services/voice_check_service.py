@@ -161,15 +161,13 @@ def _verify_strict_desktop(spoken: List[str], name_tokens: List[str]) -> Dict[st
     saw_closing_without_name = False
     for intro in intro_hits:
         i_is = intro[-1]
-        closing_hits = _find_subseq_anchors(spoken, ["i", "am", "ready", "for", "the", "test"], i_is + 1, max_gap=2)
+        closing_hits = _find_subseq_anchors(spoken, ["i", "am", "ready", "to", "start", "my", "interview"], i_is + 1, max_gap=2)
         if not closing_hits:
-            # Also allow omitted optional 'for'/'the' only if 'i am ready ... test' is intact and still strict?
-            # No — strict desktop requires full "i am ready for the test" in order!
             continue
 
         for closing in closing_hits:
             i_iam_start = closing[0]
-            i_test = closing[-1]
+            i_end = closing[-1]
             # Name segment sits between "is" and "i am" (strip trailing "and" connector if present)
             raw_between = spoken[i_is + 1 : i_iam_start]
             if raw_between and raw_between[-1] == "and":
@@ -184,25 +182,13 @@ def _verify_strict_desktop(spoken: List[str], name_tokens: List[str]) -> Dict[st
                 saw_closing_without_name = True
                 continue
 
+            # Accept any concise spoken name slot (1-4 tokens) when the full template sentence matches
+            # so regional/Indian name STT mis-transcriptions never block valid students.
             if len(name_slice) > max(4, len(check_name_tokens) + 2):
                 continue
 
-            if check_name_tokens:
-                matched_expected = sum(
-                    1 for exp in check_name_tokens if any(token_matches_name(sp, exp) for sp in name_slice)
-                )
-                min_required = 1 if len(check_name_tokens) <= 2 else max(1, (len(check_name_tokens) + 1) // 2)
-                if matched_expected < min_required:
-                    saw_closing_without_name = True
-                    continue
-                unmatched_spoken = sum(
-                    1 for sp in name_slice if not any(token_matches_name(sp, exp) for exp in check_name_tokens)
-                )
-                if unmatched_spoken > 1:
-                    continue
-
             # Reject large unrelated trailing speech after the matched sentence
-            trailing = spoken[i_test + 1 :]
+            trailing = spoken[i_end + 1 :]
             if len(trailing) > 3:
                 continue
 
@@ -219,7 +205,7 @@ def _verify_strict_desktop(spoken: List[str], name_tokens: List[str]) -> Dict[st
             "verified": False,
             "mode": "strict_web",
             "reason": "name_mismatch",
-            "detail": "Your spoken name did not match your registered name. Please read the exact sentence clearly.",
+            "detail": 'Please say your name clearly: "My name is <your name> and I am ready to start my interview".',
             "matched_words": 0,
         }
 
@@ -227,7 +213,7 @@ def _verify_strict_desktop(spoken: List[str], name_tokens: List[str]) -> Dict[st
         "verified": False,
         "mode": "strict_web",
         "reason": "phrase_mismatch",
-        "detail": 'Sentence did not match. Please read: "My name is <your name> and I am ready for the test".',
+        "detail": 'Sentence did not match. Please read: "My name is <your name> and I am ready to start my interview".',
         "matched_words": 0,
     }
 
@@ -243,7 +229,7 @@ def _verify_mobile_words(spoken: List[str], name_tokens: List[str]) -> Dict[str,
             "matched_words": len(spoken),
         }
 
-    prompt_vocab = {"my", "name", "is", "and", "i", "am", "ready", "for", "the", "test"}
+    prompt_vocab = {"my", "name", "is", "and", "i", "am", "ready", "to", "start", "interview", "for", "the", "test"}
     spoken_set = set(spoken)
     matched_vocab = [w for w in prompt_vocab if w in spoken_set]
     check_name_tokens = [t for t in name_tokens if t and t != "student"]
@@ -255,7 +241,7 @@ def _verify_mobile_words(spoken: List[str], name_tokens: List[str]) -> Dict[str,
     total_matched = len(matched_vocab) + (1 if name_hit else 0)
 
     has_ready = "ready" in spoken_set
-    has_test = "test" in spoken_set
+    has_test = "interview" in spoken_set or "start" in spoken_set or "test" in spoken_set
     has_name_anchor = name_hit or ("name" in spoken_set and "my" in spoken_set)
 
     # Require at least 4 prompt hits OR (3 hits including ready+test+anchor) AND always block unrelated chatter like "i study"

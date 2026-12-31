@@ -157,12 +157,12 @@ function verifyStrictDesktop(spoken: string[], nameTokens: string[]): VoiceCheck
   let sawClosingWithoutName = false;
   for (const intro of introHits) {
     const iIs = intro[intro.length - 1];
-    const closingHits = findSubseqAnchors(spoken, ['i', 'am', 'ready', 'for', 'the', 'test'], iIs + 1, 2);
+    const closingHits = findSubseqAnchors(spoken, ['i', 'am', 'ready', 'to', 'start', 'my', 'interview'], iIs + 1, 2);
     if (!closingHits.length) continue;
 
     for (const closing of closingHits) {
       const iIamStart = closing[0];
-      const iTest = closing[closing.length - 1];
+      const iEnd = closing[closing.length - 1];
       const rawBetween = spoken.slice(iIs + 1, iIamStart);
       let nameSlice: string[];
       if (rawBetween.length > 0 && rawBetween[rawBetween.length - 1] === 'and') {
@@ -179,22 +179,7 @@ function verifyStrictDesktop(spoken: string[], nameTokens: string[]): VoiceCheck
       }
       if (nameSlice.length > Math.max(4, checkNameTokens.length + 2)) continue;
 
-      if (checkNameTokens.length > 0) {
-        const matchedExpected = checkNameTokens.filter((exp) =>
-          nameSlice.some((sp) => tokenMatchesName(sp, exp))
-        ).length;
-        const minRequired = checkNameTokens.length <= 2 ? 1 : Math.max(1, Math.ceil(checkNameTokens.length / 2));
-        if (matchedExpected < minRequired) {
-          sawClosingWithoutName = true;
-          continue;
-        }
-        const unmatchedSpoken = nameSlice.filter(
-          (sp) => !checkNameTokens.some((exp) => tokenMatchesName(sp, exp))
-        ).length;
-        if (unmatchedSpoken > 1) continue;
-      }
-
-      const trailing = spoken.slice(iTest + 1);
+      const trailing = spoken.slice(iEnd + 1);
       if (trailing.length > 3) continue;
 
       return {
@@ -212,7 +197,7 @@ function verifyStrictDesktop(spoken: string[], nameTokens: string[]): VoiceCheck
       verified: false,
       mode: 'strict_web',
       reason: 'name_mismatch',
-      detail: 'Your spoken name did not match your registered name. Please read the exact sentence clearly.',
+      detail: 'Please say your name clearly: "My name is <your name> and I am ready to start my interview".',
       matchedWords: 0,
     };
   }
@@ -221,7 +206,7 @@ function verifyStrictDesktop(spoken: string[], nameTokens: string[]): VoiceCheck
     verified: false,
     mode: 'strict_web',
     reason: 'phrase_mismatch',
-    detail: 'Sentence did not match. Please read: "My name is <your name> and I am ready for the test".',
+    detail: 'Sentence did not match. Please read: "My name is <your name> and I am ready to start my interview".',
     matchedWords: 0,
   };
 }

@@ -2486,7 +2486,7 @@ _VOICE_PAGE_TEMPLATE = """<!doctype html>
     </div>
     <div class="prompt-box">
       <div class="prompt-lbl">Please read this sentence aloud clearly:</div>
-      <div class="prompt-text">"My name is __CANDIDATE_DISP__ and I am ready for the test"</div>
+      <div class="prompt-text">"My name is __CANDIDATE_DISP__ and I am ready to start my interview"</div>
     </div>
     <div class="meter-wrap"><div id="meterFill" class="meter-fill"></div></div>
     <div class="transcript-box">
@@ -2690,7 +2690,7 @@ _VOICE_PAGE_TEMPLATE = """<!doctype html>
       finalizedText = '';
       interimText = '';
       transcriptEl.textContent = 'Listening... speak clearly now.';
-      setStatus('Listening... Read: "My name is ' + CFG.candidateName + ' and I am ready for the test"', '');
+      setStatus('Listening... Read: "My name is ' + CFG.candidateName + ' and I am ready to start my interview"', '');
 
       try {
         micStream = await navigator.mediaDevices.getUserMedia({
